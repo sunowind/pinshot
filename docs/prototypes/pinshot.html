@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pinshot · 交互原型</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--foreground,#202633)}
+main{max-width:940px;margin:auto}
+header,footer,nav,#palette,button,.cluster{display:flex;align-items:center;gap:6px}
+header,footer{padding:12px 0;flex-wrap:wrap}
+strong{font-size:18px;letter-spacing:-.6px}
+small,#hint{font-size:12px;opacity:.75}
+.push{margin-left:auto}
+button{background:transparent;justify-content:center;border:0;border-radius:7px;font:inherit;color:inherit;cursor:pointer;height:32px;padding:0 8px;white-space:nowrap}
+button:hover{background:#8290a320}
+button:disabled{opacity:.3;cursor:default}
+.primary,button.primary:hover{background:#2166df;color:white}
+#desk{position:relative;overflow:hidden;border-radius:14px;isolation:isolate;touch-action:none;user-select:none;background:#e6ebf4}
+canvas{display:block}
+#base,#layer,#pins{width:100%}
+#layer,#pins{position:absolute;inset:0}
+#pins canvas{position:absolute;cursor:grab;box-shadow:0 8px 26px #07162e44,0 0 0 1px #10213333}
+#pins canvas:active{cursor:grabbing}
+#pins canvas:focus{outline:2px solid #377ef5}
+nav,#palette{position:absolute;padding:4px;background:#fcfcff;color:#202a39;border:1px solid #ffffffb0;box-shadow:0 3px 14px #13274442;border-radius:11px;gap:1px}
+nav button,#palette button{width:31px;height:31px;padding:0}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+nav button.active,#palette button.active{color:#1261d5;background:#dfeaff}
+i{width:1px;height:18px;background:#dce0e7;margin:0 3px}
+.dot{width:15px;height:15px;border-radius:50%;display:block}
+#typing{position:absolute;background:white;border:1px solid #3880ff;outline:0;padding:2px;border-radius:3px}
+#clip{height:38px;max-width:86px;object-fit:contain;border-radius:4px;box-shadow:0 0 0 1px #78849955}
+footer{min-height:64px;font-size:12px}
+#hint{line-height:1.7;flex:1;min-width:180px}
+[hidden]{display:none!important}
+@media(max-width:520px){small{display:none}header button{font-size:12px;padding:0 5px}header{gap:3px}nav button{width:27px}}
+</style>
+<main>
+<header><strong>Pinshot</strong><small>交互原型</small>
+<button class="push" id="reset">重置</button><button id="paste">剪贴板贴图</button><button class="primary" id="start">＋ 新截图</button></header>
+<div id="desk">
+<canvas id="base"></canvas>
+<div id="pins" hidden></div>
+<canvas id="layer"></canvas>
+<input id="typing" maxlength="80" aria-label="输入标注" hidden>
+<nav aria-label="标注工具"></nav>
+<div id="palette" hidden></div>
+</div>
+<footer><span id="hint" role="status"></span><div class="cluster">模拟剪贴板 <canvas id="clip" hidden></canvas><span id="size">空</span></div></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const desk=$('desk'), base=$('base'), layer=$('layer'), pins=$('pins'), typing=$('typing')
+const bar=document.querySelector('nav'), palette=$('palette'), clip=$('clip')
+const hint=t=>$('hint').textContent=t
+const limit=(v,a,b)=>Math.max(a,Math.min(v,b))
+const W=Math.max(300,desk.clientWidth), H=Math.max(375,Math.round(W*.58)), R=2
+function surface(el,w,h){
+  el.width=w*R; el.height=h*R
+  const c=el.getContext('2d')
+  c.scale(R,R)
+  return c
+}
+const bg=surface(base,W,H), ctx=surface(layer,W,H)
+function label(c,t,x,y,size,color,weight=500){
+  c.fillStyle=color
+  c.font=weight+' '+size+'px -apple-system, BlinkMacSystemFont, sans-serif'
+  c.fillText(t,x,y)
+}
+function card(c,x,y,w,h,r,color){
+  c.fillStyle=color;c.beginPath();c.roundRect(x,y,w,h,r);c.fill()
+}
+function sample(){
+  const g=bg.createLinearGradient(0,0,W,H)
+  g.addColorStop(0,'#d5dbf6');g.addColorStop(1,'#a5d8d3')
+  bg.fillStyle=g;bg.fillRect(0,0,W,H)
+  const m=Math.round(W*.055)
+  card(bg,m,27,W-2*m,H-54,13,'#fff')
+  for(const [i,col] of ['#ff6059','#ffbd44','#27c942'].entries()){
+    card(bg,m+16+i*16,44,10,10,5,col)
+  }
+  label(bg,'Northwind   /   数据概览',W/2-65,54,12,'#656f87')
+  bg.fillStyle='#ebedf3';bg.fillRect(m,70,W-2*m,1)
+  const l=m+Math.max(24,Math.round(W*.043)),r=W-l,top=H*.48,bottom=H*.71
+  label(bg,'每周访问量',l,111,14,'#59637a')
+  label(bg,'24,816',l,151,32,'#172339',650)
+  card(bg,l+116,129,67,24,12,'#d9f6eb')
+  label(bg,'↑ 18.6%',l+125,146,13,'#087354',600)
+  if(W>480)label(bg,'12 月 01 日 – 12 月 28 日',r-161,111,13,'#636d82')
+  for(let i=0;i<4;i++){
+    bg.fillStyle='#e8ecf2';bg.fillRect(l,top+(bottom-top)*i/3,r-l,1)
+  }
+  const points=[.14,.2,.18,.11,.29,.36,.33,.47,.4,.26,.29,.51,.58,.46,.63,.43,.42,.6,.69,.99,.67,.54,.62,.71,.63,.69,.81,.87]
+  const X=i=>l+(r-l)*i/27, Y=i=>bottom-(bottom-top)*points[i]
+  bg.beginPath()
+  points.forEach((v,i)=>bg.lineTo(X(i),Y(i)))
+  bg.strokeStyle='#356ee5';bg.lineWidth=2.6;bg.lineJoin='round';bg.stroke()
+  bg.lineTo(r,bottom);bg.lineTo(l,bottom);bg.closePath()
+  const fill=bg.createLinearGradient(0,top,0,bottom)
+  fill.addColorStop(0,'#528cff52');fill.addColorStop(1,'#528cff06')
+  bg.fillStyle=fill;bg.fill()
+  card(bg,X(19)-6,Y(19)-6,12,12,6,'#366ee9')
+  for(let i=0;i<4;i++)label(bg,'12 / '+['01','10','19','28'][i],X(i*9)-i*12,bottom+24,11,'#687390')
+}
+sample()
+const icons={
+ rect:'M3 5H21V19H3Z',arrow:'M4 20L20 4M9 4H20V15',
+ text:'M4 7V4H20V7M12 4V20M8 20H16',
+ undo:'M9 5L3 11L9 17M3 11H14Q21 11 21 19',
+ redo:'M15 5L21 11L15 17M21 11H10Q3 11 3 19',
+ cancel:'M5 5L19 19M19 5L5 19',
+ pin:'M14 3L21 10M15 4L8 10L4 11L13 20L14 16L20 9M8 16L3 21',
+ copy:'M9 9H21V21H9ZM5 15H3V3H15V5'
+}
+function button(parent,id,title,content,action){
+  const b=document.createElement('button')
+  b.id=id;b.title=title;b.setAttribute('aria-label',title)
+  b.innerHTML=content;b.onclick=action;parent.append(b)
+  return b
+}
+let tool='rect',color='#ed343e',width=3, box, marks=[], future=[], drag, space=false, textAt
+const actions={
+ rect:['矩形',()=>choose('rect')],arrow:['箭头',()=>choose('arrow')],text:['文字',()=>choose('text')],
+ style:['样式',()=>{palette.hidden=!palette.hidden;layout()}],
+ undo:['撤销 ⌘Z',()=>historyStep(marks,future)],redo:['重做 ⇧⌘Z',()=>historyStep(future,marks)],
+ cancel:['取消 Esc',()=>finish('已取消，旧贴图已恢复')],
+ pin:['置顶',()=>output(true)],copy:['复制 ⌘C',()=>output(false)]
+}
+for(const [id,[title,action]] of Object.entries(actions)){
+  if(['undo','cancel'].includes(id))bar.append(document.createElement('i'))
+  button(bar,id,title,id==='style'?'<span class="dot"></span>':'<svg viewBox="0 0 24 24"><path d="'+icons[id]+'"/></svg>',action)
+}
+$('copy').className='primary'
+for(const [i,value] of ['#ed343e','#ff9625','#008c71','#2166df','#192436'].entries()){
+  button(palette,'c'+i,['红','橙','绿','蓝','黑'][i],'<span class="dot" style="background:'+value+'"></span>',()=>{color=value;draw()})
+}
+palette.append(document.createElement('i'))
+for(const n of [2,3,5]){
+  button(palette,'w'+n,'粗细和字号 '+n,'<span class="dot" style="background:currentColor;width:'+n*2+'px;height:'+n*2+'px"></span>',()=>{width=n;draw()})
+}
+function choose(t){tool=t;palette.hidden=true;draw()}
+function historyStep(from,to){if(from.length)to.push(from.pop());draw()}
+function add(m){marks.push(m);future=[]}
+function layout(){
+  if(!box||bar.hidden)return
+  const {x,y,w,h}=box
+  const scale=desk.clientWidth/W, sw=desk.clientWidth, sh=desk.clientHeight
+  const bx=limit((x+w)*scale-bar.offsetWidth,4,sw-bar.offsetWidth-4)
+  const by=(y+h)*scale+51<=sh?(y+h)*scale+9:y*scale>=51?y*scale-50:sh-46
+  bar.style.left=bx+'px';bar.style.top=by+'px'
+  palette.style.left=limit(bx,4,sw-palette.offsetWidth-4)+'px'
+  palette.style.top=(by+90<=sh?by+45:by-45)+'px'
+}
+new ResizeObserver(layout).observe(desk)
+function paint(c,m){
+  const {x,y,u,v,kind,col,n}=m
+  c.strokeStyle=col;c.lineWidth=n;c.lineJoin='round';c.lineCap='round'
+  if(kind==='rect')c.strokeRect(x,y,u-x,v-y)
+  if(kind==='text')label(c,m.value,x,y+4*n+6,4*n+6,col,600)
+  if(kind==='arrow'){
+    const a=Math.atan2(v-y,u-x),len=Math.min(6+n*3,Math.hypot(u-x,v-y)*.6)
+    c.beginPath();c.moveTo(x,y);c.lineTo(u,v)
+    for(const d of [-.48,.48]){c.moveTo(u,v);c.lineTo(u-len*Math.cos(a+d),v-len*Math.sin(a+d))}
+    c.stroke()
+  }
+}
+function draw(){
+  ctx.clearRect(0,0,W,H)
+  ctx.fillStyle='#0d182f73';ctx.fillRect(0,0,W,H)
+  bar.hidden=!box||!!drag
+  if(!box)return
+  const {x,y,w,h}=box
+  ctx.clearRect(x,y,w,h)
+  ctx.save();ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip()
+  marks.forEach(m=>paint(ctx,m))
+  if(drag?.m)paint(ctx,drag.m)
+  ctx.restore()
+  ctx.strokeStyle='#327dfa';ctx.lineWidth=1.5;ctx.strokeRect(x,y,w,h)
+  for(const a of [x,x+w/2,x+w])for(const b of [y,y+h/2,y+h]){
+    if(a===x+w/2&&b===y+h/2)continue
+    card(ctx,a-4,b-4,8,8,4,'white');card(ctx,a-3,b-3,6,6,3,'#327dfa')
+  }
+  const tx=Math.min(x,W-99),ty=y>27?y-27:y+6
+  card(ctx,tx,ty,98,22,5,'#162033e6')
+  label(ctx,w+' × '+h+' pt',tx+7,ty+15,12,'white')
+  for(const t of ['rect','arrow','text'])$(t).classList.toggle('active',tool===t)
+  for(const n of [2,3,5])$('w'+n).classList.toggle('active',n===width)
+  $('style').firstChild.style.background=color
+  $('undo').disabled=!marks.length;$('redo').disabled=!future.length
+  layout()
+}
+function commitText(cancel=false){
+  if(typing.hidden)return
+  typing.hidden=true
+  if(!cancel&&typing.value.trim())add({...textAt,value:typing.value})
+  typing.value='';draw()
+}
+typing.onblur=()=>commitText()
+function point(e){
+  const r=desk.getBoundingClientRect()
+  return {x:limit(Math.round((e.clientX-r.left)*W/r.width),0,W),y:limit(Math.round((e.clientY-r.top)*H/r.height),0,H)}
+}
+function hit(x,y){
+  if(!box)return 'select'
+  const {x:l,y:t,w,h}=box
+  if(x<l-6||y<t-6||x>l+w+6||y>t+h+6)return 'outside'
+  if(space)return 'move'
+  const edge=(Math.abs(y-t)<6?'n':Math.abs(y-t-h)<6?'s':'')+(Math.abs(x-l)<6?'w':Math.abs(x-l-w)<6?'e':'')
+  return edge||'mark'
+}
+layer.onpointerdown=e=>{
+  if(e.button||drag)return
+  commitText();palette.hidden=true
+  const {x,y}=point(e),mode=hit(x,y)
+  if(mode==='outside')return
+  const m={x,y,u:x,v:y,kind:tool,col:color,n:width}
+  if(mode==='mark'&&tool==='text'){
+    e.preventDefault();textAt=m;typing.hidden=false;const scale=desk.clientWidth/W
+    typing.style.left=Math.min(x*scale,desk.clientWidth-90)+'px';typing.style.top=Math.min(y*scale,desk.clientHeight-38)+'px'
+    typing.style.width=limit((box.x+box.w-x)*scale,84,230)+'px'
+    typing.style.color=color;typing.style.fontSize=(4*width+6)*scale+'px';typing.focus();return
+  }
+  layer.setPointerCapture(e.pointerId)
+  drag={x,y,mode,old:box,m:mode==='mark'?m:null}
+  draw()
+}
+layer.onpointermove=e=>{
+  const p=point(e)
+  if(!drag){
+    const mode=hit(p.x,p.y)
+    layer.style.cursor=mode==='move'?'move':mode==='outside'?'default':mode==='mark'||mode==='select'?'crosshair':mode+'-resize'
+    return
+  }
+  const {mode,x,y,old,m}=drag
+  if(mode==='select')box={x:Math.min(x,p.x),y:Math.min(y,p.y),w:Math.abs(x-p.x),h:Math.abs(y-p.y)}
+  else if(mode==='move')box={...old,x:limit(old.x+p.x-x,0,W-old.w),y:limit(old.y+p.y-y,0,H-old.h)}
+  else if(m){m.u=p.x;m.v=p.y}
+  else{
+    let l=old.x,t=old.y,r=l+old.w,b=t+old.h
+    if(mode.includes('w'))l=Math.min(p.x,r-12)
+    if(mode.includes('e'))r=Math.max(p.x,l+12)
+    if(mode.includes('n'))t=Math.min(p.y,b-12)
+    if(mode.includes('s'))b=Math.max(p.y,t+12)
+    box={x:l,y:t,w:r-l,h:b-t}
+  }
+  draw()
+}
+layer.onpointerup=e=>{
+  if(!drag)return
+  layer.onpointermove(e)
+  const m=drag.m
+  if(m&&Math.hypot(m.x-m.u,m.y-m.v)>3)add(m)
+  if(box&&(box.w<12||box.h<12))box=null
+  drag=null;draw()
+  if(box)hint('拖动画框 · 空格移动选区 · ⌘C 复制')
+}
+layer.onpointercancel=()=>{if(drag)box=drag.old;drag=null;draw()}
+function begin(preview=false){
+  commitText(true);drag=null;tool='rect';marks=[];future=[]
+  pins.hidden=true;layer.hidden=false;palette.hidden=true
+  box=preview?{x:Math.round(W*.068),y:85,w:Math.round(W*.864),h:Math.round(H*.81)-85}:null
+  $('paste').disabled=true
+  hint(preview?'试着拖出红框，再点图钉或按 ⌘C':'拖动框选区域 · Esc 取消')
+  draw()
+}
+function finish(message){
+  commitText(true);drag=null;box=null;marks=[];future=[]
+  bar.hidden=layer.hidden=palette.hidden=true;pins.hidden=false;$('paste').disabled=false
+  hint(message)
+}
+function imageCopy(src){
+  clip.width=src.width;clip.height=src.height
+  clip.getContext('2d').drawImage(src,0,0);clip.hidden=false
+  $('size').textContent=src.width+' × '+src.height+' px'
+  hint('已复制到模拟剪贴板')
+}
+function output(pin){
+  commitText()
+  if(!box||drag)return
+  const {x,y,w,h}=box
+  const img=document.createElement('canvas'), c=surface(img,w,h)
+  c.drawImage(base,x*R,y*R,w*R,h*R,0,0,w,h)
+  c.translate(-x,-y);marks.forEach(m=>paint(c,m))
+  finish('')
+  if(pin)pinImage(img,x,y)
+  else imageCopy(img)
+}
+let z=0
+function pinImage(src,x,y){
+  const img=document.createElement('canvas')
+  img.width=src.width;img.height=src.height
+  img.getContext('2d').drawImage(src,0,0)
+  img.tabIndex=0;img.setAttribute('aria-label','置顶图片')
+  let zoom=1,grab
+  function place(){
+    const w=img.width/R*zoom,h=img.height/R*zoom
+    x=limit(x,24-w,W-24);y=limit(y,24-h,H-24)
+    Object.assign(img.style,{left:x/W*100+'%',top:y/H*100+'%',width:w/W*100+'%'})
+  }
+  img.onfocus=()=>img.style.zIndex=++z
+  img.onpointerdown=e=>{
+    img.focus();img.setPointerCapture(e.pointerId)
+    const p=point(e);grab={x:p.x-x,y:p.y-y}
+  }
+  img.onpointermove=e=>{if(grab){const p=point(e);x=p.x-grab.x;y=p.y-grab.y;place()}}
+  img.onpointerup=img.onpointercancel=()=>grab=null
+  img.onwheel=e=>{
+    e.preventDefault()
+    const p=point(e),next=limit(zoom*Math.exp(-e.deltaY*.002),.2,3)
+    x=p.x-(p.x-x)*next/zoom;y=p.y-(p.y-y)*next/zoom;zoom=next;place()
+    hint('显示比例 '+Math.round(zoom*100)+'% · 复制保留原始像素')
+  }
+  img.ondblclick=()=>{img.remove();hint('已关闭贴图')}
+  pins.append(img);place();img.focus({preventScroll:true})
+  hint('已置顶 · ⌘C 复制 · 滚轮缩放 · 双击关闭')
+}
+$('paste').onclick=()=>{
+  if(clip.hidden)return hint('模拟剪贴板里还没有图片')
+  pinImage(clip,(W-clip.width/R)/2,(H-clip.height/R)/2)
+}
+$('start').onclick=()=>{
+  if(!layer.hidden&&(marks.length||!typing.hidden||drag))return hint('当前截图还在编辑，按 Esc 取消后再开始')
+  begin()
+}
+$('reset').onclick=()=>{
+  pins.replaceChildren();clip.hidden=true;$('size').textContent='空'
+  color='#ed343e';width=3;begin(true)
+}
+document.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229)return
+  if(e.target===typing){
+    if(['Enter','Escape'].includes(e.key)){e.preventDefault();commitText(e.key==='Escape')}
+    return
+  }
+  const cmd=e.metaKey||e.ctrlKey,key=e.key.toLowerCase()
+  if(layer.hidden){
+    if(cmd&&key==='c'&&e.target.parentNode===pins){e.preventDefault();imageCopy(e.target)}
+    return
+  }
+  if(key==='escape'){
+    if(!palette.hidden)palette.hidden=true
+    else finish('已取消，旧贴图已恢复')
+  }
+  if(e.code==='Space'){space=true;e.preventDefault()}
+  if(drag||!box)return
+  if(cmd&&key==='z'){e.preventDefault();$(e.shiftKey?'redo':'undo').click()}
+  if((cmd&&key==='c')||key==='enter'){e.preventDefault();output(false)}
+})
+document.addEventListener('keyup',e=>{if(e.code==='Space')space=false})
+window.addEventListener('blur',()=>space=false)
+begin(true)
+</script>
+</html>
