@@ -1,0 +1,454 @@
+namespace capture.multiscreen_tests
+
+priv fn display_info(id: u32, x: i64, y: i64, w: i64, h: i64, scale: i64) -> capture.DisplayInfo {
+    capture.DisplayInfo {
+        id
+        x
+        y
+        width: w
+        height: h
+        pixel_width: (w * scale).to_u32()
+        pixel_height: (h * scale).to_u32()
+    }
+}
+
+priv fn sample_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = []
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let y: u64 = 0u64
+    while y < height {
+        let x: u64 = 0u64
+        while x < width {
+            pixels.push(x.to_u8())
+            pixels.push(y.to_u8())
+            pixels.push((x + y * 7u64).to_u8())
+            pixels.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels }
+}
+
+priv fn flat_image(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = []
+    let count = w.to_u64() * h.to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+        i += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels }
+}
+
+priv fn assert_pixel(img: pinclip.RgbaImage, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8) {
+    let off = (y * img.width.to_u64() + x) * 4u64
+    assert img.pixels[off] == r
+    assert img.pixels[off + 1u64] == g
+    assert img.pixels[off + 2u64] == b
+    assert img.pixels[off + 3u64] == a
+}
+
+test "virtual canvas rejects empty, invalid and mismatched displays" {
+    let empty: Vec<capture.DisplayInfo> = []
+    assert capture.virtual_canvas(empty) is .None
+
+    let zero_width = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 0, height: 100, pixel_width: 100u32, pixel_height: 100u32 }
+    assert capture.virtual_canvas([zero_width]) is .None
+
+    let zero_height = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 100, height: 0, pixel_width: 100u32, pixel_height: 100u32 }
+    assert capture.virtual_canvas([zero_height]) is .None
+
+    let zero_pixels = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 100, height: 100, pixel_width: 0u32, pixel_height: 200u32 }
+    assert capture.virtual_canvas([zero_pixels]) is .None
+
+    let wrong_ratio = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 100, height: 100, pixel_width: 200u32, pixel_height: 300u32 }
+    assert capture.virtual_canvas([wrong_ratio]) is .None
+
+    let overflow = capture.DisplayInfo { id: 1u32, x: std.i64.MAX - 1, y: 0, width: 10, height: 10, pixel_width: 10u32, pixel_height: 10u32 }
+    assert capture.virtual_canvas([overflow]) is .None
+
+    let valid = display_info(1u32, 0, 0, 100, 100, 2)
+    assert capture.valid_display(valid)
+    assert capture.display_scale(valid) == 2.0
+    assert capture.virtual_canvas([valid]) is .Some
+    assert !capture.valid_display(wrong_ratio)
+}
+
+test "virtual canvas maps asymmetric negative-origin multi-display layout" {
+    let main = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 1920, height: 1080, pixel_width: 3840u32, pixel_height: 2160u32 }
+    let left = capture.DisplayInfo { id: 2u32, x: -1280, y: 200, width: 1280, height: 1024, pixel_width: 1280u32, pixel_height: 1024u32 }
+    let above = capture.DisplayInfo { id: 3u32, x: 300, y: 1080, width: 1440, height: 900, pixel_width: 2880u32, pixel_height: 1800u32 }
+    let below = capture.DisplayInfo { id: 4u32, x: 100, y: -800, width: 800, height: 800, pixel_width: 800u32, pixel_height: 800u32 }
+    let displays: Vec<capture.DisplayInfo> = []
+    displays.push(main)
+    displays.push(left)
+    displays.push(above)
+    displays.push(below)
+
+    let .Some(canvas) = capture.virtual_canvas(displays) else {
+        assert false
+        return
+    }
+    assert canvas == capture.VirtualCanvas {
+        min_x: -1280
+        max_x: 1920
+        min_y: -800
+        max_y: 1980
+        width: 3200
+        height: 2780
+    }
+
+    assert capture.appkit_point_to_virtual(canvas, 0, 1080) == (1280, 900)
+    assert capture.virtual_point_to_appkit(canvas, 1280, 900) == (0, 1080)
+    assert capture.appkit_point_to_virtual(canvas, -1280, -800) == (0, 2780)
+    assert capture.virtual_point_to_appkit(canvas, 0, 2780) == (-1280, -800)
+    let (rt_x, rt_y) = capture.appkit_point_to_virtual(canvas, 123, -45)
+    assert capture.virtual_point_to_appkit(canvas, rt_x, rt_y) == (123, -45)
+
+    assert capture.display_virtual_box(canvas, main) == capture.Box { x0: 1280, y0: 900, x1: 3200, y1: 1980 }
+    assert capture.display_virtual_box(canvas, left) == capture.Box { x0: 0, y0: 756, x1: 1280, y1: 1780 }
+    assert capture.display_virtual_box(canvas, above) == capture.Box { x0: 1580, y0: 0, x1: 3020, y1: 900 }
+    assert capture.display_virtual_box(canvas, below) == capture.Box { x0: 1380, y0: 1980, x1: 2180, y1: 2780 }
+
+    assert capture.virtual_to_display_local(canvas, left, 10, 760) == (10, 4)
+    let main_local = capture.virtual_to_display_local(canvas, main, 1305, 940)
+    assert main_local == (25, 40)
+
+    let rect = capture.appkit_rect_to_virtual(canvas, 100, 200, 300, 400)
+    assert rect == capture.Box { x0: 1380, y0: 1380, x1: 1680, y1: 1780 }
+    assert capture.virtual_rect_to_appkit(canvas, rect) == (100, 200, 300, 400)
+    let reversed = capture.Box { x0: 1680, y0: 1780, x1: 1380, y1: 1380 }
+    assert capture.virtual_rect_to_appkit(canvas, reversed) == (100, 200, 300, 400)
+    assert capture.appkit_rect_to_virtual(canvas, 400, 600, -300, -400) == rect
+}
+
+test "pointer-first ordering handles hits, shared edges and nearest fallback" {
+    let left = display_info(1u32, -100, 0, 100, 100, 1)
+    let main = display_info(2u32, 0, 0, 200, 100, 2)
+    let top = display_info(3u32, 0, 100, 100, 50, 1)
+    let displays: Vec<capture.DisplayInfo> = []
+    displays.push(left)
+    displays.push(main)
+    displays.push(top)
+
+    assert capture.order_displays_pointer_first(displays, -50, 50) == [0u64, 1u64, 2u64]
+    assert capture.order_displays_pointer_first(displays, 50, 50) == [1u64, 0u64, 2u64]
+    assert capture.order_displays_pointer_first(displays, 50, 120) == [2u64, 0u64, 1u64]
+    assert capture.order_displays_pointer_first(displays, 0, 50) == [1u64, 0u64, 2u64]
+    assert capture.order_displays_pointer_first(displays, -1, 50) == [0u64, 1u64, 2u64]
+    assert capture.order_displays_pointer_first(displays, 200, 50) == [1u64, 0u64, 2u64]
+    assert capture.order_displays_pointer_first(displays, 500, -100) == [1u64, 0u64, 2u64]
+
+    let empty: Vec<capture.DisplayInfo> = []
+    assert capture.order_displays_pointer_first(empty, 0, 0).is_empty()
+
+    let a = display_info(10u32, 0, 0, 100, 100, 1)
+    let b = display_info(11u32, 200, 0, 100, 100, 1)
+    let pair: Vec<capture.DisplayInfo> = []
+    pair.push(a)
+    pair.push(b)
+    assert capture.order_displays_pointer_first(pair, 150, 50) == [0u64, 1u64]
+    assert capture.order_displays_pointer_first(pair, 250, 50) == [1u64, 0u64]
+}
+
+test "windows map from local top-left into virtual coordinates preserving z-order" {
+    let left = display_info(1u32, -100, 0, 100, 100, 1)
+    let main = display_info(2u32, 0, 0, 200, 100, 2)
+    let displays: Vec<capture.DisplayInfo> = []
+    displays.push(left)
+    displays.push(main)
+    let .Some(canvas) = capture.virtual_canvas(displays) else {
+        assert false
+        return
+    }
+    assert capture.display_virtual_box(canvas, main) == capture.Box { x0: 100, y0: 0, x1: 300, y1: 100 }
+
+    let windows: Vec<capture.WindowRect> = []
+    windows.push(capture.WindowRect { area: capture.Box { x0: 10, y0: 5, x1: 60, y1: 45 }, layer: 3i32 })
+    windows.push(capture.WindowRect { area: capture.Box { x0: 20, y0: 10, x1: 120, y1: 80 }, layer: 7i32 })
+    let mapped = capture.map_windows_to_virtual(canvas, main, windows)
+    assert mapped.len() == 2u64
+    assert mapped[0u64] == capture.WindowRect { area: capture.Box { x0: 110, y0: 5, x1: 160, y1: 45 }, layer: 3i32 }
+    assert mapped[1u64] == capture.WindowRect { area: capture.Box { x0: 120, y0: 10, x1: 220, y1: 80 }, layer: 7i32 }
+
+    let left_windows: Vec<capture.WindowRect> = []
+    left_windows.push(capture.WindowRect { area: capture.Box { x0: 0, y0: 0, x1: 100, y1: 100 }, layer: 1i32 })
+    let left_mapped = capture.map_windows_to_virtual(canvas, left, left_windows)
+    assert left_mapped.len() == 1u64
+    assert left_mapped[0u64] == capture.WindowRect { area: capture.Box { x0: 0, y0: 0, x1: 100, y1: 100 }, layer: 1i32 }
+
+    let none: Vec<capture.WindowRect> = []
+    assert capture.map_windows_to_virtual(canvas, main, none).is_empty()
+    let bad = capture.DisplayInfo { id: 9u32, x: 0, y: 0, width: 100, height: 100, pixel_width: 200u32, pixel_height: 300u32 }
+    assert capture.map_windows_to_virtual(canvas, bad, windows).is_empty()
+}
+
+test "single-display crop matches capture.crop exactly" {
+    let retina = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 100, height: 60, pixel_width: 200u32, pixel_height: 120u32 }
+    let .Some(retina_canvas) = capture.virtual_canvas([retina]) else {
+        assert false
+        return
+    }
+    let frames: Vec<capture.DisplayFrame> = []
+    frames.push(capture.DisplayFrame { info: retina, frame: sample_image(200u32, 120u32) })
+    let .Some(got) = capture.crop_multiscreen(retina_canvas, frames, capture.Box { x0: 10, y0: 5, x1: 40, y1: 35 }) else {
+        assert false
+        return
+    }
+    let .Some(expected) = capture.crop(sample_image(200u32, 120u32), 100.0, 60.0, 10.0, 5.0, 40.0, 35.0) else {
+        assert false
+        return
+    }
+    assert got.width == expected.width && got.height == expected.height
+    assert got.width == 60u32 && got.height == 60u32
+    assert got.pixels == expected.pixels
+
+    // Fractional 30px/22pt backing scale keeps capture.crop's exact edge rounding.
+    let fractional = capture.DisplayInfo { id: 2u32, x: -22, y: 0, width: 22, height: 22, pixel_width: 30u32, pixel_height: 30u32 }
+    let .Some(frac_canvas) = capture.virtual_canvas([fractional]) else {
+        assert false
+        return
+    }
+    let frac_frames: Vec<capture.DisplayFrame> = []
+    frac_frames.push(capture.DisplayFrame { info: fractional, frame: sample_image(30u32, 30u32) })
+    let .Some(frac_got) = capture.crop_multiscreen(frac_canvas, frac_frames, capture.Box { x0: 1, y0: 1, x1: 3, y1: 2 }) else {
+        assert false
+        return
+    }
+    let .Some(frac_expected) = capture.crop(sample_image(30u32, 30u32), 22.0, 22.0, 1.0, 1.0, 3.0, 2.0) else {
+        assert false
+        return
+    }
+    assert frac_got.width == frac_expected.width && frac_got.height == frac_expected.height
+    assert frac_got.pixels == frac_expected.pixels
+}
+
+test "mixed 1x and 2x displays stitch across boundary at max scale" {
+    let left = capture.DisplayInfo { id: 1u32, x: -4, y: 0, width: 4, height: 2, pixel_width: 4u32, pixel_height: 2u32 }
+    let right = capture.DisplayInfo { id: 2u32, x: 0, y: 0, width: 4, height: 2, pixel_width: 8u32, pixel_height: 4u32 }
+    let displays: Vec<capture.DisplayInfo> = []
+    displays.push(left)
+    displays.push(right)
+    let .Some(canvas) = capture.virtual_canvas(displays) else {
+        assert false
+        return
+    }
+    let frames: Vec<capture.DisplayFrame> = []
+    frames.push(capture.DisplayFrame { info: left, frame: sample_image(4u32, 2u32) })
+    frames.push(capture.DisplayFrame { info: right, frame: sample_image(8u32, 4u32) })
+
+    let area = capture.Box { x0: 2, y0: 0, x1: 6, y1: 2 }
+    let .Some(scale) = capture.output_scale_for_area(canvas, frames, area) else {
+        assert false
+        return
+    }
+    assert scale == 2.0
+    let .Some(left_scale) = capture.output_scale_for_area(canvas, frames, capture.Box { x0: 0, y0: 0, x1: 4, y1: 2 }) else {
+        assert false
+        return
+    }
+    assert left_scale == 1.0
+
+    let .Some(img) = capture.crop_multiscreen(canvas, frames, area) else {
+        assert false
+        return
+    }
+    assert img.width == 8u32 && img.height == 4u32
+    let y: u64 = 0u64
+    while y < 4u64 {
+        let x: u64 = 0u64
+        while x < 8u64 {
+            if x < 4u64 {
+                let sx = 2u64 + x / 2u64
+                let sy = y / 2u64
+                assert_pixel(img, x, y, sx.to_u8(), sy.to_u8(), (sx + sy * 7u64).to_u8(), 255u8)
+            } else {
+                let sx = x - 4u64
+                let sy = y
+                assert_pixel(img, x, y, sx.to_u8(), sy.to_u8(), (sx + sy * 7u64).to_u8(), 255u8)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+test "layout holes remain transparent and out-of-range selections clip or reject" {
+    let left = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 4, height: 4, pixel_width: 4u32, pixel_height: 4u32 }
+    let right = capture.DisplayInfo { id: 2u32, x: 8, y: 0, width: 4, height: 4, pixel_width: 4u32, pixel_height: 4u32 }
+    let displays: Vec<capture.DisplayInfo> = []
+    displays.push(left)
+    displays.push(right)
+    let .Some(canvas) = capture.virtual_canvas(displays) else {
+        assert false
+        return
+    }
+    let frames: Vec<capture.DisplayFrame> = []
+    frames.push(capture.DisplayFrame { info: left, frame: sample_image(4u32, 4u32) })
+    frames.push(capture.DisplayFrame { info: right, frame: sample_image(4u32, 4u32) })
+
+    let area = capture.Box { x0: 2, y0: 0, x1: 10, y1: 4 }
+    let .Some(img) = capture.crop_multiscreen(canvas, frames, area) else {
+        assert false
+        return
+    }
+    assert img.width == 8u32 && img.height == 4u32
+    let y: u64 = 0u64
+    while y < 4u64 {
+        let x: u64 = 0u64
+        while x < 8u64 {
+            if x < 2u64 {
+                let sx = 2u64 + x
+                assert_pixel(img, x, y, sx.to_u8(), y.to_u8(), (sx + y * 7u64).to_u8(), 255u8)
+            } else if x >= 6u64 {
+                let sx = x - 6u64
+                assert_pixel(img, x, y, sx.to_u8(), y.to_u8(), (sx + y * 7u64).to_u8(), 255u8)
+            } else {
+                assert_pixel(img, x, y, 0u8, 0u8, 0u8, 0u8)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+
+    // A selection entirely in the inter-display gap yields a transparent image.
+    let .Some(hole) = capture.crop_multiscreen(canvas, frames, capture.Box { x0: 4, y0: 0, x1: 8, y1: 4 }) else {
+        assert false
+        return
+    }
+    assert hole.width == 4u32 && hole.height == 4u32
+    let i: u64 = 0u64
+    while i < hole.pixels.len() {
+        assert hole.pixels[i] == 0u8
+        i += 1u64
+    }
+
+    // Reversed drags normalize to the same crop.
+    let .Some(forward) = capture.crop_multiscreen(canvas, frames, capture.Box { x0: 2, y0: 0, x1: 6, y1: 4 }) else {
+        assert false
+        return
+    }
+    let .Some(reversed) = capture.crop_multiscreen(canvas, frames, capture.Box { x0: 6, y0: 4, x1: 2, y1: 0 }) else {
+        assert false
+        return
+    }
+    assert forward.width == reversed.width && forward.height == reversed.height
+    assert forward.pixels == reversed.pixels
+
+    // Out-of-bounds geometry clips to the canvas; empty/outside selections reject.
+    let .Some(clipped) = capture.crop_multiscreen(canvas, frames, capture.Box { x0: -10, y0: 0, x1: 2, y1: 4 }) else {
+        assert false
+        return
+    }
+    assert clipped.width == 2u32 && clipped.height == 4u32
+    assert capture.crop_multiscreen(canvas, frames, capture.Box { x0: 2, y0: 0, x1: 2, y1: 4 }) is .None
+    assert capture.crop_multiscreen(canvas, frames, capture.Box { x0: 2, y0: 2, x1: 6, y1: 2 }) is .None
+    assert capture.crop_multiscreen(canvas, frames, capture.Box { x0: -20, y0: 0, x1: -10, y1: 4 }) is .None
+    assert capture.crop_multiscreen(canvas, frames, capture.Box { x0: 12, y0: 0, x1: 20, y1: 4 }) is .None
+
+    // Empty frames and malformed DisplayFrame payloads reject.
+    let no_frames: Vec<capture.DisplayFrame> = []
+    assert capture.crop_multiscreen(canvas, no_frames, capture.Box { x0: 0, y0: 0, x1: 4, y1: 4 }) is .None
+    assert capture.output_scale_for_area(canvas, no_frames, capture.Box { x0: 0, y0: 0, x1: 4, y1: 4 }) is .None
+    let bad_frames: Vec<capture.DisplayFrame> = []
+    bad_frames.push(capture.DisplayFrame { info: left, frame: sample_image(3u32, 4u32) })
+    assert capture.crop_multiscreen(canvas, bad_frames, capture.Box { x0: 0, y0: 0, x1: 4, y1: 4 }) is .None
+}
+
+test "explicit target scale resamples and validates scale input" {
+    let retina = capture.DisplayInfo { id: 1u32, x: 0, y: 0, width: 2, height: 2, pixel_width: 4u32, pixel_height: 4u32 }
+    let .Some(canvas) = capture.virtual_canvas([retina]) else {
+        assert false
+        return
+    }
+    let frames: Vec<capture.DisplayFrame> = []
+    frames.push(capture.DisplayFrame { info: retina, frame: sample_image(4u32, 4u32) })
+    let area = capture.Box { x0: 0, y0: 0, x1: 2, y1: 2 }
+
+    let .Some(auto) = capture.crop_multiscreen(canvas, frames, area) else {
+        assert false
+        return
+    }
+    assert auto.width == 4u32 && auto.height == 4u32
+
+    let .Some(one_x) = capture.crop_multiscreen_at_scale(canvas, frames, area, 1.0) else {
+        assert false
+        return
+    }
+    assert one_x.width == 2u32 && one_x.height == 2u32
+    assert_pixel(one_x, 0u64, 0u64, 0u8, 0u8, 0u8, 255u8)
+    assert_pixel(one_x, 1u64, 0u64, 2u8, 0u8, 2u8, 255u8)
+    assert_pixel(one_x, 0u64, 1u64, 0u8, 2u8, 14u8, 255u8)
+    assert_pixel(one_x, 1u64, 1u64, 2u8, 2u8, 16u8, 255u8)
+
+    let .Some(four_x) = capture.crop_multiscreen_at_scale(canvas, frames, area, 4.0) else {
+        assert false
+        return
+    }
+    assert four_x.width == 8u32 && four_x.height == 8u32
+    assert_pixel(four_x, 0u64, 0u64, 0u8, 0u8, 0u8, 255u8)
+    assert_pixel(four_x, 1u64, 0u64, 0u8, 0u8, 0u8, 255u8)
+    assert_pixel(four_x, 2u64, 0u64, 1u8, 0u8, 1u8, 255u8)
+
+    assert capture.crop_multiscreen_at_scale(canvas, frames, area, 0.0) is .None
+    assert capture.crop_multiscreen_at_scale(canvas, frames, area, -1.0) is .None
+    assert capture.crop_multiscreen_at_scale(canvas, frames, area, std.f64.NAN) is .None
+    assert capture.crop_multiscreen_at_scale(canvas, frames, area, std.f64.INFINITY) is .None
+}
+
+test "underdrawn frame detection flags transparent, black and flat frames" {
+    let transparent = flat_image(8u32, 8u32, 0u8, 0u8, 0u8, 0u8)
+    assert capture.is_likely_underdrawn(transparent)
+    let .Some(zero_report) = capture.underdraw_report(transparent) else {
+        assert false
+        return
+    }
+    assert zero_report.underdrawn && zero_report.all_transparent
+    assert zero_report.opaque_samples == 0u64
+    assert zero_report.sampled == 64u64
+    assert zero_report.channel_spread == 0u8
+
+    let black = flat_image(8u32, 8u32, 0u8, 0u8, 0u8, 255u8)
+    assert capture.is_likely_underdrawn(black)
+    let .Some(black_report) = capture.underdraw_report(black) else {
+        assert false
+        return
+    }
+    assert black_report.underdrawn && black_report.all_black && black_report.flat
+    assert !black_report.all_transparent
+    assert black_report.opaque_samples == 64u64
+
+    let solid = flat_image(8u32, 8u32, 120u8, 80u8, 200u8, 255u8)
+    assert capture.is_likely_underdrawn(solid)
+    let .Some(solid_report) = capture.underdraw_report(solid) else {
+        assert false
+        return
+    }
+    assert solid_report.flat && !solid_report.all_black && !solid_report.all_transparent
+    assert solid_report.max_rgb == 200u8
+
+    let gradient = sample_image(64u32, 64u32)
+    assert !capture.is_likely_underdrawn(gradient)
+    let .Some(grad_report) = capture.underdraw_report(gradient) else {
+        assert false
+        return
+    }
+    assert !grad_report.underdrawn && !grad_report.flat
+    assert grad_report.sampled == 1024u64
+    assert grad_report.opaque_samples == 1024u64
+    assert grad_report.channel_spread > capture.UNDERDRAW_MAX_SPREAD
+
+    let bad_width = flat_image(0u32, 4u32, 1u8, 2u8, 3u8, 255u8)
+    assert capture.is_likely_underdrawn(bad_width)
+    assert capture.underdraw_report(bad_width) is .None
+
+    let short_pixels: Vec<u8> = []
+    let malformed = pinclip.RgbaImage { width: 4u32, height: 4u32, pixels: short_pixels }
+    assert capture.is_likely_underdrawn(malformed)
+    assert capture.underdraw_report(malformed) is .None
+}

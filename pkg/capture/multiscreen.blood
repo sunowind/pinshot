@@ -1,0 +1,664 @@
+/// Multi-display topology, virtual-canvas coordinate conversion, cross-display
+/// cropping with mixed 1x/2x scales, and degenerate-frame detection in pure Blood.
+namespace capture
+
+/// Maximum sampled rows and columns used by underdrawn-frame detection (~32x32 samples).
+pub const UNDERDRAW_SAMPLE_GRID: u64 = 32
+
+/// Maximum per-channel spread among sampled pixels still treated as a flat/degenerate frame.
+pub const UNDERDRAW_MAX_SPREAD: u8 = 6
+
+/// Maximum sampled RGB channel value still treated as an all-black frame.
+pub const UNDERDRAW_BLACK_MAX: u8 = 8
+
+/// Hard safety limit for cross-display output pixels (128 megapixels, 512 MiB RGBA8).
+priv const MAX_OUTPUT_PIXELS: u64 = 134217728
+
+/// One physical display in AppKit global logical points (bottom-left origin)
+/// together with its native backing pixel dimensions.
+@derive(Copy, Eq)
+pub struct DisplayInfo {
+    pub id: u32
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+    pub pixel_width: u32
+    pub pixel_height: u32
+}
+
+/// Bounding box spanning all displays in AppKit coordinates plus its virtual
+/// top-left logical canvas size.
+@derive(Copy, Eq)
+pub struct VirtualCanvas {
+    pub min_x: i64
+    pub max_x: i64
+    pub min_y: i64
+    pub max_y: i64
+    pub width: i64
+    pub height: i64
+}
+
+/// A captured display frame paired with the display metadata it belongs to.
+pub struct DisplayFrame {
+    pub info: DisplayInfo
+    pub frame: pinclip.RgbaImage
+}
+
+/// Structured result of fast grid sampling for blank/underdrawn frames.
+@derive(Copy, Eq)
+pub struct UnderdrawReport {
+    pub sampled: u64
+    pub opaque_samples: u64
+    pub max_rgb: u8
+    pub channel_spread: u8
+    pub all_transparent: bool
+    pub all_black: bool
+    pub flat: bool
+    pub underdrawn: bool
+}
+
+priv fn abs_f64(value: f64) -> f64 {
+    if value < 0.0 { -value } else { value }
+}
+
+// Span fits in i64 without overflow.
+priv fn valid_span(lo: i64, hi: i64) -> bool {
+    if hi <= lo {
+        return false
+    }
+    if lo < 0i64 && hi >= 0i64 && hi > std.i64.MAX + lo {
+        return false
+    }
+    true
+}
+
+/// Returns true when a display has positive logical/pixel dimensions, a matching
+/// backing aspect ratio, and non-overflowing global bounds.
+pub fn valid_display(info: DisplayInfo) -> bool {
+    if info.width <= 0i64 || info.height <= 0i64 {
+        return false
+    }
+    if info.pixel_width == 0u32 || info.pixel_height == 0u32 {
+        return false
+    }
+    if info.x > std.i64.MAX - info.width || info.y > std.i64.MAX - info.height {
+        return false
+    }
+    let sx = info.pixel_width.to_f64() / info.width.to_f64()
+    let sy = info.pixel_height.to_f64() / info.height.to_f64()
+    if !std.f64.is_finite(sx) || !std.f64.is_finite(sy) || sx <= 0.0 || sy <= 0.0 {
+        return false
+    }
+    let diff = abs_f64(sx - sy)
+    abs_f64(diff) <= std.f64.max(sx, sy) * 0.000000001
+}
+
+priv fn valid_canvas(canvas: VirtualCanvas) -> bool {
+    if canvas.width <= 0i64 || canvas.height <= 0i64 {
+        return false
+    }
+    if !valid_span(canvas.min_x, canvas.max_x) || !valid_span(canvas.min_y, canvas.max_y) {
+        return false
+    }
+    canvas.max_x - canvas.min_x == canvas.width && canvas.max_y - canvas.min_y == canvas.height
+}
+
+priv fn valid_rgba_source(src: pinclip.RgbaImage) -> bool {
+    let width = src.width.to_u64()
+    let height = src.height.to_u64()
+    if width == 0u64 || height == 0u64 {
+        return false
+    }
+    let count = width * height
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    src.pixels.len() == count * 4u64
+}
+
+priv fn valid_display_frame(item: DisplayFrame) -> bool {
+    if !valid_display(item.info) {
+        return false
+    }
+    if item.frame.width != item.info.pixel_width || item.frame.height != item.info.pixel_height {
+        return false
+    }
+    valid_rgba_source(item.frame)
+}
+
+/// Native pixel-to-point scale of a display (`pixel_width / width`). Invalid
+/// displays return 0.
+pub fn display_scale(info: DisplayInfo) -> f64 {
+    if !valid_display(info) {
+        return 0.0
+    }
+    info.pixel_width.to_f64() / info.width.to_f64()
+}
+
+/// Builds the virtual canvas bounding box from displays. Empty lists, invalid
+/// displays, or overflowing extents return `.None`.
+pub fn virtual_canvas(displays: [DisplayInfo]) -> Option<VirtualCanvas> {
+    if displays.len() == 0u64 {
+        return .None
+    }
+    let first = displays[0u64]
+    if !valid_display(first) {
+        return .None
+    }
+    let min_x: i64 = first.x
+    let max_x: i64 = first.x + first.width
+    let min_y: i64 = first.y
+    let max_y: i64 = first.y + first.height
+    let i: u64 = 1u64
+    while i < displays.len() {
+        let d = displays[i]
+        if !valid_display(d) {
+            return .None
+        }
+        let right = d.x + d.width
+        let top = d.y + d.height
+        if d.x < min_x { min_x = d.x }
+        if right > max_x { max_x = right }
+        if d.y < min_y { min_y = d.y }
+        if top > max_y { max_y = top }
+        i += 1u64
+    }
+    if !valid_span(min_x, max_x) || !valid_span(min_y, max_y) {
+        return .None
+    }
+    .Some(VirtualCanvas {
+        min_x
+        max_x
+        min_y
+        max_y
+        width: max_x - min_x
+        height: max_y - min_y
+    })
+}
+
+/// Converts an AppKit global bottom-left point into virtual top-left coordinates.
+pub fn appkit_point_to_virtual(canvas: VirtualCanvas, ax: i64, ay: i64) -> (i64, i64) {
+    (ax - canvas.min_x, canvas.max_y - ay)
+}
+
+/// Converts a virtual top-left point back into AppKit global bottom-left coordinates.
+pub fn virtual_point_to_appkit(canvas: VirtualCanvas, vx: i64, vy: i64) -> (i64, i64) {
+    (canvas.min_x + vx, canvas.max_y - vy)
+}
+
+/// Converts an AppKit rectangle `(x, y, width, height)` into a normalized virtual
+/// top-left box.
+pub fn appkit_rect_to_virtual(canvas: VirtualCanvas, x: i64, y: i64, width: i64, height: i64) -> Box {
+    let xa = x
+    let xb = x + width
+    let ya = y
+    let yb = y + height
+    let lo_x = std.num.min(xa, xb)
+    let hi_x = std.num.max(xa, xb)
+    let lo_y = std.num.min(ya, yb)
+    let hi_y = std.num.max(ya, yb)
+    Box {
+        x0: lo_x - canvas.min_x
+        y0: canvas.max_y - hi_y
+        x1: hi_x - canvas.min_x
+        y1: canvas.max_y - lo_y
+    }
+}
+
+/// Converts a virtual top-left box back into normalized AppKit `(x, y, width, height)`.
+pub fn virtual_rect_to_appkit(canvas: VirtualCanvas, area: Box) -> (i64, i64, i64, i64) {
+    let lo_x = std.num.min(area.x0, area.x1)
+    let hi_x = std.num.max(area.x0, area.x1)
+    let lo_y = std.num.min(area.y0, area.y1)
+    let hi_y = std.num.max(area.y0, area.y1)
+    (
+        canvas.min_x + lo_x,
+        canvas.max_y - hi_y,
+        hi_x - lo_x,
+        hi_y - lo_y,
+    )
+}
+
+/// Virtual top-left logical box occupied by one display.
+pub fn display_virtual_box(canvas: VirtualCanvas, display: DisplayInfo) -> Box {
+    appkit_rect_to_virtual(canvas, display.x, display.y, display.width, display.height)
+}
+
+/// Converts a virtual top-left point into display-local top-left points.
+pub fn virtual_to_display_local(canvas: VirtualCanvas, display: DisplayInfo, vx: i64, vy: i64) -> (i64, i64) {
+    let origin = display_virtual_box(canvas, display)
+    (vx - origin.x0, vy - origin.y0)
+}
+
+priv fn contains_appkit_point(display: DisplayInfo, x: i64, y: i64) -> bool {
+    x >= display.x && x < display.x + display.width
+        && y >= display.y && y < display.y + display.height
+}
+
+priv fn axis_distance(value: i64, lo: i64, hi_exclusive: i64) -> i64 {
+    if value < lo {
+        lo - value
+    } else if value >= hi_exclusive {
+        value - hi_exclusive
+    } else {
+        0i64
+    }
+}
+
+priv fn appkit_distance(display: DisplayInfo, x: i64, y: i64) -> f64 {
+    let right = display.x + display.width
+    let top = display.y + display.height
+    axis_distance(x, display.x, right).to_f64() + axis_distance(y, display.y, top).to_f64()
+}
+
+/// Returns display indices with the display under `(mouse_x, mouse_y)` first.
+/// Remaining indices keep their input order. If the pointer misses every display,
+/// the nearest display by Manhattan distance is promoted first (stable on ties).
+pub fn order_displays_pointer_first(displays: [DisplayInfo], mouse_x: i64, mouse_y: i64) -> Vec<u64> {
+    let order: Vec<u64> = Vec.with_capacity(displays.len())
+    if displays.len() == 0u64 {
+        return order
+    }
+    let first: u64 = 0u64
+    let hit: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < displays.len() {
+        let d = displays[i]
+        if valid_display(d) && contains_appkit_point(d, mouse_x, mouse_y) {
+            hit = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    if hit is .Some(found) {
+        first = found
+    } else {
+        let best: f64 = std.f64.INFINITY
+        let best_index: u64 = 0u64
+        let any: bool = false
+        let j: u64 = 0u64
+        while j < displays.len() {
+            let d = displays[j]
+            if valid_display(d) {
+                let dist = appkit_distance(d, mouse_x, mouse_y)
+                if !any || dist < best {
+                    best = dist
+                    best_index = j
+                    any = true
+                }
+            }
+            j += 1u64
+        }
+        if any {
+            first = best_index
+        }
+    }
+    order.push(first)
+    let k: u64 = 0u64
+    while k < displays.len() {
+        if k != first {
+            order.push(k)
+        }
+        k += 1u64
+    }
+    order
+}
+
+/// Projects one display's local top-left window rectangles into virtual top-left
+/// coordinates, preserving front-to-back Z-order and layers.
+pub fn map_windows_to_virtual(canvas: VirtualCanvas, display: DisplayInfo, windows: [WindowRect]) -> Vec<WindowRect> {
+    let mapped: Vec<WindowRect> = Vec.with_capacity(windows.len())
+    if !valid_display(display) || !valid_canvas(canvas) {
+        return mapped
+    }
+    let origin = display_virtual_box(canvas, display)
+    let i: u64 = 0u64
+    while i < windows.len() {
+        let item = windows[i]
+        let area = item.area
+        mapped.push(WindowRect {
+            area: Box {
+                x0: origin.x0 + area.x0
+                y0: origin.y0 + area.y0
+                x1: origin.x0 + area.x1
+                y1: origin.y0 + area.y1
+            }
+            layer: item.layer
+        })
+        i += 1u64
+    }
+    mapped
+}
+
+priv fn boxes_overlap(a: Box, b: Box) -> bool {
+    a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0
+}
+
+priv fn normalized_clipped_area(canvas: VirtualCanvas, area: Box) -> Option<Box> {
+    if !valid_canvas(canvas) {
+        return .None
+    }
+    let lo_x = std.num.min(area.x0, area.x1)
+    let hi_x = std.num.max(area.x0, area.x1)
+    let lo_y = std.num.min(area.y0, area.y1)
+    let hi_y = std.num.max(area.y0, area.y1)
+    let x0 = std.num.clamp(lo_x, 0i64, canvas.width)
+    let x1 = std.num.clamp(hi_x, 0i64, canvas.width)
+    let y0 = std.num.clamp(lo_y, 0i64, canvas.height)
+    let y1 = std.num.clamp(hi_y, 0i64, canvas.height)
+    if x0 >= x1 || y0 >= y1 {
+        return .None
+    }
+    .Some(Box { x0, y0, x1, y1 })
+}
+
+/// Computes the automatic output scale for `area`: the maximum native scale of
+/// intersecting displays, clamped to at least 1x.
+pub fn output_scale_for_area(canvas: VirtualCanvas, frames: [DisplayFrame], area: Box) -> Option<f64> {
+    if frames.len() == 0u64 {
+        return .None
+    }
+    let .Some(clipped) = normalized_clipped_area(canvas, area) else {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < frames.len() {
+        if !valid_display_frame(frames[i]) {
+            return .None
+        }
+        i += 1u64
+    }
+    let scale: f64 = 1.0
+    let j: u64 = 0u64
+    while j < frames.len() {
+        let info = frames[j].info
+        let box = display_virtual_box(canvas, info)
+        if boxes_overlap(box, clipped) {
+            let native = display_scale(info)
+            if native > scale {
+                scale = native
+            }
+        }
+        j += 1u64
+    }
+    .Some(scale)
+}
+
+// Matches capture.blood's logical-to-pixel edge rounding. Kept local so both
+// packages stay independent and private helpers never collide.
+priv fn scaled_pixel_edge(point: f64, extent: f64, pixels: u64, upper: bool) -> u64 {
+    if point <= 0.0 { return 0u64 }
+    if point >= extent { return pixels }
+    let product = point * pixels.to_f64()
+    let value = if std.f64.is_finite(product) { product / extent } else { point / extent * pixels.to_f64() }
+    let rounded = if upper { std.f64.ceil(value) } else { std.f64.floor(value) }
+    std.num.min(pixels, rounded.to_u64())
+}
+
+priv fn scaled_output_extent(points: i64, scale: f64) -> Option<u64> {
+    let raw = points.to_f64() * scale
+    if !std.f64.is_finite(raw) || raw <= 0.0 {
+        return .None
+    }
+    let rounded = std.f64.ceil(raw)
+    if !std.f64.is_finite(rounded) || rounded <= 0.0 || rounded > std.u32.MAX.to_f64() {
+        return .None
+    }
+    let pixels = rounded.to_u64()
+    if pixels == 0u64 {
+        return .None
+    }
+    .Some(pixels)
+}
+
+priv fn output_edge(offset_points: i64, scale: f64, extent: u64, at_end: bool) -> u64 {
+    if at_end {
+        return extent
+    }
+    let raw = offset_points.to_f64() * scale
+    if !std.f64.is_finite(raw) || raw <= 0.0 {
+        return 0u64
+    }
+    let floored = std.f64.floor(raw)
+    if floored >= extent.to_f64() {
+        return extent
+    }
+    floored.to_u64()
+}
+
+priv fn blit_direct(mut out: Vec<u8>, src: pinclip.RgbaImage, sx0: u64, sy0: u64, width: u64, height: u64, dx0: u64, dy0: u64, out_width: u64) {
+    let src_stride = src.width.to_u64()
+    let source: [u8] = src.pixels.view_of()
+    let row_bytes = width * 4u64
+    let row: u64 = 0u64
+    while row < height {
+        let src_off = ((sy0 + row) * src_stride + sx0) * 4u64
+        let dst_off = ((dy0 + row) * out_width + dx0) * 4u64
+        std.Vec.copy_from_slice(mut out, dst_off, source, src_off, row_bytes)
+        row += 1u64
+    }
+}
+
+priv fn blit_scaled(mut out: Vec<u8>, src: pinclip.RgbaImage, sx0: u64, sy0: u64, src_w: u64, src_h: u64, dx0: u64, dy0: u64, dst_w: u64, dst_h: u64, out_width: u64) {
+    let src_stride = src.width.to_u64()
+    let source: [u8] = src.pixels.view_of()
+    let dy: u64 = 0u64
+    while dy < dst_h {
+        let sy = sy0 + (dy * src_h) / dst_h
+        let dst_row = (dy0 + dy) * out_width
+        let dx: u64 = 0u64
+        while dx < dst_w {
+            let sx = sx0 + (dx * src_w) / dst_w
+            let si = (sy * src_stride + sx) * 4u64
+            let di = (dst_row + dx0 + dx) * 4u64
+            out[di] = source[si]
+            out[di + 1u64] = source[si + 1u64]
+            out[di + 2u64] = source[si + 2u64]
+            out[di + 3u64] = source[si + 3u64]
+            dx += 1u64
+        }
+        dy += 1u64
+    }
+}
+
+/// Crops a normalized virtual top-left selection across one or more display
+/// frames at their maximum native scale (at least 1x). Holes between displays
+/// stay transparent. A selection fully inside one display matches `capture.crop`.
+pub fn crop_multiscreen(canvas: VirtualCanvas, frames: [DisplayFrame], area: Box) -> Option<pinclip.RgbaImage> {
+    let .Some(scale) = output_scale_for_area(canvas, frames, area) else {
+        return .None
+    }
+    crop_multiscreen_at_scale(canvas, frames, area, scale)
+}
+
+/// Same as `crop_multiscreen` with an explicit positive output scale.
+pub fn crop_multiscreen_at_scale(canvas: VirtualCanvas, frames: [DisplayFrame], area: Box, target_scale: f64) -> Option<pinclip.RgbaImage> {
+    if !std.f64.is_finite(target_scale) || target_scale <= 0.0 {
+        return .None
+    }
+    if frames.len() == 0u64 {
+        return .None
+    }
+    let .Some(clipped) = normalized_clipped_area(canvas, area) else {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < frames.len() {
+        if !valid_display_frame(frames[i]) {
+            return .None
+        }
+        i += 1u64
+    }
+
+    let hit_count: u64 = 0u64
+    let hit_index: u64 = 0u64
+    let j: u64 = 0u64
+    while j < frames.len() {
+        let box = display_virtual_box(canvas, frames[j].info)
+        if boxes_overlap(box, clipped) {
+            hit_count += 1u64
+            hit_index = j
+        }
+        j += 1u64
+    }
+
+    // Exact single-display parity: reuse capture.crop's fractional pixel bounds.
+    if hit_count == 1u64 {
+        let info = frames[hit_index].info
+        let box = display_virtual_box(canvas, info)
+        let covered = box.x0 <= clipped.x0 && box.x1 >= clipped.x1
+            && box.y0 <= clipped.y0 && box.y1 >= clipped.y1
+        let diff = abs_f64(target_scale - display_scale(info))
+        if covered && diff <= 0.000000001 {
+            let lx0 = clipped.x0 - box.x0
+            let ly0 = clipped.y0 - box.y0
+            let lx1 = clipped.x1 - box.x0
+            let ly1 = clipped.y1 - box.y0
+            return crop(
+                frames[hit_index].frame,
+                info.width.to_f64(),
+                info.height.to_f64(),
+                lx0.to_f64(),
+                ly0.to_f64(),
+                lx1.to_f64(),
+                ly1.to_f64(),
+            )
+        }
+    }
+
+    let out_w = match scaled_output_extent(clipped.x1 - clipped.x0, target_scale) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let out_h = match scaled_output_extent(clipped.y1 - clipped.y0, target_scale) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let total = out_w * out_h
+    if total == 0u64 || total > MAX_OUTPUT_PIXELS || total > std.u64.MAX / 4u64 {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.filled<u8>(total * 4u64, 0u8)
+
+    let k: u64 = 0u64
+    while k < frames.len() {
+        let info = frames[k].info
+        let box = display_virtual_box(canvas, info)
+        let ix0 = std.num.max(box.x0, clipped.x0)
+        let ix1 = std.num.min(box.x1, clipped.x1)
+        let iy0 = std.num.max(box.y0, clipped.y0)
+        let iy1 = std.num.min(box.y1, clipped.y1)
+        if ix0 < ix1 && iy0 < iy1 {
+            let lx0 = ix0 - box.x0
+            let lx1 = ix1 - box.x0
+            let ly0 = iy0 - box.y0
+            let ly1 = iy1 - box.y0
+            let sx0 = scaled_pixel_edge(lx0.to_f64(), info.width.to_f64(), info.pixel_width.to_u64(), false)
+            let sx1 = scaled_pixel_edge(lx1.to_f64(), info.width.to_f64(), info.pixel_width.to_u64(), true)
+            let sy0 = scaled_pixel_edge(ly0.to_f64(), info.height.to_f64(), info.pixel_height.to_u64(), false)
+            let sy1 = scaled_pixel_edge(ly1.to_f64(), info.height.to_f64(), info.pixel_height.to_u64(), true)
+            if sx0 < sx1 && sy0 < sy1 {
+                let ox0 = output_edge(ix0 - clipped.x0, target_scale, out_w, false)
+                let ox1 = output_edge(ix1 - clipped.x0, target_scale, out_w, ix1 == clipped.x1)
+                let oy0 = output_edge(iy0 - clipped.y0, target_scale, out_h, false)
+                let oy1 = output_edge(iy1 - clipped.y0, target_scale, out_h, iy1 == clipped.y1)
+                if ox0 < ox1 && oy0 < oy1 {
+                    let src_w = sx1 - sx0
+                    let src_h = sy1 - sy0
+                    let dst_w = ox1 - ox0
+                    let dst_h = oy1 - oy0
+                    if src_w == dst_w && src_h == dst_h {
+                        blit_direct(mut pixels, frames[k].frame, sx0, sy0, src_w, src_h, ox0, oy0, out_w)
+                    } else {
+                        blit_scaled(mut pixels, frames[k].frame, sx0, sy0, src_w, src_h, ox0, oy0, dst_w, dst_h, out_w)
+                    }
+                }
+            }
+        }
+        k += 1u64
+    }
+
+    .Some(pinclip.RgbaImage {
+        width: out_w.to_u32()
+        height: out_h.to_u32()
+        pixels: move pixels
+    })
+}
+
+/// Fast fixed-grid sampling report for blank/underdrawn frames. A frame is
+/// flagged when sampled pixels are all transparent, all near-black, or within
+/// `UNDERDRAW_MAX_SPREAD` per channel (single-color/flat frame).
+pub fn underdraw_report(frame: pinclip.RgbaImage) -> Option<UnderdrawReport> {
+    if !valid_rgba_source(frame) {
+        return .None
+    }
+    let width = frame.width.to_u64()
+    let height = frame.height.to_u64()
+    let step_x = (width + UNDERDRAW_SAMPLE_GRID - 1u64) / UNDERDRAW_SAMPLE_GRID
+    let step_y = (height + UNDERDRAW_SAMPLE_GRID - 1u64) / UNDERDRAW_SAMPLE_GRID
+    let stride = width
+    let source: [u8] = frame.pixels.view_of()
+
+    let sampled: u64 = 0u64
+    let transparent: u64 = 0u64
+    let min_r: u8 = 255u8
+    let max_r: u8 = 0u8
+    let min_g: u8 = 255u8
+    let max_g: u8 = 0u8
+    let min_b: u8 = 255u8
+    let max_b: u8 = 0u8
+
+    let y: u64 = 0u64
+    while y < height {
+        let x: u64 = 0u64
+        while x < width {
+            let off = (y * stride + x) * 4u64
+            let r = source[off]
+            let g = source[off + 1u64]
+            let b = source[off + 2u64]
+            let a = source[off + 3u64]
+            if a == 0u8 {
+                transparent += 1u64
+            }
+            if r < min_r { min_r = r }
+            if r > max_r { max_r = r }
+            if g < min_g { min_g = g }
+            if g > max_g { max_g = g }
+            if b < min_b { min_b = b }
+            if b > max_b { max_b = b }
+            sampled += 1u64
+            x += step_x
+        }
+        y += step_y
+    }
+
+    let spread_r = max_r - min_r
+    let spread_g = max_g - min_g
+    let spread_b = max_b - min_b
+    let spread = std.num.max(spread_r, std.num.max(spread_g, spread_b))
+    let max_rgb = std.num.max(max_r, std.num.max(max_g, max_b))
+    let all_transparent = sampled > 0u64 && transparent == sampled
+    let all_black = max_r <= UNDERDRAW_BLACK_MAX && max_g <= UNDERDRAW_BLACK_MAX && max_b <= UNDERDRAW_BLACK_MAX
+    let flat = spread <= UNDERDRAW_MAX_SPREAD
+    let underdrawn = sampled == 0u64 || all_transparent || all_black || flat
+    .Some(UnderdrawReport {
+        sampled
+        opaque_samples: sampled - transparent
+        max_rgb
+        channel_spread: spread
+        all_transparent
+        all_black
+        flat
+        underdrawn
+    })
+}
+
+/// Returns true when a frame is invalid or likely a transparent/black/flat
+/// underdrawn capture that should be retried or rejected.
+pub fn is_likely_underdrawn(frame: pinclip.RgbaImage) -> bool {
+    let .Some(report) = underdraw_report(frame) else {
+        return true
+    }
+    report.underdrawn
+}
