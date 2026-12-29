@@ -1,6 +1,6 @@
 # Pinshot 产品与开发计划
 
-2026-12-29 · 当前阶段 P3 · 交互原型待体验
+2026-12-29 · 当前阶段 P4 · Blood 源码调研完成，原生验证待开始
 
 Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出重点，通常直接复制给别人，偶尔把图片钉在屏幕上作参考。目标是用一个可独立启动的 Pinshot.app 完成这些操作，减少后台资源占用，同时用真实项目评估 [Blood](https://github.com/anomalyco/blood) 的桌面开发体验。
 
@@ -51,7 +51,7 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | P1 交互分析（初稿） | Codex | 在 [交互设计](interaction-design.md) 说明选区、文字输入、贴图焦点、取消与恢复流程 |
 | P2 产品需求（初稿） | Codex | 在 [PRD](PRD.md) 定义功能优先级、异常行为与可执行的验收场景 |
 | P3 交互原型 | Codex、用户 | 用 [交互原型](prototypes/pinshot.html) 演示直接复制和置顶后复制两条路径，用户体验后调整 |
-| P4 技术调研 | Codex | 在 technical-research.md 记录 Blood 工具链、平台能力和风险，在 architecture.md 划分模块、接口与验证顺序 |
+| P4 技术调研 | Codex | [Blood 调研](technical-research.md) 已记录工具链、平台能力和风险，[架构提案](architecture.md) 已划分模块、接口与验证顺序 |
 | P5 工程与技术验证 | Codex、Pi | 建立最小工程，记录版本、构建和启动命令，完成下节验证，明确可行范围 |
 | P6 首版并行实现 | Pi、Codex | 按模块交付代码与测试，主控整合为可运行的 Pinshot.app |
 | P7 集成与性能 | Codex、Pi | 完成关键场景回归，报告资源消耗、已知限制和未测环境 |
