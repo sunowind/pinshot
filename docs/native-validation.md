@@ -179,4 +179,11 @@
   - `scripts/verify.sh`（168 项 Blood 测试，含编辑器双击复制关闭与工具栏/手柄保护测试、0 lint 告警、全部原生离线检查与打包签名）、`integrations/tinycast/verify.sh` 与 `scripts/check-session.sh` 全部通过。
 - **真机实测与未覆盖项**：
   - 已在当前 Mac（Apple Silicon、`3456×2234` Retina、macOS 27.3.1）实测确认：选区/标注后双击选区内部可直接复制并关闭，Worker 在空闲 2 秒后退出归还内存，常驻壳恢复轻量占用。
-  - 待人工验收项：使用 `scripts/install.sh` 覆盖安装到 `/Applications/Pinshot.app` 后的 TCC 屏幕录制授权延续性、跨多屏/全屏空间贴图行为以及日常连续使用一周稳定性。另记录 `scripts/check-hotkeys.sh` 因历史 `KeySpec` 迁移后探针仍发送 ASCII 字母 ID（与本轮改动无关）存在既有失败，待后续单独同步。
+  - 待人工验收项：使用 `scripts/install.sh` 覆盖安装到 `/Applications/Pinshot.app` 后的 TCC 屏幕录制授权延续性、跨多屏/全屏空间贴图行为以及日常连续使用一周稳定性。
+
+## 热键探针同步、M2 增强批与 M4 多屏纯算法核心（2026-12-29）
+
+- **热键探针修复（`d9751de`）**：将 [scripts/check-hotkeys.m](../scripts/check-hotkeys.m) 的合成 Carbon 事件 ID 同步为 `pkg/hotkey/native.m` 的 32 位打包 `KeySpec`，并补充 `pinshot_hotkey_enable_spec`（`⌘⌥J`、`F6`、幂等注册、重复抑制、角色互换与注销后第三方重注册校验）。`scripts/check-hotkeys.sh` 实测通过：`ok: Carbon hotkeys, repeat suppression, conflict rollback, swap, spec API and release`。
+- **M2 增强批核心（`5b4b829`）**：在 `pkg/edit/` 新增 `highlight.blood`（行区间并集一次压暗，插入 `脱敏 → 高亮并集 → 矢量/文字/放大镜` 三层渲染与命中顺序）、`loupe.blood`（单圆/双圆 2× 放大镜，局部缓冲防原位污染，源偏移压缩至 `Mark.group` 守住 64B Copy 结构体上限）与 `eyedropper.blood`（像素采样、`#RRGGBB` / `rgb(...)` 与局部网格），新增 10 项离线单测。
+- **M4 多屏核心（`ecde64c`）**：在 `pkg/capture/` 新增 `multiscreen.blood` 与 `multiscreen_tests.blood`，覆盖 AppKit 左下 ↔ 顶左虚拟画布双向换算（含负坐标左/下副屏）、指针屏优先排序、多屏窗口投影、混用 1×/2× 跨屏选区裁剪拼接与 32×32 网格欠绘制帧检测，新增 9 项离线单测。
+- **整合验证**：`scripts/verify.sh && scripts/check-hotkeys.sh` 全绿通过（**187** 项 Blood 测试全部通过、0 lint 告警、全部原生离线检查、应用打包临时签名与真实 Carbon 热键探针通过）。尚未接入 `pinshot/` 编辑器 UI 按钮、取色 HUD 及 `pkg/capture/screen.m` 多屏原生捕获。
