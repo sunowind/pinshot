@@ -1,7 +1,7 @@
 /// Releasable global hotkeys via Carbon RegisterEventHotKey.
 Package {
     name: "hotkey"
-    version: "0.1.2"
+    version: "0.1.3"
     caps: []
     ffi: Ffi {
         symbols: ["pinshot_hotkey_enable", "pinshot_hotkey_enable_spec", "pinshot_hotkey_disable", "pinshot_hotkey_poll"]
