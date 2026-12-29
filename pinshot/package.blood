@@ -5,6 +5,9 @@ Package {
     entry: "pinshot.main"
     caps: [.Env, .Stdio]
     deps: [
+        Dep { name: "capture" },
+        Dep { name: "edit" },
+        Dep { name: "pinclip" },
         Dep { name: "pin", allow_ffi: true },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },

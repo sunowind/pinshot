@@ -12,7 +12,8 @@ fn sync_pinch(mut r: ui.app.Runner<u64, pin.Msg>, s: pin.State) needs { pin.Nati
 }
 
 fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native } {
-    let from_clipboard = std.sys.Env.arg(0) == .Some("--clipboard")
+    let arg = std.sys.Env.arg(0)
+    let from_clipboard = arg == .Some("--clipboard")
     let state = if from_clipboard {
         let source = pin.read_panel() catch {
             _ => {
@@ -23,6 +24,13 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         let .Some(p) = move source else {
             std.sys.Stdio.eprintln("Pinshot: no image on the clipboard.")
             return 4u8
+        }
+        pin.State { panels: [move p], pending_copy: .None }
+    } else if arg == .Some("--sample") {
+        let sample = sample_panel()
+        let .Some(p) = move sample else {
+            std.sys.Stdio.eprintln("Pinshot: could not compose the sample image.")
+            return 6u8
         }
         pin.State { panels: [move p], pending_copy: .None }
     } else { pin.initial_state() }

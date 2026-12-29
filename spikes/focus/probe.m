@@ -12,7 +12,8 @@ void pinshot_probe(const uint8_t *label, size_t length) {
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
         if (result != KERN_SUCCESS) abort();
-        fprintf(stderr, "%-20.*s footprint=%.2f MiB", (int)length, label, vm.phys_footprint / 1048576.0);
+        fprintf(stderr, "%-20.*s footprint=%.2f MiB active=%d", (int)length, label,
+                vm.phys_footprint / 1048576.0, NSApp.isActive);
         for (NSWindow *w in NSApp.windows) {
             if ([w isKindOfClass:NSPanel.class] && w.visible)
                 fprintf(stderr, " visible=%ld%s", (long)w.windowNumber, w.isKeyWindow ? "(key)" : "");

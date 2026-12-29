@@ -1,0 +1,177 @@
+namespace edit.tests
+
+priv fn make_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            let alpha: u8 = ((x * 37u64 + y * 53u64) % 256u64).to_u8()
+            pixels.push((x * 11u64 + 3u64).to_u8())
+            pixels.push((y * 17u64 + 5u64).to_u8())
+            pixels.push(((x + y) * 7u64 + 9u64).to_u8())
+            pixels.push(alpha)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn pixel_at(img: pinclip.RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let i: u64 = (y * img.width.to_u64() + x) * 4u64
+    (img.pixels[i], img.pixels[i + 1u64], img.pixels[i + 2u64], img.pixels[i + 3u64])
+}
+
+priv fn assert_red(img: pinclip.RgbaImage, x: u64, y: u64) {
+    assert pixel_at(img, x, y) == (255u8, 0u8, 0u8, 255u8)
+}
+
+priv fn assert_original(img: pinclip.RgbaImage, original: pinclip.RgbaImage, x: u64, y: u64) {
+    assert pixel_at(img, x, y) == pixel_at(original, x, y)
+}
+
+test "outline paints opaque red inward on the half-open rectangle and preserves alpha elsewhere" {
+    let before: pinclip.RgbaImage = make_image(6u32, 5u32)
+    let img: pinclip.RgbaImage = make_image(6u32, 5u32)
+    // Rectangle [1,5) x [1,4): the last border column is 4, not 5; last row is 3, not 4.
+    assert edit.outline(mut img, 1i64, 1i64, 5i64, 4i64, 1u32)
+    for y in 0..5u64 {
+        for x in 0..6u64 {
+            let border: bool = (x == 1u64 || x == 4u64) && y >= 1u64 && y <= 3u64
+                || (y == 1u64 || y == 3u64) && x >= 1u64 && x <= 4u64
+            if border {
+                assert_red(img, x, y)
+            } else {
+                assert_original(img, before, x, y)
+            }
+        }
+    }
+    // Interior stays translucent/unchanged, and the transparent channel is respected.
+    assert pixel_at(img, 2u64, 2u64) == pixel_at(before, 2u64, 2u64)
+    assert pixel_at(img, 2u64, 2u64) != (0u8, 0u8, 0u8, 255u8)
+    assert pixel_at(img, 5u64, 1u64) == pixel_at(before, 5u64, 1u64)
+    assert pixel_at(img, 1u64, 4u64) == pixel_at(before, 1u64, 4u64)
+}
+
+test "reverse drags normalize, thick strokes grow inward, and interior stays hollow" {
+    let before: pinclip.RgbaImage = make_image(9u32, 8u32)
+    let forward: pinclip.RgbaImage = make_image(9u32, 8u32)
+    let reverse: pinclip.RgbaImage = make_image(9u32, 8u32)
+    assert edit.outline(mut forward, 1i64, 1i64, 7i64, 6i64, 2u32)
+    assert edit.outline(mut reverse, 7i64, 6i64, 1i64, 1i64, 2u32)
+    assert forward.pixels == reverse.pixels
+
+    for y in 0..8u64 {
+        for x in 0..9u64 {
+            let inside: bool = x >= 1u64 && x < 7u64 && y >= 1u64 && y < 6u64
+            let border: bool = inside
+                && (x < 3u64 || x >= 5u64 || y < 3u64 || y >= 4u64)
+            if border {
+                assert_red(forward, x, y)
+            } else {
+                assert_original(forward, before, x, y)
+            }
+        }
+    }
+    // 2px border on [1,7) x [1,6): x 1,2,5,6 and y 1,2,4,5 are red; interior x 3,4 y 3 is untouched.
+    assert pixel_at(forward, 3u64, 3u64) == pixel_at(before, 3u64, 3u64)
+    assert pixel_at(forward, 4u64, 3u64) == pixel_at(before, 4u64, 3u64)
+}
+
+test "clipping trims out-of-bounds sides without inventing new edges" {
+    let before: pinclip.RgbaImage = make_image(8u32, 6u32)
+    let img: pinclip.RgbaImage = make_image(8u32, 6u32)
+    // Left edge is outside: only top, bottom and right edges remain visible.
+    assert edit.outline(mut img, -2i64, 1i64, 5i64, 5i64, 1u32)
+    for x in 0..5u64 {
+        assert_red(img, x, 1u64)
+        assert_red(img, x, 4u64)
+    }
+    for y in 1..5u64 {
+        assert_red(img, 4u64, y)
+    }
+    // No fake left edge at x=0 between the horizontal borders.
+    assert_original(img, before, 0u64, 2u64)
+    assert_original(img, before, 0u64, 3u64)
+    assert_original(img, before, 3u64, 2u64)
+    assert_original(img, before, 3u64, 3u64)
+    assert_original(img, before, 5u64, 2u64)
+
+    // Right and bottom edges are outside: top and left edges only, no fake image-border edges.
+    let second: pinclip.RgbaImage = make_image(8u32, 6u32)
+    assert edit.outline(mut second, 3i64, 2i64, 12i64, 10i64, 1u32)
+    for x in 3..8u64 {
+        assert_red(second, x, 2u64)
+    }
+    for y in 2..6u64 {
+        assert_red(second, 3u64, y)
+    }
+    assert_original(second, before, 7u64, 3u64)
+    assert_original(second, before, 7u64, 5u64)
+    assert_original(second, before, 4u64, 5u64)
+    assert_original(second, before, 4u64, 3u64)
+}
+
+test "thin border around a huge rectangle paints nothing and reports false" {
+    let before: pinclip.RgbaImage = make_image(4u32, 3u32)
+    let img: pinclip.RgbaImage = make_image(4u32, 3u32)
+    // All four original edges are outside the image and thickness does not reach inside.
+    assert !edit.outline(mut img, std.i64.MIN, std.i64.MIN, std.i64.MAX, std.i64.MAX, 1u32)
+    assert img.pixels == before.pixels
+
+    // Fully outside the image: rejected without mutation.
+    assert !edit.outline(mut img, 10i64, 10i64, 20i64, 20i64, 2u32)
+    assert !edit.outline(mut img, -10i64, -10i64, 0i64, 0i64, 2u32)
+    assert img.pixels == before.pixels
+}
+
+test "invalid input returns false and leaves pixels unchanged" {
+    let before: pinclip.RgbaImage = make_image(5u32, 4u32)
+    let img: pinclip.RgbaImage = make_image(5u32, 4u32)
+    assert !edit.outline(mut img, 0i64, 0i64, 4i64, 4i64, 0u32)
+    assert !edit.outline(mut img, 2i64, 0i64, 2i64, 4i64, 1u32)
+    assert !edit.outline(mut img, 0i64, 2i64, 4i64, 2i64, 1u32)
+    assert img.pixels == before.pixels
+
+    let zero_w: pinclip.RgbaImage = make_image(0u32, 4u32)
+    assert !edit.outline(mut zero_w, 0i64, 0i64, 4i64, 4i64, 1u32)
+    let zero_h: pinclip.RgbaImage = make_image(4u32, 0u32)
+    assert !edit.outline(mut zero_h, 0i64, 0i64, 4i64, 4i64, 1u32)
+
+    let short: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 5u32,
+        height: 4u32,
+        pixels: Vec.with_capacity_u8(3u64),
+    }
+    assert !edit.outline(mut short, 0i64, 0i64, 4i64, 4i64, 1u32)
+    assert short.pixels.len() == 0u64
+}
+
+test "thickness filling the rectangle and u32 max thickness stay in bounds" {
+    let before: pinclip.RgbaImage = make_image(4u32, 3u32)
+    let img: pinclip.RgbaImage = make_image(4u32, 3u32)
+    assert edit.outline(mut img, 1i64, 1i64, 3i64, 3i64, 99u32)
+    for y in 0..3u64 {
+        for x in 0..4u64 {
+            if x >= 1u64 && x < 3u64 && y >= 1u64 && y < 3u64 {
+                assert_red(img, x, y)
+            } else {
+                assert_original(img, before, x, y)
+            }
+        }
+    }
+
+    let wide_before: pinclip.RgbaImage = make_image(3u32, 2u32)
+    let wide: pinclip.RgbaImage = make_image(3u32, 2u32)
+    assert edit.outline(mut wide, -1i64, 0i64, 2i64, 2i64, std.u32.MAX)
+    for y in 0..2u64 {
+        for x in 0..3u64 {
+            if x < 2u64 {
+                assert_red(wide, x, y)
+            } else {
+                assert_original(wide, wide_before, x, y)
+            }
+        }
+    }
+}

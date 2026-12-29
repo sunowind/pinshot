@@ -1,0 +1,154 @@
+namespace capture.tests
+
+priv fn sample_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = []
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let y: u64 = 0u64
+    while y < height {
+        let x: u64 = 0u64
+        while x < width {
+            let i = y * width + x
+            pixels.push(x.to_u8())
+            pixels.push(y.to_u8())
+            pixels.push(i.to_u8())
+            pixels.push((17u64 + (i * 13u64) % 238u64).to_u8())
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels }
+}
+
+priv fn reference_crop(src: pinclip.RgbaImage, left: u64, top: u64, right: u64, bottom: u64) -> pinclip.RgbaImage {
+    let out_w = right - left
+    let out_h = bottom - top
+    let row_bytes = out_w * 4u64
+    let pixels: Vec<u8> = []
+    let row = top
+    while row < bottom {
+        let start = (row * src.width.to_u64() + left) * 4u64
+        pixels.push_bytes(src.pixels[start..start + row_bytes])
+        row += 1u64
+    }
+    pinclip.RgbaImage { width: out_w.to_u32(), height: out_h.to_u32(), pixels }
+}
+
+test "Retina 2x logical drag crops exact pixel rectangle" {
+    let src = sample_image(200u32, 120u32)
+    let .Some(img) = capture.crop(src, 100.0, 60.0, 10.0, 5.0, 40.0, 35.0) else {
+        assert false
+        return
+    }
+    let expected = reference_crop(src, 20u64, 10u64, 80u64, 70u64)
+    assert img.width == 60u32 && img.height == 60u32
+    assert img.pixels == expected.pixels
+    assert img.width.to_u64() * img.height.to_u64() * 4u64 == img.pixels.len()
+}
+
+test "non-integer scale rounds outward and maps rows tightly" {
+    let src = sample_image(13u32, 10u32)
+    let .Some(img) = capture.crop(src, 4.0, 3.0, 0.5, 0.25, 2.1, 2.5) else {
+        assert false
+        return
+    }
+    let expected = reference_crop(src, 1u64, 0u64, 7u64, 9u64)
+    assert img.width == 6u32 && img.height == 9u32
+    assert img.pixels == expected.pixels
+    assert img.pixels.len() == 6u64 * 9u64 * 4u64
+}
+
+test "reverse drag normalizes to the same crop" {
+    let src = sample_image(200u32, 120u32)
+    let .Some(forward) = capture.crop(src, 100.0, 60.0, 12.3, 7.1, 48.8, 31.2) else {
+        assert false
+        return
+    }
+    let .Some(reverse) = capture.crop(src, 100.0, 60.0, 48.8, 31.2, 12.3, 7.1) else {
+        assert false
+        return
+    }
+    let expected = reference_crop(src, 24u64, 14u64, 98u64, 63u64)
+    assert forward.width == 74u32 && forward.height == 49u32
+    assert forward.pixels == expected.pixels
+    assert reverse.width == forward.width && reverse.height == forward.height
+    assert reverse.pixels == forward.pixels
+}
+
+test "selection clips to image edges on every side" {
+    let src = sample_image(200u32, 120u32)
+    let .Some(leading) = capture.crop(src, 100.0, 60.0, -25.4, -10.3, 12.2, 15.1) else {
+        assert false
+        return
+    }
+    let expected_leading = reference_crop(src, 0u64, 0u64, 25u64, 31u64)
+    assert leading.width == 25u32 && leading.height == 31u32
+    assert leading.pixels == expected_leading.pixels
+
+    let .Some(trailing) = capture.crop(src, 100.0, 60.0, 92.1, 53.2, 130.0, 90.0) else {
+        assert false
+        return
+    }
+    let expected_trailing = reference_crop(src, 184u64, 106u64, 200u64, 120u64)
+    assert trailing.width == 16u32 && trailing.height == 14u32
+    assert trailing.pixels == expected_trailing.pixels
+
+    let .Some(covering) = capture.crop(src, 100.0, 60.0, -50.0, -50.0, 200.0, 200.0) else {
+        assert false
+        return
+    }
+    assert covering.width == 200u32 && covering.height == 120u32
+    assert covering.pixels == src.pixels
+}
+
+test "empty selections and invalid input return none" {
+    let src = sample_image(20u32, 10u32)
+    assert capture.crop(src, 10.0, 5.0, 2.0, 1.0, 2.0, 4.0) is .None
+    assert capture.crop(src, 10.0, 5.0, 2.0, 1.0, 8.0, 1.0) is .None
+    assert capture.crop(src, 10.0, 5.0, -5.0, 0.0, -1.0, 4.0) is .None
+    assert capture.crop(src, 10.0, 5.0, 15.0, 0.0, 20.0, 4.0) is .None
+    assert capture.crop(src, 0.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop(src, -10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop(src, 10.0, 0.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop(src, std.f64.NAN, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop(src, std.f64.INFINITY, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop(src, 10.0, 5.0, std.f64.NAN, 0.0, 5.0, 5.0) is .None
+    assert capture.crop(src, 10.0, 5.0, 0.0, -std.f64.INFINITY, 5.0, 5.0) is .None
+    assert capture.crop(src, 10.0, 5.0, 0.0, 0.0, 5.0, std.f64.INFINITY) is .None
+
+    let empty_pixels: Vec<u8> = []
+    let zero_width = pinclip.RgbaImage { width: 0u32, height: 10u32, pixels: empty_pixels.clone() }
+    assert capture.crop(zero_width, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    let zero_height = pinclip.RgbaImage { width: 20u32, height: 0u32, pixels: empty_pixels.clone() }
+    assert capture.crop(zero_height, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    let short_pixels = src.pixels.slice(0u64, 4u64 * 20u64 * 10u64 - 1u64)
+    let short = pinclip.RgbaImage { width: 20u32, height: 10u32, pixels: short_pixels }
+    assert capture.crop(short, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    let huge = pinclip.RgbaImage { width: std.u32.MAX, height: std.u32.MAX, pixels: empty_pixels }
+    assert capture.crop(huge, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+}
+
+test "crop owns compact pixels independent of the source image" {
+    let src = sample_image(20u32, 10u32)
+    let .Some(img) = capture.crop(src, 10.0, 5.0, 1.0, 1.0, 4.0, 3.0) else {
+        assert false
+        return
+    }
+    let expected = reference_crop(src, 2u64, 2u64, 8u64, 6u64)
+    assert img.width == 6u32 && img.height == 4u32
+    assert img.pixels.len() == 6u64 * 4u64 * 4u64
+    assert img.pixels == expected.pixels
+    let before = img.pixels.clone()
+    src.pixels[(2 * 20 + 2) * 4] = 255u8
+    assert img.pixels == before
+}
+
+test "fractional scale keeps exact pixel boundaries and rejects a drag beyond the right edge" {
+    let src = sample_image(30, 4)
+    assert capture.crop(src, 22.0, 4.0, 22.0, 0.0, 23.0, 4.0) is .None
+    let .Some(img) = capture.crop(src, 22.0, 4.0, 11.0, 0.0, 22.0, 4.0) else {
+        assert false
+        return
+    }
+    assert img.width == 15 && img.pixels[0] == 15
+}

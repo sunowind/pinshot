@@ -15,15 +15,20 @@ pub fn flush_copy(mut s: State) needs { ui.desktop.Host } fails { pinclip.Error 
 pub fn read_panel() -> Option<Panel> needs { ui.desktop.Host } fails { pinclip.Error } {
     let source = pinclip.read_image()?
     let .Some(img) = move source else { return .None }
+    .Some(image_panel(move img))
+}
+
+/// Takes ownership of a validated straight RGBA8 image for a single-panel launch.
+pub fn image_panel(move img: pinclip.RgbaImage) -> Panel {
     let w = img.width.to_u64()
     let h = img.height.to_u64()
-    .Some(Panel {
+    Panel {
         id: PANEL_1_ID, px_w: w, px_h: h, rgba: move img.pixels
         image: ui.ImageId.none(), uploaded: false
         scale: std.num.min(1.0, 800.0 / std.num.max(w, h).to_f32())
         origin_x: 0.0, origin_y: 0.0, drag_start_x: 0.0, drag_start_y: 0.0
         drag_pointer_x: 0.0, drag_pointer_y: 0.0, dragging: false
-    })
+    }
 }
 
 pub fn center_image(mut p: Panel, area: ui.Rect, backing: f32) {

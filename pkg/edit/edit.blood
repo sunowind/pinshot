@@ -1,0 +1,76 @@
+/// Pure annotation rendering over straight RGBA8 images.
+namespace edit
+
+/// Draws an opaque pure-red hollow rectangle into `dst`.
+///
+/// The rectangle covers the half-open pixel area `[x0, x1) x [y0, y1)`, normalized
+/// so reverse drags (x0 > x1 or y0 > y1) behave like forward drags. The stroke grows
+/// inward from those edges by `thickness` pixels. Areas outside the image are clipped
+/// per edge, so clipping never creates an edge that was not part of the original
+/// rectangle. Interior pixels and pixels outside the rectangle are left untouched.
+///
+/// Returns `true` if any pixel was painted. Invalid input (zero thickness, empty
+/// rectangle, zero image dimensions, or a pixel buffer whose length does not match
+/// the dimensions) returns `false` and leaves `dst` unchanged.
+pub fn outline(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32) -> bool {
+    if thickness == 0u32 {
+        return false
+    }
+    if x0 == x1 || y0 == y1 {
+        return false
+    }
+    if dst.width == 0u32 || dst.height == 0u32 {
+        return false
+    }
+    let count: u64 = dst.width.to_u64() * dst.height.to_u64()
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    let expected: u64 = count * 4u64
+    if dst.pixels.len() != expected {
+        return false
+    }
+
+    let min_x: i64 = if x0 < x1 { x0 } else { x1 }
+    let max_x: i64 = if x0 < x1 { x1 } else { x0 }
+    let min_y: i64 = if y0 < y1 { y0 } else { y1 }
+    let max_y: i64 = if y0 < y1 { y1 } else { y0 }
+
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = if min_x > 0i64 { min_x } else { 0i64 }
+    let right: i64 = if max_x < img_w { max_x } else { img_w }
+    let top: i64 = if min_y > 0i64 { min_y } else { 0i64 }
+    let bottom: i64 = if max_y < img_h { max_y } else { img_h }
+    if left >= right || top >= bottom {
+        return false
+    }
+
+    let t: i64 = thickness.to_i64()
+    let inner_left: i64 = min_x + t
+    let inner_right: i64 = max_x - t
+    let inner_top: i64 = min_y + t
+    let inner_bottom: i64 = max_y - t
+    let stride: u64 = dst.width.to_u64()
+    let drew: bool = false
+
+    let py: i64 = top
+    while py < bottom {
+        let on_horizontal: bool = py < inner_top || py >= inner_bottom
+        let px: i64 = left
+        while px < right {
+            let on_border: bool = on_horizontal || px < inner_left || px >= inner_right
+            if on_border {
+                let offset: u64 = (py.to_u64() * stride + px.to_u64()) * 4u64
+                dst.pixels[offset] = 255u8
+                dst.pixels[offset + 1u64] = 0u8
+                dst.pixels[offset + 2u64] = 0u8
+                dst.pixels[offset + 3u64] = 255u8
+                drew = true
+            }
+            px += 1i64
+        }
+        py += 1i64
+    }
+    drew
+}

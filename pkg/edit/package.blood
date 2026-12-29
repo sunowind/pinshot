@@ -1,0 +1,10 @@
+/// Annotation composition (`namespace edit`): pure pixel edits over RGBA8 images.
+Package {
+    name: "edit"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "pinclip" },
+    ]
+}

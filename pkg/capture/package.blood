@@ -1,0 +1,9 @@
+/// Single-frame selection geometry: logical-point drag rectangles to packed RGBA8 crops.
+Package {
+    name: "capture"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "pinclip" },
+    ]
+}

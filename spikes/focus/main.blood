@@ -38,6 +38,7 @@ pub fn main() {
         Probe.sample("passive restore")
         assert Probe.is_key(a.host_handle()) == 0
         assert Probe.is_key(b.host_handle()) == 0
+        assert Probe.is_key(c.host_handle()) == 1
         // After a pin action only, present the new target last.
         c.set_visible(true)
         Probe.sample("final target")

@@ -1,0 +1,78 @@
+/// Screen-capture selection conversion: logical points (top-left origin) to pixel crops.
+namespace capture
+
+priv fn valid_source(src: pinclip.RgbaImage) -> bool {
+    let width = src.width.to_u64()
+    let height = src.height.to_u64()
+    if width == 0u64 || height == 0u64 {
+        return false
+    }
+    let count = width * height
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    src.pixels.len() == count * 4u64
+}
+
+// Multiply before dividing so exact pixel boundaries survive fractional scales
+// (e.g. 11 points on a 30 px / 22 pt display). Clip in logical space first.
+priv fn pixel_edge(point: f64, extent: f64, pixels: u64, upper: bool) -> u64 {
+    if point <= 0.0 { return 0 }
+    if point >= extent { return pixels }
+    let product = point * pixels.to_f64()
+    let value = if std.f64.is_finite(product) { product / extent } else { point / extent * pixels.to_f64() }
+    let rounded = if upper { std.f64.ceil(value) } else { std.f64.floor(value) }
+    std.num.min(pixels, rounded.to_u64())
+}
+
+/// Crops `src` from a drag rectangle in logical points with a top-left origin.
+/// Left/top round outward down and right/bottom round outward up, then clip to the
+/// image. Reversed drags normalize; empty or invalid input returns `.None`.
+pub fn crop(src: pinclip.RgbaImage, logical_width: f64, logical_height: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<pinclip.RgbaImage> {
+    if !valid_source(src) {
+        return .None
+    }
+    if !std.f64.is_finite(logical_width) || !std.f64.is_finite(logical_height) {
+        return .None
+    }
+    if logical_width <= 0.0 || logical_height <= 0.0 {
+        return .None
+    }
+    if !std.f64.is_finite(x0) || !std.f64.is_finite(y0)
+        || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) {
+        return .None
+    }
+    let lo_x = if x0 < x1 { x0 } else { x1 }
+    let hi_x = if x0 < x1 { x1 } else { x0 }
+    let lo_y = if y0 < y1 { y0 } else { y1 }
+    let hi_y = if y0 < y1 { y1 } else { y0 }
+    if lo_x == hi_x || lo_y == hi_y {
+        return .None
+    }
+
+    let px_w = src.width.to_u64()
+    let px_h = src.height.to_u64()
+    let left = pixel_edge(lo_x, logical_width, px_w, false)
+    let right = pixel_edge(hi_x, logical_width, px_w, true)
+    let top = pixel_edge(lo_y, logical_height, px_h, false)
+    let bottom = pixel_edge(hi_y, logical_height, px_h, true)
+    if left >= right || top >= bottom {
+        return .None
+    }
+
+    let out_w = right - left
+    let out_h = bottom - top
+    let row_bytes = out_w * 4u64
+    let pixels: Vec<u8> = Vec.with_capacity_u8(row_bytes * out_h)
+    let row = top
+    while row < bottom {
+        let start = (row * px_w + left) * 4u64
+        pixels.push_bytes(src.pixels[start..start + row_bytes])
+        row += 1u64
+    }
+    .Some(pinclip.RgbaImage {
+        width: out_w.to_u32()
+        height: out_h.to_u32()
+        pixels: move pixels
+    })
+}

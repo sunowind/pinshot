@@ -1,0 +1,29 @@
+namespace pinshot
+
+test "2x sample pin copies the selected pixels and red outline only on demand" {
+    provide { ui.desktop.Host.Memory } {
+        let sample = sample_panel()
+        let .Some(p) = move sample else { assert false; return }
+        let id = p.id
+        let s = pin.State { panels: [move p], pending_copy: .None }
+        assert pin.panel_width(s, id) == 240.0 && pin.panel_height(s, id) == 140.0
+        pin.update_state(mut s, .Zoom { id, dy: 40.0 }, 0.0, 0.0)
+        assert pin.panel_width(s, id) != 240.0
+        pin.flush_copy(mut s)?
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+        pin.update_state(mut s, .Copy { id }, 0.0, 0.0)
+        pin.flush_copy(mut s)?
+        let .Some(img) = pinclip.read_image()? else { assert false; return }
+        assert img.width == 480 && img.height == 280
+        assert img.pixels == s.panels[0].rgba
+        let original = pin.test_image(640, 400, 70)
+        let corner: u64 = (60 * 640 + 80) * 4
+        assert img.pixels.slice(0, 4) == original.slice(corner, corner + 4)
+        let edge: u64 = (40 * 480 + 48) * 4
+        let red: Vec<u8> = [255, 0, 0, 255]
+        assert img.pixels.slice(edge, edge + 4) == red
+        let inside: u64 = (46 * 480 + 54) * 4
+        let source: u64 = (106 * 640 + 134) * 4
+        assert img.pixels.slice(inside, inside + 4) == original.slice(source, source + 4)
+    }
+}

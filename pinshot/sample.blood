@@ -1,0 +1,16 @@
+namespace pinshot
+
+/// Fixed 2x frame and selection for exercising the export path without screen access.
+fn sample_panel() -> Option<pin.Panel> {
+    let frame = pinclip.RgbaImage {
+        width: 640, height: 400, pixels: pin.test_image(640, 400, 70)
+    }
+    let cropped = capture.crop(frame, 320.0, 200.0, 40.0, 30.0, 280.0, 170.0)
+    let .Some(img) = move cropped else { return .None }
+    if !edit.outline(mut img, 48, 40, 432, 240, 6) { return .None }
+    let panel = pin.image_panel(move img)
+    panel.scale = 0.5
+    panel.origin_x = 120.0
+    panel.origin_y = 360.0
+    .Some(move panel)
+}
