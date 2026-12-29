@@ -1,4 +1,5 @@
 /.local-tools/
+/.agents/skills/blood
 /build/
 /.blood/
 /.blood-install.*/

@@ -23,3 +23,7 @@ fi
 installed=$(.local-tools/blood --version)
 echo "$installed"
 [[ "$installed" == "blood $version "* ]] || { echo 'Unexpected local Blood version' >&2; exit 1; }
+if [[ -f .local-tools/share/skill/SKILL.md ]]; then
+    mkdir -p .agents/skills
+    ln -sfn ../../.local-tools/share/skill .agents/skills/blood
+fi

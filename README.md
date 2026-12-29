@@ -21,12 +21,12 @@
 需要 Apple Silicon、macOS 15+、Xcode Command Line Tools 16.3+。本机验证环境见[原生验证记录](docs/native-validation.md)。
 
 ```sh
-scripts/verify.sh      # 门禁：check、lint、test 和原生构建
+scripts/verify.sh      # 门禁：check、lint、test、原生离线检查与原生构建
 scripts/build.sh       # 只构建 build/Pinshot.app
 open -g -n build/Pinshot.app
 ```
 
-首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，仅使用本地临时签名。应用默认打开两张生成的测试图。可尝试拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
+首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`，并将内置官方 Blood skill 链接到 `.agents/skills/blood/` 供 coding agent 使用。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，仅使用本地临时签名。应用默认打开两张生成的测试图。可尝试拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
 
 ### 试用交互编辑器
 
@@ -71,4 +71,5 @@ build/Pinshot.app/Contents/MacOS/Pinshot --clipboard
 ## 项目资料
 
 - [产品需求与验收](docs/PRD.md) · [交互设计](docs/interaction-design.md) · [浏览器原型](docs/prototypes/pinshot.html)
-- [路线图](docs/roadmap.md) · [Blood 调研](docs/technical-research.md) · [架构提案](docs/architecture.md)
+- [路线图](docs/roadmap.md) · [Blood 调研](docs/technical-research.md) · [架构提案](docs/architecture.md) · [原生验证记录](docs/native-validation.md)
+- [Agent 协作规则](AGENTS.md)
