@@ -131,3 +131,10 @@
 - `integrations/tinycast/verify.sh` 通过：4 项 Swift 单元测试、bundle/manifest/图标/绑定路径检查，以及伪 `open` 下的协议与命令检查（固定 argv、额外参数不透传、stdio 隔离、失败 toast、缺少绑定路径和未知命令）。`integrations/tinycast/build.sh` 生成 `build/pinshot.tcext`，绑定路径资源指向 `/Users/jianxiao/Project/personal/tools/pinshot/build/Pinshot.app`。未安装到 Tinycast 宿主，未在真实宿主内测协议握手和冷启动延迟，也不读取系统剪贴板或启动真实截图。
 
 仍需人工或系统授权验收：系统级实体快捷键触发、真实屏幕录制授权与画面、真实通用剪贴板、Tinycast 宿主安装与加载、签名重建后的授权状态，以及独立模式长时间空闲的 CPU/内存。`scripts/check-session.sh` 和 `scripts/check-hotkeys.sh` 为显式桌面探针，默认门禁只运行离线检查。
+
+## 真实应用 bundle 模式偏好修复（2026-12-29）
+
+- 直接运行 `build/Pinshot.app/Contents/MacOS/Pinshot` 时，Foundation 警告不能使用应用自身 bundle 标识 `local.pinshot` 作为 `NSUserDefaults` suite 名。实际执行 `--standalone G H`、`--command` 后 `defaults read local.pinshot` 仍返回 `Domain not found`，说明此前隔离测试改掉 suite 名后掩盖了模式偏好无法持久化的问题。
+- `pinshot/styles.m` 的模式偏好改用 `NSUserDefaults.standardUserDefaults`，与 CLI 和 Launch Services 共用的 bundle 偏好域一致。直接验证实际构建的应用：`--standalone G H` 后 `PinshotLaunchKeysV1 = 18248` 且无警告，另一进程执行 `--command` 后变为 `-18248`，主进程退出 0，套接字清理完成。
+- 新增 `scripts/check-mode-prefs.sh`：将 `pinshot/styles.m` 与 `scripts/check-mode-prefs.m` 编入临时真实 `.app` bundle，使用唯一 `CFBundleIdentifier`，验证初始值 0、正值 `18248` 和负值 `-18248` 的跨进程写入与重读、`defaults` 域内持久化值以及无 stderr 警告。测试不读取或修改实际 `local.pinshot` 域，运行时清理临时域与文件。
+- `scripts/verify.sh` 加入该检查并通过：111 项 Blood 测试、`check`、`lint`（0 项告警）、原生离线检查、launch IPC、真实 bundle 模式偏好、hotkey stub、应用构建与启动参数检查全部通过。

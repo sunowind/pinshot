@@ -43,10 +43,10 @@
 - `pkg/pin/native.m`：弹出贴图右键菜单，拖动时读取 AppKit 屏幕鼠标坐标，避免窗口跟随后本地坐标回授滞后；并将 Blood v0.0.26 未处理的 `NSEventTypeMagnify` 触控板捏合转换为 `EV_SCROLL` 送入滚轮路径（真机触控板方向与灵敏度待验）。
 - `pkg/capture/screen.m`：通过 `ScreenCaptureKit` 截取鼠标所在显示器的单帧并转为打包 RGBA8（真机授权与多屏待验）。
 - `pinshot/text.m`：通过 `CoreText` / `CoreGraphics` 栅格化单行中英文标注，使预览纹理与导出合成共用同一位图。
-- `pinshot/styles.m`：通过 `NSUserDefaults` 读写工具样式预设编号与模式偏好 `PinshotLaunchKeysV1`。
+- `pinshot/styles.m`：通过 `NSUserDefaults` 标准偏好域读写工具样式预设编号与模式偏好 `PinshotLaunchKeysV1`，CLI 与 Launch Services 共用 bundle `local.pinshot` 域。
 - `pkg/hotkey/native.m`：通过 Carbon `RegisterEventHotKey` 注册 ⌘⇧+字母全局快捷键，使用应用事件处理器抑制长按重复并排队；冲突时回退并保留旧配置（不申请辅助功能或输入监控权限）。
 
-跨进程通道 `pkg/launch/launch_native.c` 为 C 桥：按用户私有目录维护单实例锁与 Unix 域套接字，校验对端同 UID 与解析后的可执行路径一致，固定命令 1..4 或两个字母键；`pinshot/mode.blood` 负责模式切换与快捷键偏好符号约定，`pinshot/session.blood` 让贴图 Runner 与编辑器 Runner 共用接收逻辑。
+跨进程通道 `pkg/launch/launch_native.c` 为 C 桥：按用户私有目录维护单实例锁与 Unix 域套接字，校验对端同 UID 与解析后的可执行路径一致，固定命令 1..4 或两个字母键；`pinshot/mode.blood` 负责模式切换与快捷键偏好符号约定，`pinshot/session.blood` 让贴图 Runner 与编辑器 Runner 共用接收逻辑。模式偏好使用 `NSUserDefaults.standardUserDefaults`，避免将应用自身 bundle 标识当作 suite 名而无法持久化。
 
 ## 需要先约定的行为
 

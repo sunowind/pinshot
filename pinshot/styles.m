@@ -11,16 +11,14 @@ void pinshot_style_save(uint32_t style) {
     [NSUserDefaults.standardUserDefaults setInteger:style forKey:key];
 }
 
-// Keep CLI and Launch Services in the same preference domain.
+// CLI and Launch Services share the app's standard preference domain (bundle identifier
+// local.pinshot). Passing that bundle identifier to initWithSuiteName: is unsupported.
 static NSString *const modeKey = @"PinshotLaunchKeysV1";
-static NSUserDefaults *modeDefaults(void) {
-    return [[NSUserDefaults alloc] initWithSuiteName:@"local.pinshot"];
-}
 
 int32_t pinshot_mode_load(void) {
-    return (int32_t)[modeDefaults() integerForKey:modeKey];
+    return (int32_t)[NSUserDefaults.standardUserDefaults integerForKey:modeKey];
 }
 
 void pinshot_mode_save(int32_t value) {
-    [modeDefaults() setInteger:value forKey:modeKey];
+    [NSUserDefaults.standardUserDefaults setInteger:value forKey:modeKey];
 }

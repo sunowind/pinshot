@@ -17,6 +17,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphi
 build/check-text
 spikes/launch/self-test.sh
 scripts/check-launch.sh
+scripts/check-mode-prefs.sh
 pkg/hotkey/check-native-stub.sh
 scripts/build.sh app
 bin=build/Pinshot.app/Contents/MacOS/Pinshot

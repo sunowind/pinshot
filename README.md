@@ -82,11 +82,11 @@ build/Pinshot.app/Contents/MacOS/Pinshot --clipboard
 open -g -n build/Pinshot.app --args --standalone G H
 ```
 
-`--standalone [X V]` 启用独立模式并注册 ⌘⇧X 截图、⌘⇧V 贴图，同时记入偏好；省略字母时使用上次保存的组合，首次为 X、V。`--command` 切回命令模式，释放快捷键监听并记住已停用；命令模式在没有贴图、进行中请求和排队请求时退出。之后以 `--standalone` 启动会恢复上次记录的组合。偏好写入 `local.pinshot` 域的 `PinshotLaunchKeysV1`，由 CLI 与 Launch Services 共用。快捷键冲突或注册失败时提示并保留原配置。
+`--standalone [X V]` 启用独立模式并注册 ⌘⇧X 截图、⌘⇧V 贴图，同时记入偏好；省略字母时使用上次保存的组合，首次为 X、V。`--command` 切回命令模式，释放快捷键监听并记住已停用；命令模式在没有贴图、进行中请求和排队请求时退出。之后以 `--standalone` 启动会恢复上次记录的组合。偏好通过应用标准偏好域（bundle 标识 `local.pinshot`）写入 `PinshotLaunchKeysV1`，由 CLI 与 Launch Services 共用。快捷键冲突或注册失败时提示并保留原配置。
 
 无参启动在未保存独立组合时打开演示贴图，在保存了独立组合时进入独立模式。
 
-运行 `scripts/check-hotkeys.sh` 可在 macOS 桌面验证真实 Carbon 注册、长按抑制、冲突回退、换键与释放；它短暂注册 ⌘⇧G、⌘⇧H 并向本进程直接投递事件，不发送系统按键，需这两个组合未被其他程序占用。`pkg/hotkey/check-native-stub.sh` 使用假 Carbon 头文件编译真实 `native.m` 验证状态机，不链接 Carbon；常规门禁运行后者，前者为显式桌面探针。
+运行 `scripts/check-hotkeys.sh` 可在 macOS 桌面验证真实 Carbon 注册、长按抑制、冲突回退、换键与释放；它短暂注册 ⌘⇧G、⌘⇧H 并向本进程直接投递事件，不发送系统按键，需这两个组合未被其他程序占用。`pkg/hotkey/check-native-stub.sh` 使用假 Carbon 头文件编译真实 `native.m` 验证状态机，不链接 Carbon；常规门禁运行后者，前者为显式桌面探针。`scripts/check-mode-prefs.sh` 在临时真实 `.app` bundle 中验证模式偏好跨进程持久化，常规门禁运行。
 
 ## Tinycast 适配
 
