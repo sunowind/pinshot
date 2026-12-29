@@ -1,0 +1,117 @@
+namespace pinshot
+
+fn dispatch(mut s: Editor, move msg: Input, move cmds: ui.Cmds<Input>) -> ui.Cmds<Input> {
+    change(mut s, msg)
+    move cmds
+}
+
+fn drag_in(mut w: ui.Scene<Input>, mut s: Editor, x: f32, y: f32, end_x: f32, end_y: f32) {
+    w.input_with(mut s, .Down { x, y }, editor_draw, dispatch)
+    w.input_with(mut s, .Move { x: end_x, y: end_y }, editor_draw, dispatch)
+    w.input_with(mut s, .Up { x: end_x, y: end_y }, editor_draw, dispatch)
+}
+
+fn frame_for_test() -> pinclip.RgbaImage {
+    pinclip.RgbaImage { width: 1440, height: 880, pixels: Vec.filled<u8>(1440 * 880 * 4, 85) }
+}
+
+test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
+        assert s.area == .Some(capture.Box { x0: 30, y0: 40, x1: 430, y1: 240 })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 50.0, 60.0, 140.0, 120.0)
+        assert s.history.marks.len() == 1
+        w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true } }, editor_draw, dispatch)
+        assert s.history.marks.is_empty()
+        w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, editor_draw, dispatch)
+        assert s.history.marks.len() == 1
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        let key = ui.Id.root().child("editor").child("button-3").child("chip")
+        let .Some(rect) = w.rect_of(key) else { assert false; return }
+        assert rect.x == 314.0 && rect.y == 248.0 && rect.w == 57.0 && rect.h == 34.0
+        drag_in(mut w, mut s, 340.0, 260.0, 340.0, 260.0)
+        assert s.output == .Some(.Pin)
+        let result = finish(frame_for_test(), s, -800.0, 50.0)?
+        let .Some(p) = move result else { assert false; return }
+        assert p.origin_x == -770.0 && p.origin_y == 250.0 && p.scale == 0.5
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+        let panels = pin.State { panels: [move p], pending_copy: .Some(pin.PANEL_1_ID) }
+        pin.flush_copy(mut panels)?
+        let .Some(img) = pinclip.read_image()? else { assert false; return }
+        assert img.width == 800 && img.height == 400
+        assert img.pixels[0] == 85
+        let edge: u64 = (40 * 800 + 40) * 4
+        assert img.pixels[edge] == 255 && img.pixels[edge + 1] == 0
+        assert img.pixels[edge + 3] == 255
+    }
+}
+
+test "space moves the crop, cancellation rolls back preview and escape never copies" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 10.0, 10.0, 110.0, 110.0)
+        w.input_with(mut s, .Key { key: .Space }, editor_draw, dispatch)
+        assert s.space
+        drag_in(mut w, mut s, 60.0, 60.0, 100.0, 120.0)
+        assert s.area == .Some(capture.Box { x0: 50, y0: 70, x1: 150, y1: 170 })
+        w.input_with(mut s, .Down { x: 150.0, y: 170.0 }, editor_draw, dispatch)
+        w.input_with(mut s, .Move { x: 220.0, y: 220.0 }, editor_draw, dispatch)
+        w.input_with(mut s, .Cancel, editor_draw, dispatch)
+        assert !s.space && s.draft.is_none() && s.gesture == .Ignore
+        w.input_with(mut s, .Key { key: .Escape }, editor_draw, dispatch)
+        assert s.output == .Some(.Cancel)
+        assert finish(frame_for_test(), s, 0.0, 0.0)?.is_none()
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
+}
+
+test "direct copy supports retry and excludes controls and dimming" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        w.input_with(mut s, .Key { key: .Enter }, editor_draw, dispatch)
+        assert s.output.is_none()
+        drag_in(mut w, mut s, 100.0, 100.0, 150.0, 150.0)
+        w.input_with(mut s, .Key { key: .Enter }, editor_draw, dispatch)
+        assert s.output == .Some(.Copy)
+        let frame = frame_for_test()
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "write" }))
+        assert (try finish(frame, s, 0.0, 0.0)) is .Err(.WriteFailed { .. })
+        assert s.area.is_some() && ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+        s.output = .None
+        w.input_with(mut s, .Key { key: .Char { ch: 99 }, mods: ui.Mods { cmd: true } }, editor_draw, dispatch)
+        assert s.output == .Some(.Copy)
+        assert finish(frame, s, 0.0, 0.0)?.is_none()
+        let .Some(img) = pinclip.read_image()? else { assert false; return }
+        assert img.width == 100 && img.height == 100
+        assert img.pixels == Vec.filled<u8>(40000, 85)
+    }
+}
+
+test "toolbar stays on canvas and releasing outside cancels a button press" {
+    let s = editor()
+    let bottom = capture.Box { x0: 20, y0: 370, x1: 80, y1: 439 }
+    let (x, y) = bar(bottom)
+    assert x >= 0 && y + BAR_H < bottom.y0
+    let full = capture.Box { x0: 0, y0: 0, x1: WIDTH, y1: HEIGHT }
+    let (right, inside) = bar(full)
+    assert right + CELL * 5 <= WIDTH && inside + BAR_H <= HEIGHT
+    s.area = .Some(full)
+    change(mut s, .Down { x: right + CELL * 4, y: inside + 10 })
+    assert s.pressed == .Some(.Copy)
+    change(mut s, .Up { x: 0, y: 0 })
+    assert s.output.is_none() && s.pressed.is_none()
+}

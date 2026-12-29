@@ -1,0 +1,99 @@
+/// Undo/redo history for red rectangle annotations anchored to original-image pixels.
+namespace edit
+
+/// A red rectangle annotation in normalized, non-negative, half-open original-image
+/// pixel coordinates: `[x0, x1) x [y0, y1)`.
+@derive(Copy, Eq)
+pub struct Mark {
+    pub x0: i64
+    pub y0: i64
+    pub x1: i64
+    pub y1: i64
+    pub thickness: u32
+}
+
+/// Red rectangle edit history. `marks` contains only currently visible annotations;
+/// undone marks wait on a private redo stack.
+pub struct History {
+    pub marks: Vec<Mark>
+    priv redo: Vec<Mark>
+}
+
+priv fn valid_mark(mark: Mark) -> bool {
+    if mark.thickness == 0u32 {
+        return false
+    }
+    let max: i64 = std.u32.MAX.to_i64()
+    if mark.x0 < 0i64 || mark.y0 < 0i64 || mark.x1 < 0i64 || mark.y1 < 0i64 {
+        return false
+    }
+    if mark.x0 > max || mark.y0 > max || mark.x1 > max || mark.y1 > max {
+        return false
+    }
+    mark.x0 < mark.x1 && mark.y0 < mark.y1
+}
+
+/// Creates an empty history.
+pub fn history() -> History {
+    History { marks: Vec.new(), redo: Vec.new() }
+}
+
+/// Appends a valid mark and clears redo history. Invalid marks return `false`
+/// without changing marks or redo history.
+pub fn add(mut h: History, mark: Mark) -> bool {
+    if !valid_mark(mark) {
+        return false
+    }
+    h.marks.push(mark)
+    h.redo.clear()
+    true
+}
+
+/// Moves the newest visible mark to the redo stack. Returns `false` when empty.
+pub fn undo(mut h: History) -> bool {
+    if h.marks.len() == 0u64 {
+        return false
+    }
+    let mark: Mark = h.marks.pop() catch { std.NotFound {} => return false }
+    h.redo.push(mark)
+    true
+}
+
+/// Restores the newest undone mark. Returns `false` when there is nothing to redo.
+pub fn redo(mut h: History) -> bool {
+    if h.redo.len() == 0u64 {
+        return false
+    }
+    let mark: Mark = h.redo.pop() catch { std.NotFound {} => return false }
+    h.marks.push(mark)
+    true
+}
+
+/// Keeps translated coordinates bounded while remaining far outside any `u32` image,
+/// so `outline` clipping never sees overflowing or extreme coordinates.
+priv fn shift(value: i64, by: i64) -> i64 {
+    let limit: i64 = std.u32.MAX.to_i64() * 3i64
+    let raw: i64 = value.checked_sub(by) catch {
+        std.Overflow {} => if by < 0i64 { limit } else { -limit }
+    }
+    if raw > limit { limit } else if raw < -limit { -limit } else { raw }
+}
+
+/// Renders all visible marks onto an already cropped destination image. `offset_x`
+/// and `offset_y` are the selection's top-left original-image pixel coordinates, so
+/// marks stay anchored to the original image and clip naturally at the crop bounds.
+pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
+    let i: u64 = 0u64
+    while i < h.marks.len() {
+        let mark: Mark = h.marks[i]
+        let _ = outline(
+            mut dst,
+            shift(mark.x0, offset_x),
+            shift(mark.y0, offset_y),
+            shift(mark.x1, offset_x),
+            shift(mark.y1, offset_y),
+            mark.thickness,
+        )
+        i += 1u64
+    }
+}

@@ -1,0 +1,143 @@
+namespace pinshot
+
+const CELL: i64 = 58
+const BAR_H: i64 = 34
+
+fn bar(b: capture.Box) -> (i64, i64) {
+    let x = std.num.max(4i64, std.num.min(WIDTH - 4, b.x1) - CELL * 5)
+    let y = if b.y1 + 9 + BAR_H <= HEIGHT {
+        b.y1 + 8
+    } else if b.y0 >= BAR_H + 9 {
+        b.y0 - BAR_H - 8
+    } else { b.y1 - BAR_H - 8 }
+    (x, y)
+}
+
+fn button_at(area: Option<capture.Box>, x: i64, y: i64) -> Option<Action> {
+    let .Some(b) = area else { return .None }
+    let (bx, by) = bar(b)
+    if x < bx || x >= bx + CELL * 5 || y < by || y >= by + BAR_H { return .None }
+    match (x - bx) / CELL {
+        0 => .Some(.Undo)
+        1 => .Some(.Redo)
+        2 => .Some(.Cancel)
+        3 => .Some(.Pin)
+        _ => .Some(.Copy)
+    }
+}
+
+fn fill(mut c: ui.canvas.Ctx, x: i64, y: i64, r: i64, b: i64, ink: ui.Color) {
+    if x >= r || y >= b { return }
+    let tl = ui.canvas.Pt { x: x.to_f32(), y: y.to_f32() }
+    let tr = ui.canvas.Pt { x: r.to_f32(), y: y.to_f32() }
+    let bl = ui.canvas.Pt { x: x.to_f32(), y: b.to_f32() }
+    let br = ui.canvas.Pt { x: r.to_f32(), y: b.to_f32() }
+    c.tri_solid(tl, tr, br, ink, 0)
+    c.tri_solid(tl, br, bl, ink, 0)
+}
+
+fn border(mut c: ui.canvas.Ctx, b: capture.Box, t: i64, ink: ui.Color) {
+    fill(mut c, b.x0, b.y0, b.x1, std.num.min(b.y0 + t, b.y1), ink)
+    fill(mut c, b.x0, std.num.max(b.y1 - t, b.y0), b.x1, b.y1, ink)
+    fill(mut c, b.x0, b.y0 + t, std.num.min(b.x0 + t, b.x1), b.y1 - t, ink)
+    fill(mut c, std.num.max(b.x1 - t, b.x0), b.y0 + t, b.x1, b.y1 - t, ink)
+}
+
+fn mask(mut c: ui.canvas.Ctx, b: capture.Box) {
+    let dark = ui.Color.srgb(10, 15, 28, 0.58)
+    fill(mut c, 0, 0, WIDTH, b.y0, dark)
+    fill(mut c, 0, b.y1, WIDTH, HEIGHT, dark)
+    fill(mut c, 0, b.y0, b.x0, b.y1, dark)
+    fill(mut c, b.x1, b.y0, WIDTH, b.y1, dark)
+    let blue = ui.Color.srgb(25, 123, 255, 1.0)
+    border(mut c, b, 1, blue)
+    let xs: Vec<i64> = [b.x0, (b.x0 + b.x1) / 2, b.x1]
+    let ys: Vec<i64> = [b.y0, (b.y0 + b.y1) / 2, b.y1]
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            if i != 1 || j != 1 {
+                let x = xs[i]
+                let y = ys[j]
+                fill(mut c, x - 4, y - 4, x + 4, y + 4, blue)
+                fill(mut c, x - 3, y - 3, x + 3, y + 3, ui.Color.srgb(255, 255, 255, 1.0))
+            }
+        }
+    }
+}
+
+fn chip(mut v: ui.View<Input>, key: str, label: str, x: i64, y: i64, w: i64, h: i64, bg: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(bg), radius: 7.0 })
+    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), font: ui.Font { size_pt: 13.0 } })
+    v.stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
+        v.row("chip", ui.Box { style, w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: h.to_f32() }, align: .Center, justify: .Center }) { mut v =>
+            v.text("label", label, text)
+        }
+    }
+}
+
+fn editor_draw(s: Editor, mut v: ui.View<Input>) {
+    v.key(.Escape, ui.Mods {}, .Run { action: .Cancel })
+    v.key(.Enter, ui.Mods {}, .Run { action: .Copy })
+    v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Run { action: .Copy })
+    v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Run { action: .Undo })
+    v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Run { action: .Redo })
+    let size = ui.Size { w: WIDTH.to_f32(), h: HEIGHT.to_f32() }
+    let dark = ui.Color.srgb(24, 30, 44, 0.96)
+    let red = ui.Color.srgb(255, 0, 0, 1.0)
+    v.stack("editor", ui.Box { h: .Fill }) { mut v =>
+        v.image("frame", size, s.image)
+        if selection(s) is .Some(b) {
+            let clip = ui.Rect.new(b.x0.to_f32(), b.y0.to_f32(), (b.x1 - b.x0).to_f32(), (b.y1 - b.y0).to_f32())
+            // Blood 0.0.26 allows 128 triangles per canvas, eight per rectangle.
+            let start: u64 = 0
+            while start < s.history.marks.len() {
+                v.canvas_static("marks-$start", size) { mut c =>
+                    c.set_clip(clip)
+                    for i in start..std.num.min(start + 16, s.history.marks.len()) {
+                        let m = s.history.marks[i]
+                        border(mut c, capture.Box { x0: m.x0 / 2, y0: m.y0 / 2, x1: m.x1 / 2, y1: m.y1 / 2 }, m.thickness.to_i64() / 2, red)
+                    }
+                }
+                start += 16
+            }
+            v.canvas_static("selection", size) { mut c =>
+                if s.gesture == .Draw {
+                    if s.draft is .Some(d) { border(mut c, d, 3, red) }
+                }
+                mask(mut c, b)
+            }
+            let (x, y) = bar(b)
+            let label_y = if y < b.y0 {
+                if y >= 32 { y - 32 } else { b.y0 + 7 }
+            } else if b.y0 >= 34 { b.y0 - 32 } else if b.y1 - b.y0 >= 32 {
+                b.y0 + 7
+            } else { y + BAR_H + 6 }
+            chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", std.num.min(b.x0, WIDTH - 100), label_y, 100, 24, dark)
+            if s.gesture == .Ignore {
+                let labels: Vec<str> = ["撤销", "重做", "取消", "置顶", "复制"]
+                for i in 0..labels.len() {
+                    let left = x + i.to_i64() * CELL
+                    let active = s.pressed.is_some() && s.pressed == button_at(.Some(b), left, y)
+                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else if i == 4 { ui.Color.srgb(12, 98, 221, 1.0) } else { dark }
+                    chip(mut v, "button-$i", labels[i], left, y, CELL - 1, BAR_H, bg)
+                }
+            }
+        } else {
+            chip(mut v, "hint", "拖动框选  ·  选区内画红框  ·  空格拖动移区  ·  Esc 取消", 155, 16, 410, 34, dark)
+        }
+        if s.failed { chip(mut v, "error", "导出失败，请重试", 268, 64, 184, 32, dark) }
+    }
+    v.on_input { move e =>
+        let x = e.x.to_i64()
+        let y = e.y.to_i64()
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.Down { x, y })
+            .Move => if s.gesture != .Ignore { .Send(.Move { x, y }) } else { .Pass }
+            .Up { button: .Left } => .Send(.Up { x, y })
+            .Cancel | .Blur => .Send(.Blur)
+            .Key { key: .Space, .. } => .Send(.Space { held: true })
+            .KeyUp { key: .Space } => .Send(.Space { held: false })
+            _ => .Pass
+        }
+    }
+}

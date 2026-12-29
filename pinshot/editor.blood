@@ -1,0 +1,184 @@
+namespace pinshot
+
+// This probe uses a fixed 2x frame. Pointer coordinates are whole logical points.
+const WIDTH: i64 = 720
+const HEIGHT: i64 = 440
+
+@derive(Copy, Eq)
+enum Action { Undo, Redo, Cancel, Pin, Copy }
+
+@derive(Copy)
+enum Input {
+    Down { x: i64, y: i64 }
+    Move { x: i64, y: i64 }
+    Up { x: i64, y: i64 }
+    Space { held: bool }
+    Blur
+    Run { action: Action }
+}
+
+struct Editor {
+    image: ui.ImageId
+    area: Option<capture.Box> = .None
+    draft: Option<capture.Box> = .None
+    gesture: capture.Gesture = .Ignore
+    start_x: i64 = 0
+    start_y: i64 = 0
+    space: bool = false
+    pressed: Option<Action> = .None
+    output: Option<Action> = .None
+    failed: bool = false
+    history: edit.History
+}
+
+fn editor() -> Editor {
+    Editor { image: ui.ImageId.none(), history: edit.history() }
+}
+
+fn mark(b: capture.Box) -> edit.Mark {
+    edit.Mark { x0: b.x0 * 2, y0: b.y0 * 2, x1: b.x1 * 2, y1: b.y1 * 2, thickness: 6 }
+}
+
+fn selection(s: Editor) -> Option<capture.Box> {
+    match s.gesture {
+        .Select | .Resize { .. } | .Move => s.draft
+        _ => s.area
+    }
+}
+
+fn act(mut s: Editor, action: Action) {
+    if action == .Cancel {
+        s.output = .Some(.Cancel)
+        return
+    }
+    if s.area.is_none() || s.gesture != .Ignore { return }
+    match action {
+        .Undo => { let _ = edit.undo(mut s.history) }
+        .Redo => { let _ = edit.redo(mut s.history) }
+        _ => s.output = .Some(action)
+    }
+}
+
+fn change(mut s: Editor, input: Input) {
+    if s.output.is_some() { return }
+    match input {
+        .Space { held } => s.space = held
+        .Blur => {
+            s.space = false
+            s.pressed = .None
+            s.gesture = .Ignore
+            s.draft = .None
+        }
+        .Run { action } => act(mut s, action)
+        .Down { x, y } => {
+            s.failed = false
+            s.pressed = button_at(s.area, x, y)
+            if s.pressed.is_some() { return }
+            s.start_x = x
+            s.start_y = y
+            s.gesture = capture.hit(s.area, x, y, s.space)
+            s.draft = if s.gesture == .Draw { .None } else { s.area }
+        }
+        .Move { x, y } => {
+            if s.gesture != .Ignore {
+                s.draft = capture.drag(s.area, s.gesture, s.start_x, s.start_y, x, y, WIDTH, HEIGHT)
+            }
+        }
+        .Up { x, y } => {
+            if s.pressed is .Some(action) {
+                s.pressed = .None
+                if button_at(s.area, x, y) == .Some(action) { act(mut s, action) }
+                return
+            }
+            if s.gesture == .Ignore { return }
+            let result = capture.drag(s.area, s.gesture, s.start_x, s.start_y, x, y, WIDTH, HEIGHT)
+            if s.gesture == .Draw {
+                if result is .Some(b) { let _ = edit.add(mut s.history, mark(b)) }
+            } else if result.is_some() { s.area = result }
+            s.gesture = .Ignore
+            s.draft = .None
+        }
+    }
+}
+
+fn compose(frame: pinclip.RgbaImage, s: Editor) -> Option<pinclip.RgbaImage> {
+    let .Some(b) = s.area else { return .None }
+    let cropped = capture.crop(frame, WIDTH.to_f64(), HEIGHT.to_f64(),
+        b.x0.to_f64(), b.y0.to_f64(), b.x1.to_f64(), b.y1.to_f64())
+    let .Some(img) = move cropped else { return .None }
+    edit.render(s.history, mut img, b.x0 * 2, b.y0 * 2)
+    .Some(move img)
+}
+
+fn finish(frame: pinclip.RgbaImage, s: Editor, ox: f32, oy: f32) -> Option<pin.Panel>
+    needs { ui.desktop.Host } fails { pinclip.Error } {
+    if s.output == .Some(.Cancel) { return .None }
+    let .Some(b) = s.area else { return .None }
+    let result = compose(frame, s)
+    let .Some(img) = move result else { fail .InvalidInput { message: "Invalid selection" } }
+    if s.output == .Some(.Copy) {
+        pinclip.copy_rgba_png(img.pixels.view_of(), img.width, img.height)?
+        return .None
+    }
+    let p = pin.image_panel(move img)
+    p.scale = 0.5
+    p.origin_x = ox + b.x0.to_f32()
+    // AppKit panel origins are measured from the bottom left.
+    p.origin_y = oy + (HEIGHT - b.y1).to_f32()
+    .Some(move p)
+}
+
+fn editor_shell(_s: Editor, mut sh: ui.app.Shell<u64, Input>) {
+    sh.window_with(1, "Pinshot · 选区编辑", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w: WIDTH.to_f32(), h: HEIGHT.to_f32() }
+            close: .Close
+        }
+    })
+}
+
+fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio } {
+    let w = WIDTH.to_u64() * 2
+    let h = HEIGHT.to_u64() * 2
+    let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
+    let s = editor()
+    let r = ui.app.Runner.open<u64, Input>()
+    defer { r.close() }
+    r.set_quit_policy(.LastWindowClosed)
+    r.set_idle_wait_ms(250)
+    r.wake_now()
+    while r.next(mut s, editor_shell, { _id, state, mut v => editor_draw(state, mut v) },
+        { mut state, move msg, mut _cmds => change(mut state, msg) }) {
+        if s.image.is_none() {
+            let _ = r.with_window(1, |mut sh| {
+                s.image = sh.upload_image(frame.pixels.view_of(), w, h)
+            })
+            if s.image.is_none() {
+                std.sys.Stdio.eprintln("Pinshot: could not upload editor image.")
+                return .None
+            }
+            r.invalidate_all()
+        }
+        if s.output.is_some() {
+            let ox: f32 = 0.0
+            let oy: f32 = 0.0
+            let _ = r.with_window(1, |mut sh| {
+                if sh.panel_origin() is .Some((x, y)) {
+                    ox = x
+                    oy = y
+                }
+            })
+            let result = finish(frame, s, ox, oy) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("Pinshot: export failed. Retry or cancel.")
+                    s.output = .None
+                    s.failed = true
+                    r.invalidate_all()
+                    continue
+                }
+            }
+            return move result
+        }
+    }
+    .None
+}

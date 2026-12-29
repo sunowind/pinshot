@@ -1,0 +1,232 @@
+namespace capture.tests
+
+priv fn sel_box(x0: i64, y0: i64, x1: i64, y1: i64) -> capture.Box {
+    capture.Box { x0, y0, x1, y1 }
+}
+
+test "hit without selection always offers select, including with space" {
+    assert capture.hit(.None, 10, 20, false) is .Select
+    assert capture.hit(.None, 10, 20, true) is .Select
+}
+
+test "hit classifies interior, space move and outside" {
+    let area: Option<capture.Box> = .Some(sel_box(10, 20, 110, 120))
+    assert capture.hit(area, 60, 70, false) is .Draw
+    assert capture.hit(area, 60, 70, true) is .Move
+    assert capture.hit(area, 4, 70, false) is .Ignore
+    assert capture.hit(area, 116, 70, false) is .Ignore
+    assert capture.hit(area, 60, 14, false) is .Ignore
+    assert capture.hit(area, 60, 126, false) is .Ignore
+    assert capture.hit(area, 0, 0, false) is .Ignore
+    assert capture.hit(area, 9, 70, true) is .Ignore
+    assert capture.hit(area, 110, 70, true) is .Ignore
+}
+
+test "hit covers four edges at about five points" {
+    let area: Option<capture.Box> = .Some(sel_box(10, 20, 110, 120))
+    assert capture.hit(area, 10, 70, false) == capture.Gesture.Resize { left: true, top: false, right: false, bottom: false }
+    assert capture.hit(area, 15, 70, false) == capture.Gesture.Resize { left: true, top: false, right: false, bottom: false }
+    assert capture.hit(area, 16, 70, false) is .Draw
+    assert capture.hit(area, 109, 70, false) == capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+    assert capture.hit(area, 105, 70, false) == capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+    assert capture.hit(area, 104, 70, false) is .Draw
+    assert capture.hit(area, 60, 20, false) == capture.Gesture.Resize { left: false, top: true, right: false, bottom: false }
+    assert capture.hit(area, 60, 25, false) == capture.Gesture.Resize { left: false, top: true, right: false, bottom: false }
+    assert capture.hit(area, 60, 26, false) is .Draw
+    assert capture.hit(area, 60, 119, false) == capture.Gesture.Resize { left: false, top: false, right: false, bottom: true }
+    assert capture.hit(area, 60, 115, false) == capture.Gesture.Resize { left: false, top: false, right: false, bottom: true }
+    assert capture.hit(area, 60, 114, false) is .Draw
+}
+
+test "hit covers all eight resize handles" {
+    let area: Option<capture.Box> = .Some(sel_box(10, 20, 110, 120))
+    assert capture.hit(area, 10, 20, false) == capture.Gesture.Resize { left: true, top: true, right: false, bottom: false }
+    assert capture.hit(area, 109, 20, false) == capture.Gesture.Resize { left: false, top: true, right: true, bottom: false }
+    assert capture.hit(area, 10, 119, false) == capture.Gesture.Resize { left: true, top: false, right: false, bottom: true }
+    assert capture.hit(area, 109, 119, false) == capture.Gesture.Resize { left: false, top: false, right: true, bottom: true }
+    assert capture.hit(area, 10, 70, false) == capture.Gesture.Resize { left: true, top: false, right: false, bottom: false }
+    assert capture.hit(area, 109, 70, false) == capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+    assert capture.hit(area, 60, 20, false) == capture.Gesture.Resize { left: false, top: true, right: false, bottom: false }
+    assert capture.hit(area, 60, 119, false) == capture.Gesture.Resize { left: false, top: false, right: false, bottom: true }
+}
+
+test "space moves even over edges and handles" {
+    let area: Option<capture.Box> = .Some(sel_box(10, 20, 110, 120))
+    assert capture.hit(area, 10, 20, true) is .Move
+    assert capture.hit(area, 109, 119, true) is .Move
+    assert capture.hit(area, 60, 20, true) is .Move
+    assert capture.hit(area, 60, 70, true) is .Move
+}
+
+test "select drag normalizes, clips to canvas and rejects empty clicks" {
+    let .Some(b) = capture.drag(.None, .Select, 80, 60, 20, 30, 100, 80) else {
+        assert false
+        return
+    }
+    assert b == sel_box(20, 30, 80, 60)
+    let .Some(clipped) = capture.drag(.None, .Select, -20, -10, 50, 40, 100, 80) else {
+        assert false
+        return
+    }
+    assert clipped == sel_box(0, 0, 50, 40)
+    let .Some(clipped_hi) = capture.drag(.None, .Select, 50, 40, 220, 160, 100, 80) else {
+        assert false
+        return
+    }
+    assert clipped_hi == sel_box(50, 40, 100, 80)
+    assert capture.drag(.None, .Select, 30, 30, 30, 60, 100, 80) is .None
+    assert capture.drag(.None, .Select, 30, 30, 60, 30, 100, 80) is .None
+    assert capture.drag(.None, .Select, 30, 30, 30, 30, 100, 80) is .None
+    assert capture.drag(.None, .Select, -20, -20, -5, -5, 100, 80) is .None
+}
+
+test "draw clips to the selection and drops empty drags" {
+    let area: Option<capture.Box> = .Some(sel_box(10, 20, 110, 120))
+    let .Some(b) = capture.drag(area, .Draw, 30, 40, 100, 100, 200, 150) else {
+        assert false
+        return
+    }
+    assert b == sel_box(30, 40, 100, 100)
+    let .Some(clamped) = capture.drag(area, .Draw, 80, 90, 200, 150, 200, 150) else {
+        assert false
+        return
+    }
+    assert clamped == sel_box(80, 90, 110, 120)
+    let .Some(reverse) = capture.drag(area, .Draw, 200, 150, 5, 5, 200, 150) else {
+        assert false
+        return
+    }
+    assert reverse == sel_box(10, 20, 110, 120)
+    let .Some(inside) = capture.drag(area, .Draw, 50, 80, 20, 30, 200, 150) else {
+        assert false
+        return
+    }
+    assert inside == sel_box(20, 30, 50, 80)
+    assert capture.drag(area, .Draw, 50, 50, 50, 50, 200, 150) is .None
+    assert capture.drag(area, .Draw, 5, 5, 5, 5, 200, 150) is .None
+    assert capture.drag(.None, .Draw, 10, 10, 50, 50, 200, 150) is .None
+}
+
+test "move preserves size and clamps to canvas on all edges" {
+    let area: Option<capture.Box> = .Some(sel_box(20, 30, 70, 60))
+    let .Some(moved) = capture.drag(area, .Move, 0, 0, 12, -7, 200, 150) else {
+        assert false
+        return
+    }
+    assert moved == sel_box(32, 23, 82, 53)
+    let .Some(right_bottom) = capture.drag(area, .Move, 50, 50, 500, 500, 200, 150) else {
+        assert false
+        return
+    }
+    assert right_bottom == sel_box(150, 120, 200, 150)
+    let .Some(left_top) = capture.drag(area, .Move, 50, 50, -500, -500, 200, 150) else {
+        assert false
+        return
+    }
+    assert left_top == sel_box(0, 0, 50, 30)
+    assert capture.drag(.None, .Move, 50, 50, 60, 60, 200, 150) is .None
+}
+
+test "resize each edge keeps the opposite edge" {
+    let area: Option<capture.Box> = .Some(sel_box(20, 30, 100, 90))
+    let left = capture.Gesture.Resize { left: true, top: false, right: false, bottom: false }
+    let top = capture.Gesture.Resize { left: false, top: true, right: false, bottom: false }
+    let right = capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+    let bottom = capture.Gesture.Resize { left: false, top: false, right: false, bottom: true }
+
+    let .Some(l_out) = capture.drag(area, left, 20, 50, -10, 50, 200, 150) else {
+        assert false
+        return
+    }
+    assert l_out == sel_box(0, 30, 100, 90)
+    let .Some(l_min) = capture.drag(area, left, 20, 50, 150, 50, 200, 150) else {
+        assert false
+        return
+    }
+    assert l_min == sel_box(99, 30, 100, 90)
+
+    let .Some(r_out) = capture.drag(area, right, 100, 50, 300, 50, 200, 150) else {
+        assert false
+        return
+    }
+    assert r_out == sel_box(20, 30, 200, 90)
+    let .Some(r_min) = capture.drag(area, right, 100, 50, 0, 50, 200, 150) else {
+        assert false
+        return
+    }
+    assert r_min == sel_box(20, 30, 21, 90)
+
+    let .Some(t_out) = capture.drag(area, top, 60, 30, 60, -5, 200, 150) else {
+        assert false
+        return
+    }
+    assert t_out == sel_box(20, 0, 100, 90)
+    let .Some(t_min) = capture.drag(area, top, 60, 30, 60, 200, 200, 150) else {
+        assert false
+        return
+    }
+    assert t_min == sel_box(20, 89, 100, 90)
+
+    let .Some(b_out) = capture.drag(area, bottom, 60, 90, 60, 300, 200, 150) else {
+        assert false
+        return
+    }
+    assert b_out == sel_box(20, 30, 100, 150)
+    let .Some(b_min) = capture.drag(area, bottom, 60, 90, 60, 0, 200, 150) else {
+        assert false
+        return
+    }
+    assert b_min == sel_box(20, 30, 100, 31)
+}
+
+test "resize corners adjust both flagged edges and respect the one-point minimum" {
+    let area: Option<capture.Box> = .Some(sel_box(20, 30, 100, 90))
+    let top_left = capture.Gesture.Resize { left: true, top: true, right: false, bottom: false }
+    let top_right = capture.Gesture.Resize { left: false, top: true, right: true, bottom: false }
+    let bottom_left = capture.Gesture.Resize { left: true, top: false, right: false, bottom: true }
+    let bottom_right = capture.Gesture.Resize { left: false, top: false, right: true, bottom: true }
+
+    let .Some(tl) = capture.drag(area, top_left, 20, 30, 150, 200, 200, 150) else {
+        assert false
+        return
+    }
+    assert tl == sel_box(99, 89, 100, 90)
+
+    let .Some(tr) = capture.drag(area, top_right, 100, 30, 300, 0, 200, 150) else {
+        assert false
+        return
+    }
+    assert tr == sel_box(20, 0, 200, 90)
+
+    let .Some(bl) = capture.drag(area, bottom_left, 20, 90, 0, 300, 200, 150) else {
+        assert false
+        return
+    }
+    assert bl == sel_box(0, 30, 100, 150)
+
+    let .Some(br) = capture.drag(area, bottom_right, 100, 90, -5, -5, 200, 150) else {
+        assert false
+        return
+    }
+    assert br == sel_box(20, 30, 21, 31)
+}
+
+test "ignore, missing area and invalid canvas return none" {
+    let area: Option<capture.Box> = .Some(sel_box(20, 30, 100, 90))
+    assert capture.drag(area, .Ignore, 20, 30, 60, 60, 200, 150) is .None
+    assert capture.drag(.None, .Move, 20, 30, 60, 60, 200, 150) is .None
+    assert capture.drag(.None, .Draw, 20, 30, 60, 60, 200, 150) is .None
+    assert capture.drag(.None, .Resize { left: true, top: false, right: false, bottom: false }, 20, 30, 60, 60, 200, 150) is .None
+    let move_it = capture.Gesture.Move
+    assert capture.drag(area, move_it, 20, 30, 60, 60, 0, 150) is .None
+    assert capture.drag(area, move_it, 20, 30, 60, 60, 200, -1) is .None
+}
+
+test "center and outer half of a handle resize without jumping on click" {
+    let area: Option<capture.Box> = .Some(sel_box(10, 20, 110, 120))
+    let corner = capture.hit(area, 110, 120, false)
+    assert corner == capture.Gesture.Resize { left: false, top: false, right: true, bottom: true }
+    let outer = capture.hit(area, 113, 70, false)
+    assert capture.drag(area, outer, 113, 70, 113, 70, 200, 150) == area
+    assert capture.drag(area, outer, 113, 70, 123, 70, 200, 150) == .Some(sel_box(10, 20, 120, 120))
+}

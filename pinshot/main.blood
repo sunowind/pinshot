@@ -26,6 +26,10 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             return 4u8
         }
         pin.State { panels: [move p], pending_copy: .None }
+    } else if arg == .Some("--edit") {
+        let result = run_editor()
+        let .Some(p) = move result else { return 0u8 }
+        pin.State { panels: [move p], pending_copy: .None }
     } else if arg == .Some("--sample") {
         let sample = sample_panel()
         let .Some(p) = move sample else {

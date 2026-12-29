@@ -28,7 +28,7 @@
 | `pinshot/` | `pinshot` | 产品入口 `pinshot.main`：参数、Runner 生命周期、焦点、清理与退出码 |
 | `pkg/pin/` | `pin` | 贴图窗口、交互状态、纹理上传与复制意图（对应 Pi 03） |
 | `pkg/pinclip/` | `pinclip` | 剪贴板 PNG 读写与 RGBA8 编解码（Pi 04 的系统服务部分） |
-| `pkg/capture/`、`pkg/edit/` | `capture`、`edit` | 已有固定图裁剪（Pi 01）和红框合成（Pi 02），待接单帧捕获与交互编辑 |
+| `pkg/capture/`、`pkg/edit/` | `capture`、`edit` | 选区手势与裁剪（Pi 01）、红框历史与合成（Pi 02）。已接生成图编辑器，待接单帧捕获 |
 | `spikes/focus/` | `focus` | P5 原生焦点和内存探针，仅作验证，不进入产品 |
 
 依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`pin`、`pinclip` 声明 `caps: []`，入口包只保留 `.Env`、`.Stdio`。

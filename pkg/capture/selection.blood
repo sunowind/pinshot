@@ -1,0 +1,120 @@
+/// Pure selection geometry in logical points: hit-testing, moving, resizing and drawing.
+namespace capture
+
+priv const HANDLE_SLOP: i64 = 5
+
+/// Normalized half-open rectangle in logical points: `[x0, x1) × [y0, y1)`.
+@derive(Copy, Eq)
+pub struct Box {
+    pub x0: i64
+    pub y0: i64
+    pub x1: i64
+    pub y1: i64
+}
+
+/// Pointer gesture derived from the current selection and modifier state.
+@derive(Copy, Eq)
+pub enum Gesture {
+    Select
+    Move
+    Resize { left: bool, top: bool, right: bool, bottom: bool }
+    Draw
+    Ignore
+}
+
+/// The visual handles straddle the selection boundary. Space moves inside it.
+pub fn hit(area: Option<Box>, x: i64, y: i64, space: bool) -> Gesture {
+    let .Some(b) = area else { return .Select }
+    let inside = x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1
+    if space { return if inside { .Move } else { .Ignore } }
+    let dl = x - b.x0
+    let dr = b.x1 - x
+    let dt = y - b.y0
+    let db = b.y1 - y
+    if dl < -HANDLE_SLOP || dr < -HANDLE_SLOP || dt < -HANDLE_SLOP || db < -HANDLE_SLOP {
+        return .Ignore
+    }
+    let left = dl <= HANDLE_SLOP && dl <= dr
+    let right = dr <= HANDLE_SLOP && !left
+    let top = dt <= HANDLE_SLOP && dt <= db
+    let bottom = db <= HANDLE_SLOP && !top
+    if left || right || top || bottom { .Resize { left, top, right, bottom } } else { .Draw }
+}
+
+priv fn drag_select(start_x: i64, start_y: i64, x: i64, y: i64, width: i64, height: i64) -> Option<Box> {
+    let x0 = std.num.clamp(std.num.min(start_x, x), 0, width)
+    let x1 = std.num.clamp(std.num.max(start_x, x), 0, width)
+    let y0 = std.num.clamp(std.num.min(start_y, y), 0, height)
+    let y1 = std.num.clamp(std.num.max(start_y, y), 0, height)
+    if x0 >= x1 || y0 >= y1 {
+        return .None
+    }
+    .Some(Box { x0, y0, x1, y1 })
+}
+
+priv fn drag_draw(area: Option<Box>, start_x: i64, start_y: i64, x: i64, y: i64, width: i64, height: i64) -> Option<Box> {
+    let .Some(b) = area else {
+        return .None
+    }
+    let clip_x0 = std.num.clamp(b.x0, 0, width)
+    let clip_x1 = std.num.clamp(b.x1, 0, width)
+    let clip_y0 = std.num.clamp(b.y0, 0, height)
+    let clip_y1 = std.num.clamp(b.y1, 0, height)
+    if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 {
+        return .None
+    }
+    let x0 = std.num.clamp(std.num.min(start_x, x), clip_x0, clip_x1)
+    let x1 = std.num.clamp(std.num.max(start_x, x), clip_x0, clip_x1)
+    let y0 = std.num.clamp(std.num.min(start_y, y), clip_y0, clip_y1)
+    let y1 = std.num.clamp(std.num.max(start_y, y), clip_y0, clip_y1)
+    if x0 >= x1 || y0 >= y1 {
+        return .None
+    }
+    .Some(Box { x0, y0, x1, y1 })
+}
+
+priv fn drag_move(area: Option<Box>, start_x: i64, start_y: i64, x: i64, y: i64, width: i64, height: i64) -> Option<Box> {
+    let .Some(b) = area else {
+        return .None
+    }
+    let box_w = b.x1 - b.x0
+    let box_h = b.y1 - b.y0
+    if box_w <= 0 || box_h <= 0 {
+        return .None
+    }
+    if box_w > width || box_h > height { return .None }
+    // Clamp the translation, not the edges, so moving never changes size.
+    let dx = std.num.clamp(x - start_x, -b.x0, width - b.x1)
+    let dy = std.num.clamp(y - start_y, -b.y0, height - b.y1)
+    .Some(Box { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy })
+}
+
+// Preserve the grab offset so pressing a handle off-center never jumps.
+priv fn drag_resize(area: Option<Box>, left: bool, top: bool, right: bool, bottom: bool, dx: i64, dy: i64, width: i64, height: i64) -> Option<Box> {
+    let .Some(b) = area else { return .None }
+    if b.x0 < 0 || b.y0 < 0 || b.x1 > width || b.y1 > height || b.x0 >= b.x1 || b.y0 >= b.y1 { return .None }
+    .Some(Box {
+        x0: if left { std.num.clamp(b.x0 + dx, 0, b.x1 - 1) } else { b.x0 }
+        y0: if top { std.num.clamp(b.y0 + dy, 0, b.y1 - 1) } else { b.y0 }
+        x1: if right { std.num.clamp(b.x1 + dx, b.x0 + 1, width) } else { b.x1 }
+        y1: if bottom { std.num.clamp(b.y1 + dy, b.y0 + 1, height) } else { b.y1 }
+    })
+}
+
+/// Applies a pressed gesture from `(start_x, start_y)` to `(x, y)`. `Select`
+/// creates a new normalized box clipped to the canvas, `Draw` creates an
+/// annotation box clipped to the selection, `Move` slides without resizing,
+/// and `Resize` keeps the opposite edges fixed with a one-point minimum while
+/// clamping to the canvas. Empty clicks and ignored gestures return `.None`.
+pub fn drag(area: Option<Box>, gesture: Gesture, start_x: i64, start_y: i64, x: i64, y: i64, width: i64, height: i64) -> Option<Box> {
+    if width <= 0 || height <= 0 {
+        return .None
+    }
+    match gesture {
+        .Select => drag_select(start_x, start_y, x, y, width, height),
+        .Draw => drag_draw(area, start_x, start_y, x, y, width, height),
+        .Move => drag_move(area, start_x, start_y, x, y, width, height),
+        .Resize { left, top, right, bottom } => drag_resize(area, left, top, right, bottom, x - start_x, y - start_y, width, height),
+        .Ignore => .None,
+    }
+}
