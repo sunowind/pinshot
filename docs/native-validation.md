@@ -177,4 +177,6 @@
   - `scripts/check-shell-worker.sh`：在隔离临时目录运行打包 `build/Pinshot.app/Contents/MacOS/Pinshot --worker --idle-ms 600`，确认创建 `worker.sock`、拒绝非同可执行文件调用方（`ERR unauthorized`）、空闲超时后退出码 `0` 并清理套接字。
   - `build/measure` 实测打包 `Pinshot --worker --idle-ms 6200`（5 样本，无窗口打开）：`phys_footprint` **2.73 MiB**，RSS **10.75 MiB**，空闲 CPU **0.00%–0.01%**，到期退出码 `0`。
   - `scripts/verify.sh`（168 项 Blood 测试，含编辑器双击复制关闭与工具栏/手柄保护测试、0 lint 告警、全部原生离线检查与打包签名）、`integrations/tinycast/verify.sh` 与 `scripts/check-session.sh` 全部通过。
-- **未覆盖项（需真机人工安装验收）**：将最新 `build/Pinshot.app` 安装到 `/Applications/Pinshot.app` 后的真实 TCC 屏幕录制授权延续性、连续真实截图→双击复制→等待 2s 回收后的 Shell `phys_footprint`/`vmmap`、系统级全局实体按键触发、多屏/全屏空间与真实偏好设置窗交互。另记录 `scripts/check-hotkeys.sh` 因历史 `KeySpec` 迁移后探针仍发送 ASCII 字母 ID（与本轮改动无关）存在既有失败，待后续单独同步。
+- **真机实测与未覆盖项**：
+  - 已在当前 Mac（Apple Silicon、`3456×2234` Retina、macOS 27.3.1）实测确认：选区/标注后双击选区内部可直接复制并关闭，Worker 在空闲 2 秒后退出归还内存，常驻壳恢复轻量占用。
+  - 待人工验收项：使用 `scripts/install.sh` 覆盖安装到 `/Applications/Pinshot.app` 后的 TCC 屏幕录制授权延续性、跨多屏/全屏空间贴图行为以及日常连续使用一周稳定性。另记录 `scripts/check-hotkeys.sh` 因历史 `KeySpec` 迁移后探针仍发送 ASCII 字母 ID（与本轮改动无关）存在既有失败，待后续单独同步。

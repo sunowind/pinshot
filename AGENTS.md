@@ -23,7 +23,7 @@
 ## 开发与验证
 
 - **快速内循环**：修改 Blood 后先跑定向测试，如 `PATH="$PWD/.local-tools:$PATH" blood --frozen test <target>`。
-- **整合门禁**：运行 `scripts/verify.sh`（依次执行 `bootstrap.sh`、`blood pkg fetch`、`blood --frozen check/lint/test`、原生离线检查 `check-screen`/`check-text` 及 `scripts/build.sh app`）。
+- **整合门禁**：运行 `scripts/verify.sh`（依次执行 `bootstrap.sh`、`blood pkg fetch`、`blood --frozen check/lint/test`、原生离线检查 `check-screen`/`check-text`/`check-png`/`worker-self-test`/`check-launch`/`check-mode-prefs`/`desktop_ui/check-native.sh`、`scripts/build.sh app` 与 `scripts/check-shell-worker.sh`）。
 - **仅打包**：`scripts/build.sh [app|focus]`，默认 `app` 生成 `build/Pinshot.app` 并执行 plist 校验与本地临时签名。
 - **焦点与内存探针**：`scripts/check-focus.sh [background|foreground]`。
 - 原生窗口与真实系统行为需单独验证，并在 `docs/native-validation.md` 记录启动方式、实测结果与未覆盖场景。
@@ -31,7 +31,7 @@
 ## 代码结构与原生桥接
 
 - `pinshot/`：产品入口包（`pinshot.main`），含编辑器视图与 CoreText / 样式偏好桥接（`text.m`、`styles.m`）。
-- `pkg/`：工作区子包（`workspace.blood` 通过 `pkg/*` 自动纳入），当前包含 `capture`、`edit`、`pin`、`pinclip`。
+- `pkg/`：工作区子包（`workspace.blood` 通过 `pkg/*` 自动纳入），当前包含 `capture`、`edit`、`pin`、`pinclip`、`launch`、`hotkey`、`desktop_ui`。
 - `spikes/focus/`：原生焦点与内存探针，仅用于验证，不进入 `Pinshot.app`。
 - 原生 Objective-C 桥接仅限 Blood 确有缺口的系统能力，须开启 `-fobjc-arc` 保持最小边界，并尽量配套无头检查（如 `scripts/check-screen.m`、`scripts/check-text.m`）。
 
