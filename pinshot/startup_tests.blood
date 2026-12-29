@@ -137,3 +137,36 @@ test "shell events open settings, trigger capture/clipboard and quit cleanly" {
         assert !desktop_ui.MemoryCtrl.settings_visible() && !desktop_ui.MemoryCtrl.tray_visible()
     }
 }
+
+test "apply_prefs configures editor defaults and quick save bypasses dialog" {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, std.sys.MemFs() } {
+        let prefs = desktop_ui.Prefs {
+            window_snap: false,
+            edge_snap: false,
+            show_size_badge: false,
+            quick_save: true,
+            fullscreen_action: desktop_ui.FULLSCREEN_EDIT,
+            default_tool: 6i32,
+            default_censor_mode: 1i32,
+            default_censor_level: 2i32,
+            default_ink: 2i32,
+            default_line: 1i32,
+            default_font: 2i32,
+        }
+        let s = editor()
+        apply_prefs(mut s, prefs)
+        assert s.tool == .Censor
+        assert s.censor_mode == .Blur && s.censor_level == 2u32
+        assert s.snap_mode == .Off && !s.edge_snap && !s.show_size && s.quick_save
+        assert s.style.ink == .Green && s.style.line == 1u32 && s.style.font == 2u32
+
+        s.area = .Some(capture.Box { x0: 0, y0: 0, x1: 20, y1: 20 })
+        let frame = pinclip.RgbaImage {
+            width: 40u32,
+            height: 40u32,
+            pixels: pin.test_image(40, 40, 80),
+        }
+        assert save_selection(frame, mut s)?
+        assert desktop_ui.MemoryCtrl.quick_save_count() == 1u64
+    }
+}

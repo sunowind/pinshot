@@ -421,7 +421,9 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
             } else if b.y0 >= 34 { b.y0 - 32 } else if b.y1 - b.y0 >= 32 {
                 b.y0 + 7
             } else { y + BAR_H + 6 }
-            chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", std.num.min(b.x0, s.width - 100), label_y, 100, 24, dark)
+            if s.show_size {
+                chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", std.num.min(b.x0, s.width - 100), label_y, 100, 24, dark)
+            }
             if s.typing {
                 chip(mut v, "confirm", "回车确认文字  ·  Esc 放弃文字", x, y, 220, ROW_H, dark)
                 text_entry(s, mut v)

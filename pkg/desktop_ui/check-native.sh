@@ -22,6 +22,11 @@ symbols=(
     pinshot_ui_toast
     pinshot_ui_has_screen_permission
     pinshot_ui_prompt_screen_permission
+    pinshot_ui_prefs_load
+    pinshot_ui_prefs_save
+    pinshot_ui_relaunch
+    pinshot_ui_open_save_dir
+    pinshot_ui_quick_save_png
 )
 nm -gU "$tmp/native.o" > "$tmp/symbols.txt"
 for sym in "${symbols[@]}"; do

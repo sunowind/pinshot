@@ -33,7 +33,43 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         }
         return 7u8
     }
-    let result = edit_screen(move screen, mut q, mut shell)
+    let fullscreen = shell.fullscreen_capture
+    shell.fullscreen_capture = false
+    if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_COPY {
+        let copied = (try pinclip.copy_rgba_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height)).is_ok()
+        if copied {
+            desktop_ui.Native.toast(desktop_ui.TOAST_COPIED)
+            return 0u8
+        }
+        desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED)
+        return 7u8
+    }
+    if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_SAVE {
+        let saved_ok = if shell.prefs.quick_save {
+            let png = pinclip.encode_rgba_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("Pinshot: fullscreen encode failed.")
+                    desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+                    return 7u8
+                }
+            }
+            desktop_ui.Native.quick_save_png(png.view_of()) == 1i32
+        } else {
+            pinclip.save_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("Pinshot: fullscreen save failed.")
+                    false
+                }
+            }
+        }
+        if saved_ok {
+            desktop_ui.Native.toast(desktop_ui.TOAST_SAVED)
+            return 0u8
+        }
+        desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+        return 7u8
+    }
+    let result = edit_screen_with_mode(move screen, fullscreen, mut q, mut shell)
     if move result is .Some(p) {
         let _ = pin.append_panel(mut state, move p)
         r.wake_now()
@@ -145,7 +181,11 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     defer desktop_ui.Native.settings_close()
     defer desktop_ui.Native.tray_hide()
     let (init_cap, init_clip) = load_saved_specs()
-    let shell = ShellState { capture_spec: init_cap, clipboard_spec: init_clip }
+    let shell = ShellState {
+        capture_spec: init_cap,
+        clipboard_spec: init_clip,
+        prefs: desktop_ui.decode_prefs(desktop_ui.Native.prefs_load()),
+    }
     if connected {
         // Consume the local launch request before accepting other processes.
         let first = launch.Native.poll()
@@ -192,7 +232,19 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     r.wake_now()
     loop {
         let _ = receive_with_shell(mut q, mut shell)
-        if shell.quit_requested { return status }
+        if shell.quit_requested {
+            if shell.relaunch_requested {
+                desktop_ui.Native.relaunch()
+            }
+            return status
+        }
+        if shell.delay_ticks > 0 {
+            shell.delay_ticks -= 1
+            if shell.delay_ticks == 0 {
+                let _ = admit(mut q, 1)
+                r.wake_now()
+            }
+        }
         q.pins = state.panels.len()
         if launch.should_exit(q) && launch.Native.stop_idle() != 0 { return status }
         if q.active is .Some(request) {

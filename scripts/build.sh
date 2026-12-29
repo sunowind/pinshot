@@ -10,7 +10,28 @@ case "${1:-app}" in
     focus) target=FocusProbe; entry=focus.main ;;
     *) echo 'usage: scripts/build.sh [app|focus]' >&2; exit 2 ;;
 esac
-identity=${PINSHOT_CODESIGN_IDENTITY:--}
+resolve_codesign_identity() {
+    if [[ -n "${PINSHOT_CODESIGN_IDENTITY:-}" ]]; then
+        printf '%s\n' "$PINSHOT_CODESIGN_IDENTITY"
+        return 0
+    fi
+    local identities
+    identities=$(security find-identity -v -p codesigning 2>/dev/null || true)
+    local preferred
+    preferred=$(printf '%s\n' "$identities" | sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"[^"]*Pinshot[^"]*".*/\1/p' | head -n 1)
+    if [[ -n "$preferred" ]]; then
+        printf '%s\n' "$preferred"
+        return 0
+    fi
+    local first
+    first=$(printf '%s\n' "$identities" | sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*".*/\1/p' | head -n 1)
+    if [[ -n "$first" ]]; then
+        printf '%s\n' "$first"
+        return 0
+    fi
+    printf '%s\n' "-"
+}
+identity=$(resolve_codesign_identity)
 app="$root/build/$target.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"

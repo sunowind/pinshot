@@ -167,20 +167,23 @@ test "memory toasts record only supported kinds" {
             desktop_ui.TOAST_CLIPBOARD_ERROR,
             desktop_ui.TOAST_COPY_FAILED,
             desktop_ui.TOAST_SAVE_FAILED,
+            desktop_ui.TOAST_DELAY_3,
+            desktop_ui.TOAST_DELAY_5,
+            desktop_ui.TOAST_PREFS_SAVED,
         ]
         for kind in kinds {
             desktop_ui.Native.toast(kind)
         }
         let history = desktop_ui.MemoryCtrl.toast_history()
-        assert history.len() == 10u64
+        assert history.len() == 13u64
         for i in 0..kinds.len() {
             assert history[i] == kinds[i]
         }
 
         desktop_ui.Native.toast(0i32)
-        desktop_ui.Native.toast(11i32)
+        desktop_ui.Native.toast(14i32)
         desktop_ui.Native.toast(-1i32)
-        assert desktop_ui.MemoryCtrl.toast_history().len() == 10u64
+        assert desktop_ui.MemoryCtrl.toast_history().len() == 13u64
     }
 }
 
@@ -230,5 +233,59 @@ test "memory reset clears queues counters and settings" {
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
         assert desktop_ui.Native.pending_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
         assert desktop_ui.Native.pending_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
+    }
+}
+
+test "prefs bitfield encodes and decodes cleanly with default fallback" {
+    let def = desktop_ui.decode_prefs(0i32)
+    assert def == desktop_ui.default_prefs()
+    assert def.window_snap && def.edge_snap && def.show_size_badge && !def.quick_save
+    assert def.fullscreen_action == desktop_ui.FULLSCREEN_COPY
+    assert def.default_tool == 0i32 && def.default_censor_level == 1i32
+
+    let custom = desktop_ui.Prefs {
+        window_snap: false,
+        edge_snap: true,
+        show_size_badge: false,
+        quick_save: true,
+        fullscreen_action: desktop_ui.FULLSCREEN_EDIT,
+        default_tool: 6i32,
+        default_censor_mode: 2i32,
+        default_censor_level: 2i32,
+        default_ink: 3i32,
+        default_line: 1i32,
+        default_font: 2i32,
+    }
+    let bits = desktop_ui.encode_prefs(custom)
+    assert (bits & desktop_ui.PREFS_VALID) != 0i32
+    assert desktop_ui.decode_prefs(bits) == custom
+}
+
+test "memory prefs relaunch and quick save actions stay pure" {
+    provide { desktop_ui.Native.Memory } {
+        let p = desktop_ui.Prefs { window_snap: false, quick_save: true, default_tool: 3i32 }
+        desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(p))
+        assert desktop_ui.decode_prefs(desktop_ui.Native.prefs_load()) == p
+
+        desktop_ui.Native.open_save_dir()
+        assert desktop_ui.MemoryCtrl.open_save_dir_count() == 1u64
+
+        desktop_ui.Native.relaunch()
+        assert desktop_ui.MemoryCtrl.relaunch_count() == 1u64
+
+        let sample: Vec<u8> = [137u8, 80u8, 78u8, 71u8]
+        assert desktop_ui.Native.quick_save_png(sample.view_of()) == 1i32
+        desktop_ui.MemoryCtrl.set_quick_save_ok(false)
+        assert desktop_ui.Native.quick_save_png(sample.view_of()) == 0i32
+        assert desktop_ui.MemoryCtrl.quick_save_count() == 2u64
+
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE_FULLSCREEN)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE_DELAY_3)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_TOGGLE_WINDOW_SNAP)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_RELAUNCH)
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE_FULLSCREEN
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE_DELAY_3
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_RELAUNCH
     }
 }

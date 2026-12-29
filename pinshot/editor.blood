@@ -81,6 +81,9 @@ struct Editor {
     snap_frame: Option<pinclip.RgbaImage> = .None
     windows: Vec<capture.WindowRect> = []
     snap_mode: capture.SnapMode = .Window
+    edge_snap: bool = true
+    show_size: bool = true
+    quick_save: bool = false
     snap_depth: u64 = 0
     hover_box: Option<capture.Box> = .None
     hover_x: i64 = 0
@@ -137,6 +140,58 @@ fn censor_param(mode: CensorMode, level: u32, scale: i64) -> u16 {
 
 fn next_censor_mode(m: CensorMode) -> CensorMode {
     match m { .Pixelate => .Blur, .Blur => .Solid, .Solid => .Pixelate }
+}
+
+fn tool_from_pref(code: i32) -> Action {
+    match code {
+        1 => .Ellipse
+        2 => .Line
+        3 => .Arrow
+        4 => .Pencil
+        5 => .Marker
+        6 => .Censor
+        7 => .Number
+        8 => .Text
+        _ => .Rectangle
+    }
+}
+
+fn censor_mode_from_pref(code: i32) -> CensorMode {
+    match code {
+        1 => .Blur
+        2 => .Solid
+        _ => .Pixelate
+    }
+}
+
+fn ink_from_pref(code: i32) -> edit.Ink {
+    match code {
+        1 => .Blue
+        2 => .Green
+        3 => .Yellow
+        _ => .Red
+    }
+}
+
+fn ink_to_pref(ink: edit.Ink) -> i32 {
+    match ink { .Red => 0, .Blue => 1, .Green => 2, .Yellow => 3 }
+}
+
+fn apply_prefs(mut s: Editor, p: desktop_ui.Prefs) {
+    s.tool = tool_from_pref(p.default_tool)
+    s.censor_mode = censor_mode_from_pref(p.default_censor_mode)
+    s.censor_level = if p.default_censor_level >= 0 && p.default_censor_level <= 2 {
+        p.default_censor_level.to_u32()
+    } else { 1 }
+    s.snap_mode = if p.window_snap { .Window } else { .Off }
+    s.edge_snap = p.edge_snap
+    s.show_size = p.show_size_badge
+    s.quick_save = p.quick_save
+    s.style = Preset {
+        ink: ink_from_pref(p.default_ink),
+        line: if p.default_line >= 0 && p.default_line <= 2 { p.default_line.to_u32() } else { 0 },
+        font: if p.default_font >= 0 && p.default_font <= 2 { p.default_font.to_u32() } else { 0 },
+    }
 }
 
 fn mark(s: Editor, b: capture.Box) -> edit.Mark {
@@ -224,7 +279,7 @@ fn dragged(s: Editor, x: i64, y: i64) -> Option<capture.Box> {
         return draw_box_from_endpoints(s)
     }
     if s.gesture == .Select {
-        let mods = capture.SnapMods { shift: s.shift, opt: s.opt }
+        let mods = capture.SnapMods { shift: s.shift, opt: s.opt || !s.edge_snap }
         if s.snap_frame is .Some(frame) {
             return capture.snap_select_box(frame, s.width, s.height, s.start_x, s.start_y, x, y, mods)
         }
@@ -245,7 +300,7 @@ fn dragged(s: Editor, x: i64, y: i64) -> Option<capture.Box> {
     if s.gesture is .Resize { .. } {
         if s.area is .Some(b) {
             if s.snap_frame is .Some(frame) {
-                let mods = capture.SnapMods { shift: s.shift, opt: s.opt }
+                let mods = capture.SnapMods { shift: s.shift, opt: s.opt || !s.edge_snap }
                 return capture.snap_resize_box(frame, s.width, s.height, b, s.gesture, s.start_x, s.start_y, x, y, mods)
             }
         }
@@ -719,17 +774,21 @@ fn sync_preview(mut s: Editor, mut sh: ui.Window) -> bool needs { ui.WindowHost 
 }
 
 fn save_selection(frame: pinclip.RgbaImage, mut s: Editor) -> bool
-    needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
+    needs { ui.desktop.Host, std.sys.Fs, desktop_ui.Native } fails { pinclip.Error } {
     s.output = .None
     s.failed = false
     s.space = false
     let result = compose(frame, s)
     let .Some(img) = move result else { fail .InvalidInput { message: "Invalid selection" } }
+    if s.quick_save {
+        let png = pinclip.encode_rgba_png(img.pixels.view_of(), img.width, img.height)?
+        return desktop_ui.Native.quick_save_png(png.view_of()) == 1i32
+    }
     pinclip.save_png(img.pixels.view_of(), img.width, img.height)?
 }
 
 fn save_editor(mut s: Editor) -> bool
-    needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
+    needs { ui.desktop.Host, std.sys.Fs, desktop_ui.Native } fails { pinclip.Error } {
     let .Some(frame) = std.mem.take(mut s.snap_frame) else {
         fail .InvalidInput { message: "Missing frame" }
     }
@@ -782,7 +841,11 @@ fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, u
 
 fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
-    s.style = decode_style(AnnotationNative.load())
+    apply_prefs(mut s, shell.prefs)
+    let raw_prefs = desktop_ui.Native.prefs_load()
+    if (raw_prefs & desktop_ui.PREFS_VALID) == 0i32 {
+        s.style = decode_style(AnnotationNative.load())
+    }
     let saved = encode_style(s.style)
     let w = frame.width.to_u64()
     let h = frame.height.to_u64()
@@ -799,6 +862,10 @@ fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State
         if encode_style(s.style) != saved {
             saved = encode_style(s.style)
             AnnotationNative.save(saved)
+            shell.prefs.default_ink = ink_to_pref(s.style.ink)
+            shell.prefs.default_line = s.style.line.to_i32()
+            shell.prefs.default_font = s.style.font.to_i32()
+            desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
         }
         let kept = s.history.tiles.len()
         if s.textures.len() > kept {
@@ -906,12 +973,20 @@ fn screen_editor(screen: capture.Screen) -> Option<Editor> {
     .Some(move s)
 }
 
-fn edit_screen(move screen: capture.Screen, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
+fn edit_screen_with_mode(move screen: capture.Screen, fullscreen_preselect: bool, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let .Some(s) = screen_editor(screen) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
         desktop_ui.Native.toast(desktop_ui.TOAST_CAPTURE_FAILED)
         return .None
     }
+    if fullscreen_preselect {
+        s.area = .Some(capture.Box { x0: 0, y0: 0, x1: s.width, y1: s.height })
+    }
     edit_frame(move screen.frame, move s, mut q, mut shell)
+}
+
+fn edit_screen(move screen: capture.Screen, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    edit_screen_with_mode(move screen, false, mut q, mut shell)
 }

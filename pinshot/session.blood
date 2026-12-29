@@ -48,11 +48,37 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
         let ev = desktop_ui.Native.poll()
         if ev == desktop_ui.EVENT_NONE { break }
         if ev == desktop_ui.EVENT_CAPTURE {
+            shell.fullscreen_capture = false
+            shell.delay_ticks = 0
             let _ = admit(mut q, 1)
             count += 1
+        } else if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN {
+            shell.fullscreen_capture = true
+            shell.delay_ticks = 0
+            let _ = admit(mut q, 1)
+            count += 1
+        } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_3 {
+            shell.fullscreen_capture = false
+            shell.delay_ticks = 60
+            desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_3)
+        } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_5 {
+            shell.fullscreen_capture = false
+            shell.delay_ticks = 100
+            desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_5)
         } else if ev == desktop_ui.EVENT_CLIPBOARD {
             let _ = admit(mut q, 2)
             count += 1
+        } else if ev == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP {
+            shell.prefs.window_snap = !shell.prefs.window_snap
+            desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
+        } else if ev == desktop_ui.EVENT_TOGGLE_EDGE_SNAP {
+            shell.prefs.edge_snap = !shell.prefs.edge_snap
+            desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
+        } else if ev == desktop_ui.EVENT_TOGGLE_SHOW_SIZE {
+            shell.prefs.show_size_badge = !shell.prefs.show_size_badge
+            desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
+        } else if ev == desktop_ui.EVENT_PREFS_CHANGED {
+            shell.prefs = desktop_ui.decode_prefs(desktop_ui.Native.prefs_load())
         } else if ev == desktop_ui.EVENT_OPEN_SETTINGS {
             let perm = desktop_ui.Native.has_screen_permission()
             let standalone = if q.mode == .Standalone { 1i32 } else { 0i32 }
@@ -77,6 +103,15 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
             if err == hotkey.ERR_CONFLICT {
                 desktop_ui.Native.toast(desktop_ui.TOAST_HOTKEY_CONFLICT)
             }
+        } else if ev == desktop_ui.EVENT_RELAUNCH {
+            shell.relaunch_requested = true
+            shell.quit_requested = true
+            desktop_ui.Native.settings_close()
+            if shell.tray_active {
+                desktop_ui.Native.tray_hide()
+                shell.tray_active = false
+            }
+            break
         } else if ev == desktop_ui.EVENT_QUIT {
             shell.quit_requested = true
             desktop_ui.Native.settings_close()

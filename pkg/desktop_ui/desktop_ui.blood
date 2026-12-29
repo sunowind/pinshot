@@ -36,6 +36,22 @@ pub const EVENT_APPLY_HOTKEYS: i32 = 5i32
 pub const EVENT_SWITCH_COMMAND: i32 = 6i32
 /// The settings window switched to standalone menu bar mode.
 pub const EVENT_SWITCH_STANDALONE: i32 = 7i32
+/// Menu item “截取全屏” was selected.
+pub const EVENT_CAPTURE_FULLSCREEN: i32 = 8i32
+/// Menu item “3 秒后截图” was selected.
+pub const EVENT_CAPTURE_DELAY_3: i32 = 9i32
+/// Menu item “5 秒后截图” was selected.
+pub const EVENT_CAPTURE_DELAY_5: i32 = 10i32
+/// Menu bar quick toggle for window snapping.
+pub const EVENT_TOGGLE_WINDOW_SNAP: i32 = 11i32
+/// Menu bar quick toggle for pixel-edge snapping.
+pub const EVENT_TOGGLE_EDGE_SNAP: i32 = 12i32
+/// Menu bar quick toggle for selection size badge.
+pub const EVENT_TOGGLE_SHOW_SIZE: i32 = 13i32
+/// User changed capture or annotation preferences in the settings window.
+pub const EVENT_PREFS_CHANGED: i32 = 14i32
+/// User requested relaunching Pinshot (e.g. after granting screen recording permission).
+pub const EVENT_RELAUNCH: i32 = 15i32
 
 /// Toast: no image is available on the clipboard.
 pub const TOAST_NO_CLIPBOARD_IMAGE: i32 = 1i32
@@ -57,6 +73,102 @@ pub const TOAST_CLIPBOARD_ERROR: i32 = 8i32
 pub const TOAST_COPY_FAILED: i32 = 9i32
 /// Toast: saving the image failed.
 pub const TOAST_SAVE_FAILED: i32 = 10i32
+/// Toast: delayed capture in 3 seconds.
+pub const TOAST_DELAY_3: i32 = 11i32
+/// Toast: delayed capture in 5 seconds.
+pub const TOAST_DELAY_5: i32 = 12i32
+/// Toast: preferences saved.
+pub const TOAST_PREFS_SAVED: i32 = 13i32
+
+/// Bitfield marker indicating persisted preferences have been initialized.
+pub const PREFS_VALID: i32 = 0x40000000i32
+/// Bit 0: enable window hover/click snapping by default.
+pub const PREF_WINDOW_SNAP: i32 = 1i32
+/// Bit 1: enable pixel-gradient boundary snapping by default.
+pub const PREF_EDGE_SNAP: i32 = 2i32
+/// Bit 2: show selection dimension badge.
+pub const PREF_SHOW_SIZE: i32 = 4i32
+/// Bit 3: save directly into the default save directory without a save dialog.
+pub const PREF_QUICK_SAVE: i32 = 8i32
+
+/// Fullscreen capture action: copy directly to clipboard.
+pub const FULLSCREEN_COPY: i32 = 0i32
+/// Fullscreen capture action: open in the annotation editor pre-selected.
+pub const FULLSCREEN_EDIT: i32 = 1i32
+/// Fullscreen capture action: save directly as PNG.
+pub const FULLSCREEN_SAVE: i32 = 2i32
+
+/// User-configurable capture and annotation defaults persisted as a compact bitfield.
+@derive(Copy, Eq)
+pub struct Prefs {
+    pub window_snap: bool = true
+    pub edge_snap: bool = true
+    pub show_size_badge: bool = true
+    pub quick_save: bool = false
+    pub fullscreen_action: i32 = FULLSCREEN_COPY
+    pub default_tool: i32 = 0i32
+    pub default_censor_mode: i32 = 0i32
+    pub default_censor_level: i32 = 1i32
+    pub default_ink: i32 = 0i32
+    pub default_line: i32 = 0i32
+    pub default_font: i32 = 0i32
+}
+
+/// Returns the default user preferences.
+pub fn default_prefs() -> Prefs {
+    Prefs {}
+}
+
+/// Encodes `Prefs` into the persisted 32-bit bitfield.
+pub fn encode_prefs(p: Prefs) -> i32 {
+    let bits: i32 = PREFS_VALID
+    if p.window_snap { bits = bits | PREF_WINDOW_SNAP }
+    if p.edge_snap { bits = bits | PREF_EDGE_SNAP }
+    if p.show_size_badge { bits = bits | PREF_SHOW_SIZE }
+    if p.quick_save { bits = bits | PREF_QUICK_SAVE }
+    let fs = if p.fullscreen_action >= 0 && p.fullscreen_action <= 2 { p.fullscreen_action } else { FULLSCREEN_COPY }
+    let tool = if p.default_tool >= 0 && p.default_tool <= 8 { p.default_tool } else { 0i32 }
+    let cmode = if p.default_censor_mode >= 0 && p.default_censor_mode <= 2 { p.default_censor_mode } else { 0i32 }
+    let clevel = if p.default_censor_level >= 0 && p.default_censor_level <= 2 { p.default_censor_level } else { 1i32 }
+    let ink = if p.default_ink >= 0 && p.default_ink <= 3 { p.default_ink } else { 0i32 }
+    let line = if p.default_line >= 0 && p.default_line <= 2 { p.default_line } else { 0i32 }
+    let font = if p.default_font >= 0 && p.default_font <= 2 { p.default_font } else { 0i32 }
+    bits
+        | (fs << 4i32)
+        | (tool << 8i32)
+        | (cmode << 12i32)
+        | (clevel << 14i32)
+        | (ink << 16i32)
+        | (line << 18i32)
+        | (font << 20i32)
+}
+
+/// Decodes a persisted 32-bit bitfield into `Prefs`, falling back to defaults when uninitialized.
+pub fn decode_prefs(bits: i32) -> Prefs {
+    if (bits & PREFS_VALID) == 0i32 {
+        return default_prefs()
+    }
+    let fs = (bits >> 4i32) & 3i32
+    let tool = (bits >> 8i32) & 15i32
+    let cmode = (bits >> 12i32) & 3i32
+    let clevel = (bits >> 14i32) & 3i32
+    let ink = (bits >> 16i32) & 3i32
+    let line = (bits >> 18i32) & 3i32
+    let font = (bits >> 20i32) & 3i32
+    Prefs {
+        window_snap: (bits & PREF_WINDOW_SNAP) != 0i32,
+        edge_snap: (bits & PREF_EDGE_SNAP) != 0i32,
+        show_size_badge: (bits & PREF_SHOW_SIZE) != 0i32,
+        quick_save: (bits & PREF_QUICK_SAVE) != 0i32,
+        fullscreen_action: if fs <= 2i32 { fs } else { FULLSCREEN_COPY },
+        default_tool: if tool <= 8i32 { tool } else { 0i32 },
+        default_censor_mode: if cmode <= 2i32 { cmode } else { 0i32 },
+        default_censor_level: if clevel <= 2i32 { clevel } else { 1i32 },
+        default_ink: ink,
+        default_line: if line <= 2i32 { line } else { 0i32 },
+        default_font: if font <= 2i32 { font } else { 0i32 },
+    }
+}
 
 /// Settings shortcut error code: no error.
 pub const SETTINGS_ERR_NONE: i32 = 0i32
@@ -95,9 +207,20 @@ pub service Native default Native.Live {
     fn toast(kind: i32)
     /// Read-only screen recording permission check. Never prompts.
     fn has_screen_permission() -> i32
-    /// Explains the screen recording permission and offers a button to open the
-    /// relevant System Settings privacy page.
+    /// Explains the screen recording permission and offers actions to open
+    /// System Settings, reveal the app in Finder, or relaunch Pinshot.
     fn prompt_screen_permission()
+    /// Loads the persisted preferences bitfield (0 if uninitialized).
+    fn prefs_load() -> i32
+    /// Persists the preferences bitfield and syncs tray/settings controls.
+    fn prefs_save(bits: i32)
+    /// Schedules a fresh launch of the current app bundle so permission changes take effect.
+    fn relaunch()
+    /// Opens the configured default screenshot save directory in Finder.
+    fn open_save_dir()
+    /// Writes encoded PNG bytes atomically into the configured default save directory.
+    /// Returns 1 on success and 0 on failure.
+    fn quick_save_png(png: [u8]) -> i32
 }
 
 /// Low-level AppKit/CoreGraphics/ServiceManagement C ABI backing `Native.Live`.
@@ -114,6 +237,11 @@ pub extern service NativeSys {
     fn toast(kind: i32) = "pinshot_ui_toast"
     fn has_screen_permission() -> i32 = "pinshot_ui_has_screen_permission"
     fn prompt_screen_permission() = "pinshot_ui_prompt_screen_permission"
+    fn prefs_load() -> i32 = "pinshot_ui_prefs_load"
+    fn prefs_save(bits: i32) = "pinshot_ui_prefs_save"
+    fn relaunch() = "pinshot_ui_relaunch"
+    fn open_save_dir() = "pinshot_ui_open_save_dir"
+    fn quick_save_png(png: [u8]) -> i32 = "pinshot_ui_quick_save_png"
 }
 
 /// Production macOS layer forwarding to the native Objective-C bridge.
@@ -161,6 +289,26 @@ pub layer Native.Live: Native needs { NativeSys } {
     fn prompt_screen_permission() {
         NativeSys.prompt_screen_permission()
     }
+
+    fn prefs_load() -> i32 {
+        NativeSys.prefs_load()
+    }
+
+    fn prefs_save(bits: i32) {
+        NativeSys.prefs_save(bits)
+    }
+
+    fn relaunch() {
+        NativeSys.relaunch()
+    }
+
+    fn open_save_dir() {
+        NativeSys.open_save_dir()
+    }
+
+    fn quick_save_png(png: [u8]) -> i32 {
+        NativeSys.quick_save_png(png)
+    }
 }
 
 priv struct MemoryState {
@@ -180,6 +328,11 @@ priv struct MemoryState {
     priv settings_close_count: u64,
     priv settings_error: i32,
     priv permission_prompts: u64,
+    priv prefs_bits: i32,
+    priv relaunch_count: u64,
+    priv open_save_dir_count: u64,
+    priv quick_save_count: u64,
+    priv quick_save_ok: bool,
 }
 
 priv fn empty_memory_state() -> MemoryState {
@@ -200,15 +353,20 @@ priv fn empty_memory_state() -> MemoryState {
         settings_close_count: 0u64,
         settings_error: 0i32,
         permission_prompts: 0u64,
+        prefs_bits: encode_prefs(default_prefs()),
+        relaunch_count: 0u64,
+        open_save_dir_count: 0u64,
+        quick_save_count: 0u64,
+        quick_save_ok: true,
     }
 }
 
 priv fn valid_event(code: i32) -> bool {
-    code >= EVENT_CAPTURE && code <= EVENT_SWITCH_STANDALONE
+    code >= EVENT_CAPTURE && code <= EVENT_RELAUNCH
 }
 
 priv fn valid_toast(kind: i32) -> bool {
-    kind >= TOAST_NO_CLIPBOARD_IMAGE && kind <= TOAST_SAVE_FAILED
+    kind >= TOAST_NO_CLIPBOARD_IMAGE && kind <= TOAST_PREFS_SAVED
 }
 
 /// Inspection and event-injection control paired with `Native.Memory`.
@@ -249,6 +407,18 @@ pub service MemoryCtrl {
     fn settings_error() -> i32
     /// Number of screen recording permission guidance prompts.
     fn permission_prompt_count() -> u64
+    /// Current persisted preferences bitfield in memory.
+    fn prefs_bits() -> i32
+    /// Sets the in-memory preferences bitfield.
+    fn set_prefs_bits(bits: i32)
+    /// Number of `relaunch` calls.
+    fn relaunch_count() -> u64
+    /// Number of `open_save_dir` calls.
+    fn open_save_dir_count() -> u64
+    /// Number of `quick_save_png` calls.
+    fn quick_save_count() -> u64
+    /// Controls whether `quick_save_png` succeeds in memory tests.
+    fn set_quick_save_ok(ok: bool)
 }
 
 /// Pure in-memory `Native` layer for offline tests. Never touches AppKit, the
@@ -343,6 +513,29 @@ pub layer Native.Memory: Native, MemoryCtrl {
         state.with_mutex { mut st => st.permission_prompts += 1u64 }
     }
 
+    fn prefs_load() -> i32 {
+        state.with_mutex { mut st => st.prefs_bits }
+    }
+
+    fn prefs_save(bits: i32) {
+        state.with_mutex { mut st => st.prefs_bits = bits }
+    }
+
+    fn relaunch() {
+        state.with_mutex { mut st => st.relaunch_count += 1u64 }
+    }
+
+    fn open_save_dir() {
+        state.with_mutex { mut st => st.open_save_dir_count += 1u64 }
+    }
+
+    fn quick_save_png(png: [u8]) -> i32 {
+        state.with_mutex { mut st =>
+            st.quick_save_count += 1u64
+            if st.quick_save_ok && !png.is_empty() { 1i32 } else { 0i32 }
+        }
+    }
+
     fn push_event(code: i32) {
         if !valid_event(code) {
             return
@@ -419,5 +612,29 @@ pub layer Native.Memory: Native, MemoryCtrl {
 
     fn permission_prompt_count() -> u64 {
         state.with_mutex { mut st => st.permission_prompts }
+    }
+
+    fn prefs_bits() -> i32 {
+        state.with_mutex { mut st => st.prefs_bits }
+    }
+
+    fn set_prefs_bits(bits: i32) {
+        state.with_mutex { mut st => st.prefs_bits = bits }
+    }
+
+    fn relaunch_count() -> u64 {
+        state.with_mutex { mut st => st.relaunch_count }
+    }
+
+    fn open_save_dir_count() -> u64 {
+        state.with_mutex { mut st => st.open_save_dir_count }
+    }
+
+    fn quick_save_count() -> u64 {
+        state.with_mutex { mut st => st.quick_save_count }
+    }
+
+    fn set_quick_save_ok(ok: bool) {
+        state.with_mutex { mut st => st.quick_save_ok = ok }
     }
 }

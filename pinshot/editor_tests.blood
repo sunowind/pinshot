@@ -275,7 +275,7 @@ test "style presets round trip, change only future annotations and Escape discar
 }
 
 test "cancel and failed save preserve annotations for a full resolution retry" {
-    provide { ui.desktop.Host.Memory, std.sys.MemFs() } {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, std.sys.MemFs() } {
         let s = editor()
         let w = ui.Scene.open<Input>(128, 720.0, 440.0)
         let sh = ui.FakeShell {}
