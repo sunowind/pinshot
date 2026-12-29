@@ -1,6 +1,6 @@
 # Pinshot 首版产品需求
 
-2026-12-29 · 评审稿 · 已归档（初版范围与验收基线） · [交互设计](interaction-design.md) · [交付计划](../roadmap.md)
+2026-12-29 · 评审稿 · 已归档（初版范围与验收基线） · [交互设计](interaction-design.md) · [原始路线图](roadmap.md) · [当前验收计划](../roadmap.md)
 
 ## 用户与目标
 

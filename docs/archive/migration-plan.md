@@ -95,4 +95,4 @@
 #### M4：多屏捕获与跨屏选区（中度桥接）
 - **状态**：已完成
 - **落位**：`pkg/capture/screen.m`、`pkg/capture/{multiscreen,screen}.blood`、`pinshot/{multiscreen,editor,editor_view,annotation,main}.blood`。
-- **要点**：指针所在屏优先的串行多屏 `SCScreenshotManager` 捕获 + 32×32 网格欠绘制检测与 40ms 重试回退；AppKit 左下与顶左多屏负坐标/混用 1×/2× 缩放换算与 1×/2× 动态标注缩放同步；每屏独立覆盖窗与独立零拷贝外部纹理上传；不规则多屏拼接空洞避让的工具栏/尺寸标签/取色 HUD 定位；结束/取消/失败后经 `pinshot_screens_free` 立即 `munmap` 释放全部整屏缓冲；真机多屏与全屏空间目视验收项已登记于 `docs/native-validation.md`。
+- **要点**：指针所在屏优先的串行多屏 `SCScreenshotManager` 捕获 + 32×32 网格欠绘制检测与 40ms 重试回退；AppKit 左下与顶左多屏负坐标/混用 1×/2× 缩放换算与 1×/2× 动态标注缩放同步；每屏独立覆盖窗与独立零拷贝外部纹理上传；不规则多屏拼接空洞避让的工具栏/尺寸标签/取色 HUD 定位；结束/取消/失败后经 `pinshot_screens_free` 立即 `munmap` 释放全部整屏缓冲；真机多屏与全屏空间目视验收项已登记于[验收计划](../roadmap.md)与[历史验证记录](native-validation.md)。

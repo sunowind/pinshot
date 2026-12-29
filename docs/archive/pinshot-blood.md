@@ -1,5 +1,7 @@
 # Pinshot · Blood 开发计划
 
+> 已归档于 2026-12-29。保留当时的计划与范围，Tinycast 集成已移除。当前使用方式见 [README](../../README.md)，未完成事项见[验收计划](../roadmap.md)。
+
 已选定 [Blood](https://github.com/anomalyco/blood)。项目尚未创建，以下步骤可在独立开发会话中执行。
 
 ## 项目边界

@@ -79,6 +79,8 @@ build/Pinshot.app/Contents/MacOS/Pinshot --help
 | [launch](pkg/launch/) · [hotkey](pkg/hotkey/) · [desktop_ui](pkg/desktop_ui/) | 跨进程命令、快捷键、菜单栏、偏好设置与提示 |
 | [scripts/](scripts/) · [packaging/](packaging/) · [spikes/](spikes/) | 构建、验证、打包模板和独立探针 |
 
-运行 `scripts/verify.sh` 做完整检查。桌面探针、验证范围与已知限制见[验证记录](docs/native-validation.md)。
+运行 `scripts/verify.sh` 检查 Blood 代码、执行测试和原生探针，并构建应用、校验签名和启动行为。需桌面会话的探针和已知限制见[验证记录](docs/native-validation.md)。
+
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 或提交 PR 时运行同一脚本，跳过仅修改 Markdown 或 `docs/` 的变更。也可在 Actions → Verify 中手动运行。CI 使用临时签名，不发布安装包。
 
 [当前验收计划](docs/roadmap.md) · [历史计划与原型](docs/archive/README.md) · [协作规则](AGENTS.md)

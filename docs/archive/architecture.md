@@ -28,11 +28,11 @@
 | `pinshot/` | `pinshot` | 产品入口 `pinshot.main`：参数、Shell/Worker 与会话生命周期、编辑器与工具栏视图、标注交互、焦点、清理、退出码及文字/样式原生桥（`text.m`、`styles.m`） |
 | `pkg/pin/` | `pin` | 贴图窗口、交互状态、纹理上传、复制意图与窗口/手势桥（`native.m`）（对应 Pi 03） |
 | `pkg/pinclip/` | `pinclip` | 剪贴板 PNG 读写与 RGBA8 编解码（Pi 04 的系统服务部分） |
-| `pkg/capture/` | `capture` | 单屏 ScreenCaptureKit 捕获（`screen.m`）、选区手势与 Retina 裁剪、窗口/像素边缘吸附（`snap.blood`、`selection.blood`），以及多屏虚拟画布与跨屏裁剪纯 Blood 核心（`multiscreen.blood`，待原生接线）（Pi 01） |
-| `pkg/edit/` | `edit` | 标注模型与命中测试、10 种编辑工具合成、撤销重做历史、离屏 RGBA8 预览导出，以及高亮/放大镜/取色器核心（`highlight.blood`、`loupe.blood`、`eyedropper.blood`，待 UI 接线）（Pi 02） |
+| `pkg/capture/` | `capture` | 单屏 ScreenCaptureKit 捕获（`screen.m`）、选区手势与 Retina 裁剪、窗口/像素边缘吸附（`snap.blood`、`selection.blood`），以及多屏虚拟画布、跨屏裁剪与多屏覆盖窗接线（`multiscreen.blood`、`pinshot/multiscreen.blood`）（Pi 01） |
+| `pkg/edit/` | `edit` | 标注模型与命中测试、10 种编辑工具合成、撤销重做历史、离屏 RGBA8 预览导出，以及高亮/放大镜/取色器核心（`highlight.blood`、`loupe.blood`、`eyedropper.blood`，已接入 UI）（Pi 02） |
 | `pkg/launch/` | `launch` | Unix 域套接字、单实例锁、纯请求状态机与 Shell/Worker 进程分离。贴图和编辑器 Runner 共用 `pinshot.receive`，产品事件循环消费 `launch.Native` |
 | `pkg/hotkey/` | `hotkey` | Carbon 全局快捷键注册（通用 `KeySpec` 组合键与功能键）、冲突回退、重复抑制与队列；`Stub` 为离线模型 |
-| `integrations/tinycast/` | Swift 薄适配 | 两个 `no-view` 命令，以固定参数调用 `open -g -n` 唤起 Pinshot，不传图像、不持有窗口 |
+| `integrations/tinycast/` | Swift 薄适配 | 两个 `no-view` 命令，以固定参数调用 `open -g -n` 唤起 Pinshot，不传图像、不持有窗口（后续已移除） |
 | `spikes/launch/` | C 离线程序与原生联调脚本 | 验证固定命令送达、调用方筛选、并发启动、崩溃接管与退出清理，不进入产品 |
 | `spikes/focus/` | `focus` | P5 原生焦点和内存探针，仅作验证，不进入产品 |
 
@@ -49,7 +49,7 @@
 
 跨进程与进程分离通道位于 `pkg/launch/`（纯 C，零 AppKit 依赖）：
 - `pkg/launch/launch_native.c`：按用户私有目录维护单实例锁与对外 `launch.sock`，校验对端同 UID 与解析后的可执行路径一致，并通过私有关联 GCD 读监听源触发 `pinshot_ui_post_wakeup`。
-- `pkg/launch/worker_native.c`：负责独立常驻模式下的 **Shell + 短生命周期 Worker** 分离架构。同二进制常驻壳（`run_shell`）仅持有 `launch.sock`、`ctrl.sock`、`NSStatusItem` 与 Carbon 热键，在原生 AppKit RunLoop 阻塞等待（~11–13 MiB，~0% CPU）；按需 `posix_spawn` 同路径 `Pinshot --worker`（持有 `worker.sock`）承载 ScreenCaptureKit、Metal 编辑器、贴图与偏好设置窗。Worker 在 0 贴图、无活动编辑、无排队命令且偏好窗关闭后热保活 2 秒即优雅退出，由操作系统彻底回收重型框架与堆碎片；命令模式（`--command` / Tinycast）在无常驻壳时继续作为单次短生命周期进程运行。
+- `pkg/launch/worker_native.c`：负责独立常驻模式下的 **Shell + 短生命周期 Worker** 分离架构。同二进制常驻壳（`run_shell`）仅持有 `launch.sock`、`ctrl.sock`、`NSStatusItem` 与 Carbon 热键，在原生 AppKit RunLoop 阻塞等待（~11–13 MiB，~0% CPU）；按需 `posix_spawn` 同路径 `Pinshot --worker`（持有 `worker.sock`）承载 ScreenCaptureKit、Metal 编辑器、贴图与偏好设置窗。Worker 在 0 贴图、无活动编辑、无排队命令且偏好窗关闭后热保活 2 秒即优雅退出，由操作系统彻底回收重型框架与堆碎片；命令模式（`--command`；原 Tinycast 入口已移除）在无常驻壳时继续作为单次短生命周期进程运行。
 
 ## 需要先约定的行为
 

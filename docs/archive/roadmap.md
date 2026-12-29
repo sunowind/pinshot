@@ -2,11 +2,11 @@
 
 > 已归档于 2026-12-29。保留当时的计划、命令和结果，部分入口已移除。当前使用方式见 [README](../../README.md)，未完成事项见[验收计划](../roadmap.md)。
 
-2026-12-29 · 当前阶段 **P8（打包安装与日常试用验收）** · P5–P7 核心实现、M1–M4 功能迁移（含 M2 增强批与 M4 多屏捕获/多窗覆盖 UI 接线）、原生桌面 UI 打磨与阶段 A+B 性能优化均已完成 · [实测记录](native-validation.md)
+2026-12-29 · 当时阶段 **P8（打包安装与日常试用验收）** · P5–P7 核心实现、M1–M4 功能迁移（含 M2 增强批与 M4 多屏捕获/多窗覆盖 UI 接线）、原生桌面 UI 打磨与阶段 A+B 性能优化均已完成 · [实测记录](native-validation.md)
 
 Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出重点，通常直接复制给别人，偶尔把图片钉在屏幕上作参考。目标是用一个可独立启动的 Pinshot.app 完成这些操作，减少后台资源占用，同时用真实项目评估 [Blood](https://github.com/anomalyco/blood) 的桌面开发体验。
 
-早期方案《Pinshot · Blood 开发计划》、初版 PRD/交互设计、P4 技术调研与架构提案均已移入 [docs/archive](README.md) 保留作历史背景，当前进度以本文、[分阶段功能迁移计划](migration-plan.md) 与 [原生验证记录](native-validation.md) 为准。Pinshot 已替代 MacShot 满足日常截图和贴图需要。功能迁移止于 M4，后续以维护这两条路径为主。
+早期方案《Pinshot · Blood 开发计划》、初版 PRD/交互设计、P4 技术调研与架构提案均已移入 [docs/archive](README.md) 保留作历史背景，归档时进度以本文、[分阶段功能迁移计划](migration-plan.md) 与 [原生验证记录](native-validation.md) 为准。Pinshot 已替代 MacShot 满足日常截图和贴图需要。功能迁移止于 M4，后续以维护这两条路径为主。
 
 ## 1. 已确认的首版体验
 
@@ -59,9 +59,9 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | P7 集成与性能（已完成） | Codex、Pi | 落地阶段 A（去全屏毛玻璃、`mmap` 静帧零拷贝、ImageIO PNG、事件驱动唤醒）与阶段 B（常驻壳 ~11–13 MiB + 2 秒保活 Worker 分离），完成原生偏好/菜单栏/关于页、贴图/编辑器 UI 精修与 M4 多屏原生捕获/多窗覆盖接线；该阶段 232 项 Blood 自动测试、原生无头单测、离线门禁与 Tinycast 校验全绿 |
 | P8 打包与使用验收（进行中） | Codex、用户 | 已通过本机实测双击选区复制与 Worker/Shell 内存回收；已替代 MacShot，仍需分别验证 TCC 签名延续、多屏与全屏空间 |
 
-- 产品边界、优先级与端到端验收（归档）：[docs/archive/PRD.md](PRD.md) · 分阶段功能迁移计划：[docs/migration-plan.md](migration-plan.md)
+- 产品边界、优先级与端到端验收：[PRD](PRD.md) · 分阶段功能迁移计划：[功能迁移计划](migration-plan.md)
 
-以上设计文档及原型路径均相对 docs/。构建入口见 [README](../../README.md)，协作规则见 [AGENTS](../../AGENTS.md)。原型仅模拟交互；P5–P7 核心工程、M1–M4 功能迁移（含 M2 增强批与 M4 多屏捕获/多窗覆盖 UI 接线）、原生桌面 UI 打磨与性能瘦身已全部完成；当前处于 P8 真机安装与日常试用验收阶段，实测数据与未覆盖项见 [原生验证记录](native-validation.md) 和 [分阶段功能迁移计划](migration-plan.md)。
+以上历史设计文档路径相对本目录（`docs/archive/`），原型位于 `../prototypes/`。构建入口见 [README](../../README.md)，协作规则见 [AGENTS](../../AGENTS.md)。原型仅模拟交互；P5–P7 核心工程、M1–M4 功能迁移（含 M2 增强批与 M4 多屏捕获/多窗覆盖 UI 接线）、原生桌面 UI 打磨与性能瘦身已全部完成；归档时处于 P8 真机安装与日常试用验收阶段，实测数据与未覆盖项见 [原生验证记录](native-validation.md) 和 [分阶段功能迁移计划](migration-plan.md)，当前剩余项见[验收计划](../roadmap.md)。
 
 ## 4. 技术验证顺序
 
