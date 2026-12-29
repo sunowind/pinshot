@@ -57,7 +57,9 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | P7 集成与性能 | Codex、Pi | 完成关键场景回归，报告资源消耗、已知限制和未测环境 |
 | P8 打包与使用验收 | Codex、用户 | 验证签名、首次启动与授权，日常试用一周后决定是否替换 macshot |
 
-以上设计文档及原型路径均相对 docs/。构建入口见 [README](../README.md)，协作规则见 [AGENTS](../AGENTS.md)。原型仅模拟交互；P4 技术调研已完成，当前处于 P5 原生工程验证，进展与未覆盖项见 [原生验证记录](native-validation.md)。
+- 产品边界、优先级与端到端验收：[docs/PRD.md](PRD.md) · 分阶段功能迁移计划：[docs/migration-plan.md](migration-plan.md)
+
+以上设计文档及原型路径均相对 docs/。构建入口见 [README](../README.md)，协作规则见 [AGENTS](../AGENTS.md)。原型仅模拟交互；P4 技术调研已完成，当前处于 P5 原生工程验证与 M1–M3 功能迁移阶段，进展与未覆盖项见 [原生验证记录](native-validation.md) 和 [分阶段功能迁移计划](migration-plan.md)。
 
 ## 4. 技术验证顺序
 
