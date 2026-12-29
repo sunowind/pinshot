@@ -359,8 +359,6 @@ fn run_shell(mode: Startup, code: i32, mut q: launch.State, mut shell: ShellStat
                 let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PREFS_SYNC, DEFAULT_WORKER_IDLE_MS)
             } else if ev == desktop_ui.EVENT_OPEN_SETTINGS {
                 let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_OPEN_SETTINGS, DEFAULT_WORKER_IDLE_MS)
-            } else if ev == desktop_ui.EVENT_OPEN_ABOUT {
-                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_OPEN_ABOUT, DEFAULT_WORKER_IDLE_MS)
             } else if ev == desktop_ui.EVENT_RELAUNCH {
                 shell.relaunch_requested = true
                 shell.quit_requested = true

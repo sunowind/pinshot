@@ -2,6 +2,12 @@
 
 2026-12-29 · Apple Silicon，macOS 27.3.1，Blood 0.0.26
 
+## 菜单栏图标与关于页（本地构建）
+
+- `scripts/verify.sh` 通过，lint 零告警，243 项 Blood 测试通过（123 项执行，120 项缓存）。应用构建、签名校验与 Worker 隔离检查通过。
+- [菜单栏探针](../scripts/check-menu-bar.m) 确认状态菜单和应用菜单都保留「偏好设置」，没有「关于」或「检查更新」项，设置工具栏仍有「关于」页。独立设置进程切换图标后，常驻进程能读到变化。隐藏后重新启动不创建图标，再次用 `open` 打开临时应用收到一次打开设置的事件，恢复图标后菜单仍可用。
+- macOS 对临时应用输出了 `sandbox_extension_issue_file_to_process` 警告，探针断言均通过。未覆盖已安装应用、登录自启、实体快捷键或界面目视验收。
+
 ## 0.1.4（构建 5）覆盖安装
 
 - `scripts/verify.sh` 通过，lint 零告警，244 项 Blood 测试通过（190 项执行，54 项缓存）。
@@ -33,6 +39,7 @@ scripts/check-mode-prefs.sh
 
 - `scripts/check-hotkeys.sh` 会短暂占用 ⌘⇧G、⌘⇧H、⌘⇧K、⌘⇧L、⌘⌥J 和 F6。其他应用占用这些按键时可能失败。
 - `scripts/check-session.sh` 会打开临时窗口并自动退出。
+- `scripts/check-menu-bar.sh` 使用独立偏好域，短暂显示临时菜单栏图标，通过系统重新打开临时应用。
 - `scripts/check-focus.sh background` 和 `scripts/check-focus.sh foreground` 可对照前后台启动时的焦点和纹理回收。本轮未重跑焦点探针。
 
 ## 已知边界

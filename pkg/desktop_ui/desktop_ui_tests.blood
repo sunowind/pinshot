@@ -36,7 +36,6 @@ test "event and toast constants match the contract" {
     assert desktop_ui.EVENT_TOGGLE_SHOW_SIZE == 13i32
     assert desktop_ui.EVENT_PREFS_CHANGED == 14i32
     assert desktop_ui.EVENT_RELAUNCH == 15i32
-    assert desktop_ui.EVENT_OPEN_ABOUT == 16i32
 
     assert desktop_ui.SETTINGS_ERR_NONE == 0i32
     assert desktop_ui.SETTINGS_ERR_INVALID == 1i32
@@ -90,6 +89,7 @@ test "memory tray sync updates state and hide removes the item" {
         assert desktop_ui.Native.pending_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
 
         desktop_ui.Native.tray_sync(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
+        assert !desktop_ui.MemoryCtrl.tray_visible()
         assert desktop_ui.MemoryCtrl.tray_sync_count() == 2u64
         assert desktop_ui.MemoryCtrl.standalone() == 0i32
         assert desktop_ui.MemoryCtrl.has_permission() == 1i32
@@ -119,6 +119,7 @@ test "memory poll dequeues valid events in FIFO order and ignores invalid codes"
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
 
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_NONE)
+        desktop_ui.MemoryCtrl.push_event(16i32)
         desktop_ui.MemoryCtrl.push_event(99i32)
         desktop_ui.MemoryCtrl.push_event(-1i32)
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
@@ -244,7 +245,6 @@ test "memory reset clears queues counters and settings" {
         desktop_ui.Native.settings_open(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
         desktop_ui.Native.settings_set_error(desktop_ui.SETTINGS_ERR_DUPLICATE)
         desktop_ui.Native.prompt_screen_permission()
-        desktop_ui.Native.about_open()
         let sample = std.bytes.of_str("reset-me")
         assert desktop_ui.Native.copy_text(sample.view_of()) == 1i32
         desktop_ui.MemoryCtrl.set_screen_permission(0i32)
@@ -260,11 +260,9 @@ test "memory reset clears queues counters and settings" {
         assert desktop_ui.MemoryCtrl.events().is_empty()
         assert desktop_ui.MemoryCtrl.toast_history().is_empty()
         assert !desktop_ui.MemoryCtrl.settings_visible()
-        assert !desktop_ui.MemoryCtrl.about_visible()
         assert desktop_ui.MemoryCtrl.settings_open_count() == 0u64
         assert desktop_ui.MemoryCtrl.settings_close_count() == 0u64
         assert desktop_ui.MemoryCtrl.settings_error() == 0i32
-        assert desktop_ui.MemoryCtrl.about_open_count() == 0u64
         assert desktop_ui.MemoryCtrl.permission_prompt_count() == 0u64
         assert desktop_ui.MemoryCtrl.last_copied_text() == ""
         assert desktop_ui.MemoryCtrl.copy_text_count() == 0u64
@@ -333,6 +331,8 @@ test "memory settings_is_open tracks visibility across open and close" {
             0i32,
         )
         assert desktop_ui.Native.settings_is_open() == 1i32
+        desktop_ui.Native.tray_hide()
+        assert desktop_ui.Native.settings_is_open() == 1i32
 
         desktop_ui.Native.settings_close()
         assert desktop_ui.Native.settings_is_open() == 0i32
@@ -365,21 +365,10 @@ test "memory prefs relaunch and quick save actions stay pure" {
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE_DELAY_3)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_TOGGLE_WINDOW_SNAP)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_RELAUNCH)
-        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_OPEN_ABOUT)
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE_FULLSCREEN
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE_DELAY_3
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_RELAUNCH
-        assert desktop_ui.Native.poll() == desktop_ui.EVENT_OPEN_ABOUT
-
-        assert !desktop_ui.MemoryCtrl.about_visible()
-        assert desktop_ui.Native.settings_is_open() == 0i32
-        desktop_ui.Native.about_open()
-        assert desktop_ui.MemoryCtrl.about_visible()
-        assert desktop_ui.MemoryCtrl.about_open_count() == 1u64
-        assert desktop_ui.Native.settings_is_open() == 1i32
-        desktop_ui.Native.settings_close()
-        assert !desktop_ui.MemoryCtrl.about_visible()
         assert desktop_ui.Native.settings_is_open() == 0i32
     }
 }
@@ -511,41 +500,4 @@ test "prefs bitfield round-trips every field and normalizes invalid values" {
         default_font: 3i32,
     }
     assert desktop_ui.decode_prefs(desktop_ui.encode_prefs(invalid)) == defaults
-}
-
-test "memory about and settings visibility transitions stay independent" {
-    provide { desktop_ui.Native.Memory } {
-        desktop_ui.Native.settings_open(
-            desktop_ui.DEFAULT_CAPTURE_SPEC,
-            desktop_ui.DEFAULT_CLIPBOARD_SPEC,
-            1i32,
-            0i32,
-        )
-        assert desktop_ui.MemoryCtrl.settings_visible()
-        assert !desktop_ui.MemoryCtrl.about_visible()
-        assert desktop_ui.Native.settings_is_open() == 1i32
-
-        desktop_ui.Native.about_open()
-        assert desktop_ui.MemoryCtrl.about_visible()
-        assert desktop_ui.MemoryCtrl.about_open_count() == 1u64
-        assert desktop_ui.MemoryCtrl.settings_visible()
-        assert desktop_ui.Native.settings_is_open() == 1i32
-
-        desktop_ui.Native.tray_hide()
-        assert desktop_ui.Native.settings_is_open() == 1i32
-
-        desktop_ui.Native.settings_close()
-        assert !desktop_ui.MemoryCtrl.settings_visible()
-        assert !desktop_ui.MemoryCtrl.about_visible()
-        assert desktop_ui.Native.settings_is_open() == 0i32
-        assert desktop_ui.MemoryCtrl.settings_close_count() == 1u64
-
-        desktop_ui.Native.about_open()
-        assert desktop_ui.MemoryCtrl.about_visible()
-        assert desktop_ui.Native.settings_is_open() == 1i32
-        desktop_ui.Native.tray_hide()
-        assert desktop_ui.Native.settings_is_open() == 1i32
-        desktop_ui.Native.settings_close()
-        assert desktop_ui.Native.settings_is_open() == 0i32
-    }
 }

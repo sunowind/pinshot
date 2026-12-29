@@ -10,7 +10,6 @@ test "worker command and control event constants match the wire protocol" {
     assert launch.WORKER_CMD_PREFS_SYNC == 6i32
     assert launch.WORKER_CMD_SWITCH_COMMAND == 7i32
     assert launch.WORKER_CMD_SHUTDOWN == 8i32
-    assert launch.WORKER_CMD_OPEN_ABOUT == 9i32
 
     assert launch.CTRL_EVT_NONE == 0i32
     assert launch.CTRL_EVT_WORKER_READY == 1i32
@@ -28,9 +27,8 @@ test "native worker bridge rejects invalid arguments and stopped calls safely" {
     provide { launch.WorkerNative } {
         assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_NONE, 0i32) < 0i32
         assert launch.WorkerNative.shell_worker_send(-1i32, 0i32) < 0i32
-        assert launch.WorkerNative.shell_worker_send(10i32, 0i32) < 0i32
+        assert launch.WorkerNative.shell_worker_send(9i32, 0i32) < 0i32
         assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, 0i32) < 0i32
-        assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_OPEN_ABOUT, 0i32) < 0i32
 
         assert launch.WorkerNative.worker_ctrl_call(launch.CTRL_EVT_NONE, 0i32, 0i32) < 0i32
         assert launch.WorkerNative.worker_ctrl_call(99i32, 0i32, 0i32) < 0i32

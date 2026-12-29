@@ -75,8 +75,6 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
                 if cmd == launch.WORKER_CMD_OPEN_SETTINGS_CONFLICT {
                     desktop_ui.Native.settings_set_error(hotkey.ERR_CONFLICT)
                 }
-            } else if cmd == launch.WORKER_CMD_OPEN_ABOUT {
-                desktop_ui.Native.about_open()
             } else if cmd == launch.WORKER_CMD_PREFS_SYNC {
                 shell.prefs = desktop_ui.decode_prefs(desktop_ui.Native.prefs_load())
             } else if cmd == launch.WORKER_CMD_SWITCH_COMMAND {
@@ -101,8 +99,6 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
                 let perm = desktop_ui.Native.has_screen_permission()
                 let standalone = if shell.worker_command_mode { 0i32 } else { 1i32 }
                 desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, standalone, perm)
-            } else if ev == desktop_ui.EVENT_OPEN_ABOUT {
-                desktop_ui.Native.about_open()
             } else if ev == desktop_ui.EVENT_APPLY_HOTKEYS {
                 let cap = desktop_ui.Native.pending_capture_spec()
                 let clip = desktop_ui.Native.pending_clipboard_spec()
@@ -182,12 +178,11 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
             desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
         } else if ev == desktop_ui.EVENT_PREFS_CHANGED {
             shell.prefs = desktop_ui.decode_prefs(desktop_ui.Native.prefs_load())
+            sync_tray(q, mut shell)
         } else if ev == desktop_ui.EVENT_OPEN_SETTINGS {
             let perm = desktop_ui.Native.has_screen_permission()
             let standalone = if q.mode == .Standalone { 1i32 } else { 0i32 }
             desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, standalone, perm)
-        } else if ev == desktop_ui.EVENT_OPEN_ABOUT {
-            desktop_ui.Native.about_open()
         } else if ev == desktop_ui.EVENT_APPLY_HOTKEYS {
             let cap = desktop_ui.Native.pending_capture_spec()
             let clip = desktop_ui.Native.pending_clipboard_spec()

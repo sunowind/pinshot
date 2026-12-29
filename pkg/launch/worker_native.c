@@ -44,7 +44,6 @@ typedef void (*PinshotWakeupFn)(void);
 #define PINSHOT_WORKER_CMD_PREFS_SYNC 6
 #define PINSHOT_WORKER_CMD_SWITCH_COMMAND 7
 #define PINSHOT_WORKER_CMD_SHUTDOWN 8
-#define PINSHOT_WORKER_CMD_OPEN_ABOUT 9
 
 #define PINSHOT_CTRL_EVT_NONE 0
 #define PINSHOT_CTRL_EVT_WORKER_READY 1
@@ -1068,7 +1067,7 @@ void pinshot_shell_ctrl_stop(void) {
 }
 
 int32_t pinshot_shell_worker_send(int32_t cmd, int32_t idle_ms) {
-    if (cmd < PINSHOT_WORKER_CMD_CAPTURE || cmd > PINSHOT_WORKER_CMD_OPEN_ABOUT) {
+    if (cmd < PINSHOT_WORKER_CMD_CAPTURE || cmd > PINSHOT_WORKER_CMD_SHUTDOWN) {
         return PS_ERR_ARGS;
     }
     if (!g_shell.running) return PS_ERR_ARGS;
@@ -1308,7 +1307,7 @@ int32_t pinshot_worker_poll(void) {
         int32_t cmd = 0;
         if (strncmp(c->buf, "CMD ", 4u) == 0 &&
             parse_i32_full(c->buf + 4, &cmd) &&
-            cmd >= PINSHOT_WORKER_CMD_CAPTURE && cmd <= PINSHOT_WORKER_CMD_OPEN_ABOUT) {
+            cmd >= PINSHOT_WORKER_CMD_CAPTURE && cmd <= PINSHOT_WORKER_CMD_SHUTDOWN) {
             if (!worker_queue_push((int)cmd)) {
                 conn_send_close(c, "ERR busy\n");
             } else {
