@@ -1,4 +1,4 @@
-/// Single-display capture, selection geometry and packed RGBA8 crops.
+/// Single- and multi-display capture, selection geometry and packed RGBA8 crops.
 Package {
     name: "capture"
     version: "0.1.1"
@@ -11,7 +11,10 @@ Package {
             "pinshot_screen_byte_len", "pinshot_screen_copy_pixels",
             "pinshot_screen_window_count", "pinshot_screen_window_get",
             "pinshot_screen_upload_external", "pinshot_screen_crop_rgba",
-            "pinshot_screen_snap_edge",
+            "pinshot_screen_snap_edge", "pinshot_screen_is_underdrawn",
+            "pinshot_screens_capture", "pinshot_screens_free", "pinshot_screens_status",
+            "pinshot_screens_count", "pinshot_screens_display_handle",
+            "pinshot_screens_display_id",
         ]
         macos: Link { c_sources: ["screen.m"], frameworks: ["AppKit", "CoreGraphics", "ScreenCaptureKit"], c_flags: ["-fobjc-arc"] }
     }

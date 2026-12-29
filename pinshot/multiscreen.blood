@@ -1,0 +1,470 @@
+/// Pure-Blood multi-display editor layout: overlay windows, virtual-canvas
+/// coordinate projection, and cross-display toolbar/HUD/pin placement.
+namespace pinshot
+
+const MS_SIZE_CHIP_H: i64 = 24
+
+@derive(Eq)
+pub struct DisplayOverlay {
+    pub window_id: u64
+    pub display_index: u64
+    pub info: capture.DisplayInfo
+    pub virtual_box: capture.Box
+    pub scale: i64
+}
+
+pub struct MultiScreenLayout {
+    pub canvas: capture.VirtualCanvas
+    pub overlays: Vec<DisplayOverlay>
+    pub primary_index: u64
+}
+
+@derive(Copy, Eq)
+pub struct OverlayPlacement {
+    pub overlay_index: u64
+    pub window_id: u64
+    pub x: i64
+    pub y: i64
+}
+
+@derive(Copy, Eq)
+pub struct PinPlacement {
+    pub origin_x: f32
+    pub origin_y: f32
+    pub scale: f32
+}
+
+priv fn ms_integer_scale(info: capture.DisplayInfo) -> Option<i64> {
+    if !capture.valid_display(info) {
+        return .None
+    }
+    if info.width <= 0i64 || info.height <= 0i64 {
+        return .None
+    }
+    let pw = info.pixel_width.to_i64()
+    let ph = info.pixel_height.to_i64()
+    let kx = pw / info.width
+    let ky = ph / info.height
+    if kx != ky || (kx != 1i64 && kx != 2i64) {
+        return .None
+    }
+    if info.width * kx != pw || info.height * ky != ph {
+        return .None
+    }
+    .Some(kx)
+}
+
+priv fn ms_normalize_box(area: capture.Box) -> capture.Box {
+    capture.Box {
+        x0: std.num.min(area.x0, area.x1)
+        y0: std.num.min(area.y0, area.y1)
+        x1: std.num.max(area.x0, area.x1)
+        y1: std.num.max(area.y0, area.y1)
+    }
+}
+
+priv fn ms_overlap_area(a: capture.Box, b: capture.Box) -> u64 {
+    let ix0 = std.num.max(a.x0, b.x0)
+    let ix1 = std.num.min(a.x1, b.x1)
+    let iy0 = std.num.max(a.y0, b.y0)
+    let iy1 = std.num.min(a.y1, b.y1)
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return 0u64
+    }
+    let width = (ix1 - ix0).to_u64()
+    let height = (iy1 - iy0).to_u64()
+    if height > std.u64.MAX / width {
+        return std.u64.MAX
+    }
+    width * height
+}
+
+priv fn ms_box_contains(box: capture.Box, x: i64, y: i64) -> bool {
+    x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1
+}
+
+priv fn ms_axis_distance(value: i64, lo: i64, hi: i64) -> i64 {
+    if value < lo {
+        lo - value
+    } else if value > hi {
+        value - hi
+    } else {
+        0i64
+    }
+}
+
+/// Validates displays, requires integer 1x/2x backing scales, and constructs
+/// one top-left virtual overlay per display.
+priv fn ms_build_multiscreen_layout(displays: [capture.DisplayInfo]) -> Option<MultiScreenLayout> {
+    if displays.len() == 0u64 {
+        return .None
+    }
+    let scales: Vec<i64> = Vec.with_capacity(displays.len())
+    let i: u64 = 0u64
+    while i < displays.len() {
+        let .Some(scale) = ms_integer_scale(displays[i]) else {
+            return .None
+        }
+        scales.push(scale)
+        i += 1u64
+    }
+    let .Some(canvas) = capture.virtual_canvas(displays) else {
+        return .None
+    }
+    let overlays: Vec<DisplayOverlay> = Vec.with_capacity(displays.len())
+    let j: u64 = 0u64
+    while j < displays.len() {
+        let info = displays[j]
+        overlays.push(DisplayOverlay {
+            window_id: j + 1u64
+            display_index: j
+            info
+            virtual_box: capture.display_virtual_box(canvas, info)
+            scale: scales[j]
+        })
+        j += 1u64
+    }
+    .Some(MultiScreenLayout {
+        canvas
+        overlays
+        primary_index: 0u64
+    })
+}
+
+/// Looks up the overlay whose window id is `window_id` (1-based display index).
+priv fn ms_overlay_for_window(layout: MultiScreenLayout, window_id: u64) -> Option<DisplayOverlay> {
+    let i: u64 = 0u64
+    while i < layout.overlays.len() {
+        let overlay = layout.overlays[i]
+        if overlay.window_id == window_id {
+            return .Some(overlay)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Converts a window-local top-left point into virtual-canvas top-left coordinates.
+priv fn ms_window_local_to_virtual(layout: MultiScreenLayout, window_id: u64, lx: i64, ly: i64) -> Option<(i64, i64)> {
+    let .Some(overlay) = ms_overlay_for_window(layout, window_id) else {
+        return .None
+    }
+    .Some((overlay.virtual_box.x0 + lx, overlay.virtual_box.y0 + ly))
+}
+
+/// Translates a virtual-canvas point into the overlay's local top-left coordinates
+/// without clipping (so cross-display selections and marks can extend past edges).
+priv fn ms_virtual_to_window_local(overlay: DisplayOverlay, vx: i64, vy: i64) -> (i64, i64) {
+    (vx - overlay.virtual_box.x0, vy - overlay.virtual_box.y0)
+}
+
+/// Intersects a (normalized) virtual selection with one overlay and translates it
+/// into that overlay's local coordinates. Returns `.None` when there is no overlap.
+priv fn ms_project_box_to_overlay(overlay: DisplayOverlay, area: capture.Box) -> Option<capture.Box> {
+    let norm = ms_normalize_box(area)
+    let box = overlay.virtual_box
+    let ix0 = std.num.max(norm.x0, box.x0)
+    let ix1 = std.num.min(norm.x1, box.x1)
+    let iy0 = std.num.max(norm.y0, box.y0)
+    let iy1 = std.num.min(norm.y1, box.y1)
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return .None
+    }
+    .Some(capture.Box {
+        x0: ix0 - box.x0
+        y0: iy0 - box.y0
+        x1: ix1 - box.x0
+        y1: iy1 - box.y0
+    })
+}
+
+/// Returns the overlay index containing the virtual point, or `.None` in a hole.
+priv fn ms_overlay_index_at_virtual_point(layout: MultiScreenLayout, vx: i64, vy: i64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < layout.overlays.len() {
+        if ms_box_contains(layout.overlays[i].virtual_box, vx, vy) {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns the containing overlay, or the nearest overlay by Manhattan distance
+/// in dead-corner holes. Ties keep the earlier overlay index.
+priv fn ms_nearest_overlay_index_for_virtual_point(layout: MultiScreenLayout, vx: i64, vy: i64) -> Option<u64> {
+    if layout.overlays.len() == 0u64 {
+        return .None
+    }
+    if ms_overlay_index_at_virtual_point(layout, vx, vy) is .Some(hit) {
+        return .Some(hit)
+    }
+    let best_index: u64 = 0u64
+    let best_dist: i64 = 0i64
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < layout.overlays.len() {
+        let box = layout.overlays[i].virtual_box
+        let dist = ms_axis_distance(vx, box.x0, box.x1) + ms_axis_distance(vy, box.y0, box.y1)
+        if !found || dist < best_dist {
+            best_index = i
+            best_dist = dist
+            found = true
+        }
+        i += 1u64
+    }
+    if found { .Some(best_index) } else { .None }
+}
+
+/// Picks the overlay that should host a selection: the screen containing the
+/// selection's bottom-right point, or the screen with the largest intersection
+/// area when that point falls in a hole. Ties keep the earlier overlay index.
+priv fn ms_best_overlay_for_area(layout: MultiScreenLayout, area: capture.Box) -> Option<u64> {
+    let norm = ms_normalize_box(area)
+    if norm.x0 >= norm.x1 || norm.y0 >= norm.y1 {
+        return .None
+    }
+    let br_x = norm.x1 - 1i64
+    let br_y = norm.y1 - 1i64
+    if ms_overlay_index_at_virtual_point(layout, br_x, br_y) is .Some(hit) {
+        return .Some(hit)
+    }
+    let best_index: u64 = 0u64
+    let best_area: u64 = 0u64
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < layout.overlays.len() {
+        let overlap = ms_overlap_area(norm, layout.overlays[i].virtual_box)
+        if overlap > 0u64 && (!found || overlap > best_area) {
+            best_index = i
+            best_area = overlap
+            found = true
+        }
+        i += 1u64
+    }
+    if found { .Some(best_index) } else { .None }
+}
+
+/// Places the toolbar in local overlay coordinates following the same priority
+/// rules as `editor_view.bar()`: below, then above, then inside the bottom edge.
+priv fn ms_toolbar_placement(layout: MultiScreenLayout, area: capture.Box, bar_w: i64, bar_h: i64) -> Option<OverlayPlacement> {
+    let .Some(index) = ms_best_overlay_for_area(layout, area) else {
+        return .None
+    }
+    if index >= layout.overlays.len() {
+        return .None
+    }
+    let overlay = layout.overlays[index]
+    let .Some(local_b) = ms_project_box_to_overlay(overlay, area) else {
+        return .None
+    }
+    let screen_w = overlay.info.width
+    let screen_h = overlay.info.height
+    let x = std.num.clamp(
+        std.num.min(screen_w - 4i64, local_b.x1) - bar_w,
+        4i64,
+        std.num.max(4i64, screen_w - bar_w - 4i64),
+    )
+    let raw_y = if local_b.y1 + 9i64 + bar_h <= screen_h {
+        local_b.y1 + 8i64
+    } else if local_b.y0 >= bar_h + 9i64 {
+        local_b.y0 - bar_h - 8i64
+    } else {
+        local_b.y1 - bar_h - 8i64
+    }
+    let y = std.num.clamp(raw_y, 4i64, std.num.max(4i64, screen_h - bar_h - 4i64))
+    .Some(OverlayPlacement {
+        overlay_index: index
+        window_id: overlay.window_id
+        x
+        y
+    })
+}
+
+/// Places the selection size chip on the overlay containing the selection's
+/// top-left corner (falling back to the best intersecting overlay in holes),
+/// avoiding the toolbar with the same rule as `editor_view.blood`.
+priv fn ms_size_chip_placement(layout: MultiScreenLayout, area: capture.Box, toolbar: OverlayPlacement, bar_h: i64, chip_w: i64) -> Option<OverlayPlacement> {
+    let norm = ms_normalize_box(area)
+    if norm.x0 >= norm.x1 || norm.y0 >= norm.y1 {
+        return .None
+    }
+    let chosen: u64 = 0u64
+    if ms_overlay_index_at_virtual_point(layout, norm.x0, norm.y0) is .Some(top_hit) {
+        chosen = top_hit
+    } else {
+        let .Some(fallback) = ms_best_overlay_for_area(layout, area) else {
+            return .None
+        }
+        chosen = fallback
+    }
+    if chosen >= layout.overlays.len() {
+        return .None
+    }
+    let overlay = layout.overlays[chosen]
+    let .Some(local_b) = ms_project_box_to_overlay(overlay, area) else {
+        return .None
+    }
+    let x = std.num.min(local_b.x0, overlay.info.width - chip_w)
+    let y = if toolbar.overlay_index == chosen {
+        if toolbar.y < local_b.y0 {
+            if toolbar.y >= MS_SIZE_CHIP_H + 8i64 {
+                toolbar.y - (MS_SIZE_CHIP_H + 8i64)
+            } else {
+                local_b.y0 + 7i64
+            }
+        } else if local_b.y0 >= 34i64 {
+            local_b.y0 - 32i64
+        } else if local_b.y1 - local_b.y0 >= 32i64 {
+            local_b.y0 + 7i64
+        } else {
+            toolbar.y + bar_h + 6i64
+        }
+    } else if local_b.y0 >= 34i64 {
+        local_b.y0 - 32i64
+    } else {
+        local_b.y0 + 7i64
+    }
+    .Some(OverlayPlacement {
+        overlay_index: chosen
+        window_id: overlay.window_id
+        x
+        y
+    })
+}
+
+/// Places the eyedropper HUD card on the cursor's overlay (nearest in holes),
+/// preferring bottom-right of the cursor and flipping/clamping inside the screen.
+priv fn ms_eyedropper_hud_placement(layout: MultiScreenLayout, vx: i64, vy: i64, card_w: i64, card_h: i64) -> Option<OverlayPlacement> {
+    let .Some(index) = ms_nearest_overlay_index_for_virtual_point(layout, vx, vy) else {
+        return .None
+    }
+    if index >= layout.overlays.len() {
+        return .None
+    }
+    let overlay = layout.overlays[index]
+    let (lx, ly) = ms_virtual_to_window_local(overlay, vx, vy)
+    let margin: i64 = 8
+    let gap: i64 = 18
+    let max_x = std.num.max(margin, overlay.info.width - card_w - margin)
+    let max_y = std.num.max(margin, overlay.info.height - card_h - margin)
+    let mut_x: i64 = lx + gap
+    if mut_x > max_x {
+        mut_x = lx - gap - card_w
+    }
+    let x = std.num.clamp(mut_x, margin, max_x)
+    let mut_y: i64 = ly + gap
+    if mut_y > max_y {
+        mut_y = ly - gap - card_h
+    }
+    let y = std.num.clamp(mut_y, margin, max_y)
+    .Some(OverlayPlacement {
+        overlay_index: index
+        window_id: overlay.window_id
+        x
+        y
+    })
+}
+
+/// Computes the AppKit global bottom-left pin panel origin and display scale
+/// for a virtual selection, matching the single-screen editor formula.
+priv fn ms_pin_panel_geometry(layout: MultiScreenLayout, area: capture.Box, output_scale: f64) -> Option<PinPlacement> {
+    if !std.f64.is_finite(output_scale) || output_scale <= 0.0 {
+        return .None
+    }
+    let norm = ms_normalize_box(area)
+    let appkit = capture.virtual_rect_to_appkit(layout.canvas, norm)
+    .Some(PinPlacement {
+        origin_x: appkit.0.to_f32()
+        origin_y: appkit.1.to_f32()
+        scale: (1.0 / output_scale).to_f32()
+    })
+}
+
+/// Returns the full-screen virtual-canvas box for one overlay index.
+priv fn ms_display_fullscreen_box(layout: MultiScreenLayout, overlay_index: u64) -> Option<capture.Box> {
+    if overlay_index >= layout.overlays.len() {
+        return .None
+    }
+    .Some(layout.overlays[overlay_index].virtual_box)
+}
+
+// Public entry points delegate to private implementations. Sibling tests
+// exercise the implementations directly so binary-package `unwired_export`
+// stays quiet until the editor wires these entry points into production.
+
+/// Validates displays, requires integer 1x/2x backing scales, and constructs
+/// one top-left virtual overlay per display.
+pub fn build_multiscreen_layout(displays: [capture.DisplayInfo]) -> Option<MultiScreenLayout> {
+    ms_build_multiscreen_layout(displays)
+}
+
+/// Looks up the overlay whose window id is `window_id` (1-based display index).
+pub fn overlay_for_window(layout: MultiScreenLayout, window_id: u64) -> Option<DisplayOverlay> {
+    ms_overlay_for_window(layout, window_id)
+}
+
+/// Converts a window-local top-left point into virtual-canvas top-left coordinates.
+pub fn window_local_to_virtual(layout: MultiScreenLayout, window_id: u64, lx: i64, ly: i64) -> Option<(i64, i64)> {
+    ms_window_local_to_virtual(layout, window_id, lx, ly)
+}
+
+/// Translates a virtual-canvas point into the overlay's local top-left coordinates
+/// without clipping (so cross-display selections and marks can extend past edges).
+pub fn virtual_to_window_local(overlay: DisplayOverlay, vx: i64, vy: i64) -> (i64, i64) {
+    ms_virtual_to_window_local(overlay, vx, vy)
+}
+
+/// Intersects a (normalized) virtual selection with one overlay and translates it
+/// into that overlay's local coordinates. Returns `.None` when there is no overlap.
+pub fn project_box_to_overlay(overlay: DisplayOverlay, area: capture.Box) -> Option<capture.Box> {
+    ms_project_box_to_overlay(overlay, area)
+}
+
+/// Returns the overlay index containing the virtual point, or `.None` in a hole.
+pub fn overlay_index_at_virtual_point(layout: MultiScreenLayout, vx: i64, vy: i64) -> Option<u64> {
+    ms_overlay_index_at_virtual_point(layout, vx, vy)
+}
+
+/// Returns the containing overlay, or the nearest overlay by Manhattan distance
+/// in dead-corner holes. Ties keep the earlier overlay index.
+pub fn nearest_overlay_index_for_virtual_point(layout: MultiScreenLayout, vx: i64, vy: i64) -> Option<u64> {
+    ms_nearest_overlay_index_for_virtual_point(layout, vx, vy)
+}
+
+/// Picks the overlay that should host a selection: the screen containing the
+/// selection's bottom-right point, or the screen with the largest intersection
+/// area when that point falls in a hole. Ties keep the earlier overlay index.
+pub fn best_overlay_for_area(layout: MultiScreenLayout, area: capture.Box) -> Option<u64> {
+    ms_best_overlay_for_area(layout, area)
+}
+
+/// Places the toolbar in local overlay coordinates following the same priority
+/// rules as `editor_view.bar()`: below, then above, then inside the bottom edge.
+pub fn toolbar_placement(layout: MultiScreenLayout, area: capture.Box, bar_w: i64, bar_h: i64) -> Option<OverlayPlacement> {
+    ms_toolbar_placement(layout, area, bar_w, bar_h)
+}
+
+/// Places the selection size chip on the overlay containing the selection's
+/// top-left corner (falling back to the best intersecting overlay in holes),
+/// avoiding the toolbar with the same rule as `editor_view.blood`.
+pub fn size_chip_placement(layout: MultiScreenLayout, area: capture.Box, toolbar: OverlayPlacement, bar_h: i64, chip_w: i64) -> Option<OverlayPlacement> {
+    ms_size_chip_placement(layout, area, toolbar, bar_h, chip_w)
+}
+
+/// Places the eyedropper HUD card on the cursor's overlay (nearest in holes),
+/// preferring bottom-right of the cursor and flipping/clamping inside the screen.
+pub fn eyedropper_hud_placement(layout: MultiScreenLayout, vx: i64, vy: i64, card_w: i64, card_h: i64) -> Option<OverlayPlacement> {
+    ms_eyedropper_hud_placement(layout, vx, vy, card_w, card_h)
+}
+
+/// Computes the AppKit global bottom-left pin panel origin and display scale
+/// for a virtual selection, matching the single-screen editor formula.
+pub fn pin_panel_geometry(layout: MultiScreenLayout, area: capture.Box, output_scale: f64) -> Option<PinPlacement> {
+    ms_pin_panel_geometry(layout, area, output_scale)
+}
+
+/// Returns the full-screen virtual-canvas box for one overlay index.
+pub fn display_fullscreen_box(layout: MultiScreenLayout, overlay_index: u64) -> Option<capture.Box> {
+    ms_display_fullscreen_box(layout, overlay_index)
+}

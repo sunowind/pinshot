@@ -260,6 +260,214 @@ static void check_mmap_release_footprint(void) {
     munmap(src, len);
 }
 
+
+static void check_underdrawn_detection(void) {
+    assert(pinshot_screen_is_underdrawn(0u) == 1);
+    PinshotScreenResult empty = {0};
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&empty) == 1);
+
+    uint8_t transparent[4u * 4u * 4u] = {0};
+    PinshotScreenResult tr = { .pixels = transparent, .width = 4u, .height = 4u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&tr) == 1);
+    PinshotScreenResult zero_w = { .pixels = transparent, .width = 0u, .height = 4u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&zero_w) == 1);
+
+    // All-transparent pixels stay transparent even with nonzero RGB noise.
+    uint8_t ghost[4u * 4u * 4u];
+    for (size_t i = 0u; i < sizeof(ghost); i += 4u) {
+        ghost[i] = 200u;
+        ghost[i + 1u] = 10u;
+        ghost[i + 2u] = 1u;
+        ghost[i + 3u] = 0u;
+    }
+    PinshotScreenResult gh = { .pixels = ghost, .width = 4u, .height = 4u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&gh) == 1);
+
+    uint8_t black[4u * 4u * 4u];
+    for (size_t i = 0u; i < sizeof(black); i += 4u) {
+        black[i] = 0u;
+        black[i + 1u] = 0u;
+        black[i + 2u] = 8u;
+        black[i + 3u] = 255u;
+    }
+    PinshotScreenResult blk = { .pixels = black, .width = 4u, .height = 4u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&blk) == 1);
+
+    uint8_t flat[4u * 4u * 4u];
+    for (size_t i = 0u; i < sizeof(flat); i += 4u) {
+        flat[i] = 120u;
+        flat[i + 1u] = 80u;
+        flat[i + 2u] = 200u;
+        flat[i + 3u] = 255u;
+    }
+    PinshotScreenResult flt = { .pixels = flat, .width = 4u, .height = 4u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&flt) == 1);
+
+    // Spread 6 stays flat; spread 7 clears the threshold.
+    uint8_t spread6[4u * 4u * 4u];
+    uint8_t spread7[4u * 4u * 4u];
+    for (size_t i = 0u; i < 16u; i++) {
+        uint8_t r6 = i < 8u ? 100u : 106u;
+        uint8_t r7 = i < 8u ? 100u : 107u;
+        size_t off = i * 4u;
+        spread6[off] = r6;
+        spread6[off + 1u] = 120u;
+        spread6[off + 2u] = 130u;
+        spread6[off + 3u] = 255u;
+        spread7[off] = r7;
+        spread7[off + 1u] = 120u;
+        spread7[off + 2u] = 130u;
+        spread7[off + 3u] = 255u;
+    }
+    PinshotScreenResult s6 = { .pixels = spread6, .width = 4u, .height = 4u };
+    PinshotScreenResult s7 = { .pixels = spread7, .width = 4u, .height = 4u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&s6) == 1);
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&s7) == 0);
+
+    uint8_t *card = malloc(64u * 64u * 4u);
+    assert(card);
+    fill_card(card, 64u, 64u, 16u, 16u, 48u, 48u);
+    PinshotScreenResult content = { .pixels = card, .width = 64u, .height = 64u };
+    assert(pinshot_screen_is_underdrawn((uintptr_t)&content) == 0);
+    free(card);
+}
+
+static PinshotScreenResult *alloc_mapped_pattern(uint32_t w, uint32_t h, uint8_t seed) {
+    PinshotScreenResult *res = calloc(1u, sizeof(PinshotScreenResult));
+    assert(res);
+    size_t len = (size_t)w * (size_t)h * 4u;
+    uint8_t *pixels = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(pixels != MAP_FAILED);
+    size_t count = (size_t)w * (size_t)h;
+    for (size_t k = 0u; k < count; k++) {
+        uint8_t *px = pixels + k * 4u;
+        px[0] = (uint8_t)(seed + k * 3u);
+        px[1] = (uint8_t)(seed + k * 5u);
+        px[2] = (uint8_t)(seed + k * 7u);
+        px[3] = 255u;
+    }
+    res->pixels = pixels;
+    res->mapped_len = len;
+    res->width = w;
+    res->height = h;
+    res->status = PINSHOT_SCREEN_OK;
+    return res;
+}
+
+static void check_screen_set_accessors(void) {
+    PinshotScreenResult *a = alloc_mapped_pattern(4u, 3u, 10u);
+    PinshotScreenResult *b = alloc_mapped_pattern(2u, 2u, 90u);
+    a->x = 0;
+    a->y = 0;
+    a->pt_width = 4;
+    a->pt_height = 3;
+    b->x = 100;
+    b->y = -20;
+    b->pt_width = 2;
+    b->pt_height = 2;
+    PinshotWindowRect *bwins = calloc(2u, sizeof(PinshotWindowRect));
+    assert(bwins);
+    bwins[0] = (PinshotWindowRect){ .x0 = 1, .y0 = 2, .x1 = 5, .y1 = 6, .layer = 0 };
+    bwins[1] = (PinshotWindowRect){ .x0 = 3, .y0 = 1, .x1 = 9, .y1 = 8, .layer = 3 };
+    b->windows = bwins;
+    b->window_count = 2u;
+
+    PinshotScreenSet *set = calloc(1u, sizeof(PinshotScreenSet));
+    assert(set);
+    set->displays = calloc(2u, sizeof(PinshotScreenResult *));
+    set->display_ids = calloc(2u, sizeof(CGDirectDisplayID));
+    assert(set->displays && set->display_ids);
+    set->displays[0] = a;
+    set->displays[1] = b;
+    set->display_ids[0] = 7u;
+    set->display_ids[1] = 42u;
+    set->count = 2u;
+    set->status = PINSHOT_SCREEN_OK;
+    uint64_t sh = (uint64_t)(uintptr_t)set;
+
+    assert(pinshot_screens_status(sh) == PINSHOT_SCREEN_OK);
+    assert(pinshot_screens_status(0u) == PINSHOT_SCREEN_ERR_FAILED);
+    assert(pinshot_screens_count(sh) == 2u);
+    assert(pinshot_screens_count(0u) == 0u);
+    assert(pinshot_screens_display_id(sh, 0u) == 7u);
+    assert(pinshot_screens_display_id(sh, 1u) == 42u);
+    assert(pinshot_screens_display_id(sh, 2u) == 0u);
+    assert(pinshot_screens_display_id(0u, 0u) == 0u);
+    uint64_t h0 = pinshot_screens_display_handle(sh, 0u);
+    uint64_t h1 = pinshot_screens_display_handle(sh, 1u);
+    assert(h0 == (uint64_t)(uintptr_t)a);
+    assert(h1 == (uint64_t)(uintptr_t)b);
+    assert(pinshot_screens_display_handle(sh, 2u) == 0u);
+    assert(pinshot_screens_display_handle(0u, 0u) == 0u);
+
+    assert(pinshot_screen_width(h0) == 4u && pinshot_screen_height(h0) == 3u);
+    assert(pinshot_screen_x(h0) == 0 && pinshot_screen_y(h0) == 0);
+    assert(pinshot_screen_point_width(h0) == 4 && pinshot_screen_point_height(h0) == 3);
+    assert(pinshot_screen_width(h1) == 2u && pinshot_screen_height(h1) == 2u);
+    assert(pinshot_screen_window_count(h1) == 2u);
+    int64_t row[5] = { 0 };
+    assert(pinshot_screen_window_get(h1, 1u, row, 5u) == 1);
+    assert(row[0] == 3 && row[1] == 1 && row[2] == 9 && row[3] == 8 && row[4] == 3);
+
+    uint8_t crop[16u] = { 0 };
+    assert(pinshot_screen_crop_rgba(h0, 1u, 1u, 2u, 2u, crop, sizeof(crop)) == PINSHOT_SCREEN_OK);
+    uint8_t expected[16u];
+    memcpy(expected, a->pixels + (1u * 4u + 1u) * 4u, 8u);
+    memcpy(expected + 8u, a->pixels + (2u * 4u + 1u) * 4u, 8u);
+    assert(memcmp(crop, expected, sizeof(crop)) == 0);
+
+    set->status = PINSHOT_SCREEN_ERR_FAILED;
+    assert(pinshot_screens_count(sh) == 0u);
+    assert(pinshot_screens_display_handle(sh, 0u) == 0u);
+    assert(pinshot_screens_display_id(sh, 0u) == 0u);
+    set->status = PINSHOT_SCREEN_OK;
+
+    pinshot_screens_free(sh);
+    pinshot_screens_free(0u);
+}
+
+static void check_screen_set_footprint(void) {
+    const size_t w = 2048u, h = 1024u, len = w * h * 4u;
+    uint8_t *src = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(src != MAP_FAILED);
+    memset(src, 0x7F, len);
+    CGImageRef big = make_image(src, w, h);
+
+    PinshotScreenResult *warm = calloc(1u, sizeof(*warm));
+    assert(warm);
+    assert(pinshot_screen_rasterize_image(warm, big) == PINSHOT_SCREEN_OK);
+    pinshot_screen_free((uintptr_t)warm);
+
+    uint64_t before = phys_footprint_bytes();
+    PinshotScreenSet *set = calloc(1u, sizeof(PinshotScreenSet));
+    assert(set);
+    set->displays = calloc(2u, sizeof(PinshotScreenResult *));
+    set->display_ids = calloc(2u, sizeof(CGDirectDisplayID));
+    assert(set->displays && set->display_ids);
+    set->count = 2u;
+    set->status = PINSHOT_SCREEN_OK;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        PinshotScreenResult *res = calloc(1u, sizeof(PinshotScreenResult));
+        assert(res);
+        assert(pinshot_screen_rasterize_image(res, big) == PINSHOT_SCREEN_OK);
+        res->x = (int64_t)i * 2048;
+        res->y = 0;
+        res->pt_width = 2048;
+        res->pt_height = 1024;
+        set->displays[i] = res;
+        set->display_ids[i] = (CGDirectDisplayID)(i + 1u);
+    }
+    uint64_t during = phys_footprint_bytes();
+    assert(during > before + len);
+    pinshot_screens_free((uint64_t)(uintptr_t)set);
+    uint64_t after = phys_footprint_bytes();
+    assert(after + len < during);
+    assert(after < before + 2u * 1024u * 1024u);
+
+    CGImageRelease(big);
+    munmap(src, len);
+}
+
 int main(void) {
     @autoreleasepool {
         check_legacy_generated_rgba();
@@ -267,6 +475,9 @@ int main(void) {
         check_rasterize_and_crop();
         check_snap_edge();
         check_mmap_release_footprint();
-        puts("ok: generated screen RGBA, mmap rasterize/crop/snap, footprint release and window mapping");
+        check_underdrawn_detection();
+        check_screen_set_accessors();
+        check_screen_set_footprint();
+        puts("ok: generated screen RGBA, mmap rasterize/crop/snap, underdrawn detection, screen set release and window mapping");
     }
 }

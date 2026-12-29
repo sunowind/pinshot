@@ -183,3 +183,183 @@ test "crop_rect matches crop for reverse tiny and zero-area selections" {
     assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 30.0, 20.0, 15.0, 7.0) is .None
     assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, -5.0, -5.0, -1.0, -1.0) is .None
 }
+
+priv fn make_native_set(set_handle: u64, display_handle: u64) -> capture.NativeScreenSet {
+    let displays: Vec<capture.NativeDisplay> = []
+    displays.push(capture.NativeDisplay {
+        display_id: 1u32
+        handle: display_handle
+        pixel_width: 200u32
+        pixel_height: 200u32
+        x: 0
+        y: 0
+        width: 100
+        height: 100
+    })
+    displays.push(capture.NativeDisplay {
+        display_id: 2u32
+        handle: display_handle
+        pixel_width: 80u32
+        pixel_height: 60u32
+        x: -80
+        y: 20
+        width: 80
+        height: 60
+    })
+    displays.push(capture.NativeDisplay {
+        display_id: 3u32
+        handle: display_handle
+        pixel_width: 60u32
+        pixel_height: 40u32
+        x: 20
+        y: -50
+        width: 60
+        height: 40
+    })
+    capture.NativeScreenSet {
+        handle: set_handle
+        canvas: capture.VirtualCanvas {
+            min_x: -80
+            max_x: 100
+            min_y: -50
+            max_y: 100
+            width: 180
+            height: 150
+        }
+        displays: move displays
+    }
+}
+
+test "native display metadata and virtual point hit-testing include negative side displays and holes" {
+    let set = make_native_set(0u64, 0u64)
+    assert set.displays.len() == 3u64
+    let main_info = capture.native_display_info(set.displays[0u64])
+    assert main_info == capture.DisplayInfo {
+        id: 1u32
+        x: 0
+        y: 0
+        width: 100
+        height: 100
+        pixel_width: 200u32
+        pixel_height: 200u32
+    }
+    let left_info = capture.native_display_info(set.displays[1u64])
+    assert left_info.x == -80 && left_info.y == 20 && left_info.width == 80 && left_info.height == 60
+    assert capture.display_scale(left_info) == 1.0
+    let below_info = capture.native_display_info(set.displays[2u64])
+    assert below_info.x == 20 && below_info.y == -50 && below_info.pixel_width == 60u32
+
+    // Main display: virtual box (80, 0)-(180, 100); left: (0, 20)-(80, 80); below: (100, 110)-(160, 150).
+    assert capture.display_at_virtual_point(set, 120, 50) == .Some(0u64)
+    assert capture.display_at_virtual_point(set, 10, 50) == .Some(1u64)
+    assert capture.display_at_virtual_point(set, 120, 130) == .Some(2u64)
+    // Half-open boundaries and holes between displays return None.
+    assert capture.display_at_virtual_point(set, 80, 50) == .Some(0u64)
+    assert capture.display_at_virtual_point(set, 79, 50) == .Some(1u64)
+    assert capture.display_at_virtual_point(set, 10, 10) is .None
+    assert capture.display_at_virtual_point(set, 10, 90) is .None
+    assert capture.display_at_virtual_point(set, 120, 105) is .None
+    assert capture.display_at_virtual_point(set, 90, 130) is .None
+    assert capture.display_at_virtual_point(set, -1, 50) is .None
+    assert capture.display_at_virtual_point(set, 200, 50) is .None
+}
+
+test "native output scale follows intersecting displays and clamps to 1x" {
+    let set = make_native_set(0u64, 0u64)
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 80, y0: 0, x1: 180, y1: 100 }) == .Some(2.0)
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 0, y0: 20, x1: 80, y1: 80 }) == .Some(1.0)
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 100, y0: 110, x1: 160, y1: 150 }) == .Some(1.0)
+    // Mixed 1x/2x boundary selection picks the maximum native scale.
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 40, y0: 20, x1: 120, y1: 80 }) == .Some(2.0)
+    // Reversed drags normalize; hole-only selections still clip and yield 1x.
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 120, y0: 80, x1: 40, y1: 20 }) == .Some(2.0)
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 0, y0: 0, x1: 80, y1: 20 }) == .Some(1.0)
+    // Empty, malformed and out-of-canvas selections reject.
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: 10, y0: 10, x1: 10, y1: 20 }) is .None
+    assert capture.output_scale_for_native_area(set, capture.Box { x0: -20, y0: 0, x1: -10, y1: 20 }) is .None
+    let empty_displays: Vec<capture.NativeDisplay> = []
+    let empty_set = capture.NativeScreenSet {
+        handle: 0u64
+        canvas: capture.VirtualCanvas {
+            min_x: -80
+            max_x: 100
+            min_y: -50
+            max_y: 100
+            width: 180
+            height: 150
+        }
+        displays: move empty_displays
+    }
+    assert capture.output_scale_for_native_area(empty_set, capture.Box { x0: 0, y0: 0, x1: 10, y1: 10 }) is .None
+    assert capture.output_scale_for_native_area(empty_set, capture.Box { x0: 0, y0: 0, x1: 10, y1: 10 }) is .None
+}
+
+test "native screen crop and snap wrappers stay safe on zero or synthetic handles" {
+    provide { std.sys.Stdio.Null, capture.ScreenNative } {
+        let zero_set = make_native_set(0u64, 0u64)
+        assert capture.crop_screens_native(zero_set, capture.Box { x0: 80, y0: 0, x1: 180, y1: 100 }) is .None
+        assert capture.crop_screens_native(zero_set, capture.Box { x0: 40, y0: 20, x1: 120, y1: 80 }) is .None
+        assert capture.crop_screens_native(zero_set, capture.Box { x0: 0, y0: 0, x1: 80, y1: 20 }) is .None
+
+        // Synthetic non-zero set with zero child handles still avoids native calls and fails closed.
+        let synth_set = make_native_set(7u64, 0u64)
+        assert capture.crop_screens_native(synth_set, capture.Box { x0: 80, y0: 0, x1: 180, y1: 100 }) is .None
+        assert capture.crop_screens_native(synth_set, capture.Box { x0: 40, y0: 20, x1: 120, y1: 80 }) is .None
+
+        // Zero-handle drag selection still computes pure geometry without snapping.
+        let mods = capture.SnapMods {}
+        let .Some(raw) = capture.snap_select_screens_native(zero_set, 100, 20, 150, 60, mods) else {
+            assert false
+            return
+        }
+        assert raw == capture.Box { x0: 100, y0: 20, x1: 150, y1: 60 }
+        let .Some(opt) = capture.snap_select_screens_native(zero_set, 100, 20, 150, 60, capture.SnapMods { opt: true }) else {
+            assert false
+            return
+        }
+        assert opt == raw
+        // Shift locks a square aspect ratio.
+        let .Some(square) = capture.snap_select_screens_native(zero_set, 100, 20, 150, 40, capture.SnapMods { shift: true }) else {
+            assert false
+            return
+        }
+        assert square == capture.Box { x0: 100, y0: 20, x1: 120, y1: 40 }
+        assert capture.snap_select_screens_native(zero_set, 50, 50, 50, 80, capture.SnapMods { shift: true }) is .None
+        // Dragging beyond the virtual canvas clips to its bounds.
+        let .Some(clipped) = capture.snap_select_screens_native(zero_set, 170, 140, 250, 220, mods) else {
+            assert false
+            return
+        }
+        assert clipped == capture.Box { x0: 170, y0: 140, x1: 180, y1: 150 }
+
+        // Resize honors Option and non-resize gestures, with no FFI on zero handles.
+        let start_box = capture.Box { x0: 100, y0: 20, x1: 150, y1: 60 }
+        let right_g = capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+        let .Some(resized) = capture.snap_resize_screens_native(zero_set, start_box, right_g, 150, 30, 170, 30, mods) else {
+            assert false
+            return
+        }
+        assert resized == capture.Box { x0: 100, y0: 20, x1: 170, y1: 60 }
+        let .Some(resized_opt) = capture.snap_resize_screens_native(zero_set, start_box, right_g, 150, 30, 170, 30, capture.SnapMods { opt: true }) else {
+            assert false
+            return
+        }
+        assert resized_opt == resized
+        let .Some(moved) = capture.snap_resize_screens_native(zero_set, start_box, .Move, 150, 30, 170, 30, mods) else {
+            assert false
+            return
+        }
+        assert moved == capture.Box { x0: 120, y0: 20, x1: 170, y1: 60 }
+        capture.release_screens_native(0u64)
+
+        // Invalid canvas rejects snapshot geometry safely.
+        let bad_displays: Vec<capture.NativeDisplay> = []
+        let bad_set = capture.NativeScreenSet {
+            handle: 0u64
+            canvas: capture.VirtualCanvas { min_x: 0, max_x: 0, min_y: 0, max_y: 0, width: 0, height: 0 }
+            displays: move bad_displays
+        }
+        assert capture.snap_select_screens_native(bad_set, 10, 10, 50, 50, mods) is .None
+        assert capture.snap_resize_screens_native(bad_set, start_box, right_g, 150, 30, 170, 30, mods) is .None
+    }
+}

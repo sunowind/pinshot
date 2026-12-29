@@ -1,0 +1,302 @@
+namespace pinshot
+
+priv fn ms_test_display(id: u32, x: i64, y: i64, width: i64, height: i64, scale: i64) -> capture.DisplayInfo {
+    capture.DisplayInfo {
+        id
+        x
+        y
+        width
+        height
+        pixel_width: (width * scale).to_u32()
+        pixel_height: (height * scale).to_u32()
+    }
+}
+
+test "multiscreen layout builds overlays and validates displays" {
+    let empty: Vec<capture.DisplayInfo> = []
+    assert ms_build_multiscreen_layout(empty) is .None
+
+    let half = capture.DisplayInfo {
+        id: 2u32
+        x: 0
+        y: 0
+        width: 100
+        height: 100
+        pixel_width: 150u32
+        pixel_height: 150u32
+    }
+    assert ms_build_multiscreen_layout([half]) is .None
+
+    let triple = capture.DisplayInfo {
+        id: 2u32
+        x: 0
+        y: 0
+        width: 100
+        height: 100
+        pixel_width: 300u32
+        pixel_height: 300u32
+    }
+    assert ms_build_multiscreen_layout([triple]) is .None
+
+    let valid = ms_test_display(7u32, -800, -100, 800, 600, 1)
+    assert ms_build_multiscreen_layout([valid, half]) is .None
+
+    let .Some(layout) = ms_build_multiscreen_layout([valid]) else { assert false; return }
+    assert layout.primary_index == 0u64
+    assert layout.overlays.len() == 1u64
+    assert layout.canvas == capture.VirtualCanvas {
+        min_x: -800
+        max_x: 0
+        min_y: -100
+        max_y: 500
+        width: 800
+        height: 600
+    }
+    let first = layout.overlays[0]
+    assert first.window_id == 1u64
+    assert first.display_index == 0u64
+    assert first.info == valid
+    assert first.scale == 1i64
+    assert first.virtual_box == capture.Box { x0: 0, y0: 0, x1: 800, y1: 600 }
+
+    let .Some(found) = ms_overlay_for_window(layout, 1u64) else { assert false; return }
+    assert found == first
+    assert ms_overlay_for_window(layout, 0u64) is .None
+    assert ms_overlay_for_window(layout, 2u64) is .None
+    assert ms_window_local_to_virtual(layout, 1u64, 12, 34) == .Some((12, 34))
+    assert ms_window_local_to_virtual(layout, 9u64, 12, 34) is .None
+    assert ms_display_fullscreen_box(layout, 0u64) == .Some(first.virtual_box)
+    assert ms_display_fullscreen_box(layout, 1u64) is .None
+
+    assert ms_overlay_index_at_virtual_point(layout, 0, 0) == .Some(0u64)
+    assert ms_overlay_index_at_virtual_point(layout, 799, 599) == .Some(0u64)
+    assert ms_overlay_index_at_virtual_point(layout, 800, 0) is .None
+    assert ms_overlay_index_at_virtual_point(layout, -1, 0) is .None
+    assert ms_nearest_overlay_index_for_virtual_point(layout, 800, 600) == .Some(0u64)
+}
+
+test "multiscreen single-screen toolbar and pin match existing editor formulas" {
+    let display = ms_test_display(1u32, -800, -100, 720, 440, 2)
+    let .Some(layout) = ms_build_multiscreen_layout([display]) else { assert false; return }
+    let s = editor()
+    let areas: Vec<capture.Box> = [
+        capture.Box { x0: 100, y0: 100, x1: 300, y1: 250 }
+        capture.Box { x0: 20, y0: 370, x1: 80, y1: 439 }
+        capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 }
+    ]
+    for b in areas {
+        let (ex, ey) = bar(s, b)
+        let .Some(tp) = ms_toolbar_placement(layout, b, BAR_W, BAR_H) else { assert false; return }
+        assert tp.overlay_index == 0u64 && tp.window_id == 1u64
+        assert tp.x == ex && tp.y == ey
+
+        let .Some(pin) = ms_pin_panel_geometry(layout, b, 2.0) else { assert false; return }
+        assert pin.origin_x == (-800 + b.x0).to_f32()
+        assert pin.origin_y == (-100 + (440 - b.y1)).to_f32()
+        assert pin.scale == 0.5
+
+        let reversed = capture.Box { x0: b.x1, y0: b.y1, x1: b.x0, y1: b.y0 }
+        let .Some(reverse_tp) = ms_toolbar_placement(layout, reversed, BAR_W, BAR_H) else { assert false; return }
+        assert reverse_tp == tp
+        let .Some(reverse_pin) = ms_pin_panel_geometry(layout, reversed, 2.0) else { assert false; return }
+        assert reverse_pin == pin
+    }
+    let full = capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 }
+    let .Some(unit_pin) = ms_pin_panel_geometry(layout, full, 1.0) else { assert false; return }
+    assert unit_pin.scale == 1.0
+}
+
+test "multiscreen maps mixed-DPI left and right displays across the seam" {
+    let left = ms_test_display(10u32, -1920, 0, 1920, 1080, 1)
+    let right = ms_test_display(20u32, 0, 0, 1440, 900, 2)
+    let .Some(layout) = ms_build_multiscreen_layout([left, right]) else { assert false; return }
+    assert layout.canvas == capture.VirtualCanvas {
+        min_x: -1920
+        max_x: 1440
+        min_y: 0
+        max_y: 1080
+        width: 3360
+        height: 1080
+    }
+    let l = layout.overlays[0]
+    let r = layout.overlays[1]
+    assert l.window_id == 1u64 && l.display_index == 0u64 && l.scale == 1i64
+    assert l.virtual_box == capture.Box { x0: 0, y0: 0, x1: 1920, y1: 1080 }
+    assert r.window_id == 2u64 && r.display_index == 1u64 && r.scale == 2i64
+    assert r.virtual_box == capture.Box { x0: 1920, y0: 180, x1: 3360, y1: 1080 }
+
+    let .Some(second) = ms_overlay_for_window(layout, 2u64) else { assert false; return }
+    assert second == r
+    assert ms_window_local_to_virtual(layout, 1u64, 100, 50) == .Some((100, 50))
+    assert ms_window_local_to_virtual(layout, 2u64, 0, 0) == .Some((1920, 180))
+    assert ms_window_local_to_virtual(layout, 2u64, 10, 20) == .Some((1930, 200))
+    assert ms_virtual_to_window_local(r, 2000, 300) == (80, 120)
+    assert ms_virtual_to_window_local(r, 1900, 100) == (-20, -80)
+    assert ms_virtual_to_window_local(l, 2000, 300) == (2000, 300)
+
+    let cross = capture.Box { x0: 1800, y0: 150, x1: 2100, y1: 500 }
+    let .Some(left_part) = ms_project_box_to_overlay(l, cross) else { assert false; return }
+    assert left_part == capture.Box { x0: 1800, y0: 150, x1: 1920, y1: 500 }
+    let .Some(right_part) = ms_project_box_to_overlay(r, cross) else { assert false; return }
+    assert right_part == capture.Box { x0: 0, y0: 0, x1: 180, y1: 320 }
+    let reversed = capture.Box { x0: 2100, y0: 500, x1: 1800, y1: 150 }
+    assert ms_project_box_to_overlay(l, reversed) == .Some(left_part)
+    assert ms_project_box_to_overlay(r, reversed) == .Some(right_part)
+
+    let right_only = capture.Box { x0: 1950, y0: 200, x1: 2100, y1: 400 }
+    assert ms_project_box_to_overlay(l, right_only) is .None
+    let .Some(right_only_part) = ms_project_box_to_overlay(r, right_only) else { assert false; return }
+    assert right_only_part == capture.Box { x0: 30, y0: 20, x1: 180, y1: 220 }
+
+    let hole_area = capture.Box { x0: 2000, y0: 100, x1: 2100, y1: 150 }
+    assert ms_project_box_to_overlay(l, hole_area) is .None
+    assert ms_project_box_to_overlay(r, hole_area) is .None
+    assert ms_best_overlay_for_area(layout, hole_area) is .None
+    assert ms_toolbar_placement(layout, hole_area, BAR_W, BAR_H) is .None
+
+    let spanning = capture.Box { x0: 1800, y0: 300, x1: 2500, y1: 500 }
+    assert ms_overlay_index_at_virtual_point(layout, 2499, 499) == .Some(1u64)
+    assert ms_best_overlay_for_area(layout, spanning) == .Some(1u64)
+    let .Some(tp) = ms_toolbar_placement(layout, spanning, BAR_W, BAR_H) else { assert false; return }
+    assert tp.overlay_index == 1u64 && tp.window_id == 2u64
+    assert tp.x == 128 && tp.y == 328
+
+    let br_in_hole = capture.Box { x0: 1800, y0: 50, x1: 2500, y1: 150 }
+    assert ms_overlay_index_at_virtual_point(layout, 2499, 149) is .None
+    assert ms_best_overlay_for_area(layout, br_in_hole) == .Some(0u64)
+    let .Some(left_tp) = ms_toolbar_placement(layout, br_in_hole, BAR_W, BAR_H) else { assert false; return }
+    assert left_tp.overlay_index == 0u64 && left_tp.window_id == 1u64
+    assert left_tp.x == 1464 && left_tp.y == 158
+
+    let pin_area = capture.Box { x0: 1700, y0: 100, x1: 2100, y1: 400 }
+    let .Some(pin) = ms_pin_panel_geometry(layout, pin_area, 2.0) else { assert false; return }
+    assert pin.origin_x == -220.0 && pin.origin_y == 680.0
+    assert pin.scale == 0.5
+}
+
+test "multiscreen two-display staggered holes avoid dead corners" {
+    let left = ms_test_display(1u32, -1200, 200, 1200, 800, 1)
+    let right = ms_test_display(2u32, 0, 0, 1440, 900, 2)
+    let .Some(layout) = ms_build_multiscreen_layout([left, right]) else { assert false; return }
+    assert layout.canvas == capture.VirtualCanvas {
+        min_x: -1200
+        max_x: 1440
+        min_y: 0
+        max_y: 1000
+        width: 2640
+        height: 1000
+    }
+    assert layout.overlays[0].virtual_box == capture.Box { x0: 0, y0: 0, x1: 1200, y1: 800 }
+    assert layout.overlays[1].virtual_box == capture.Box { x0: 1200, y0: 100, x1: 2640, y1: 1000 }
+
+    assert ms_overlay_index_at_virtual_point(layout, 1300, 50) is .None
+    assert ms_nearest_overlay_index_for_virtual_point(layout, 1300, 50) == .Some(1u64)
+    assert ms_overlay_index_at_virtual_point(layout, 1100, 850) is .None
+
+    let below_left = capture.Box { x0: 900, y0: 750, x1: 1100, y1: 850 }
+    assert ms_overlay_index_at_virtual_point(layout, 1099, 849) is .None
+    assert ms_best_overlay_for_area(layout, below_left) == .Some(0u64)
+    let .Some(below_tp) = ms_toolbar_placement(layout, below_left, BAR_W, BAR_H) else { assert false; return }
+    assert below_tp.overlay_index == 0u64 && below_tp.window_id == 1u64
+    assert below_tp.x == 648 && below_tp.y == 666
+    assert below_tp.x >= 4 && below_tp.x + BAR_W <= 1200 - 4
+    assert below_tp.y >= 4 && below_tp.y + BAR_H <= 800 - 4
+
+    let top_left_hole = capture.Box { x0: 1100, y0: 850, x1: 1300, y1: 950 }
+    assert ms_overlay_index_at_virtual_point(layout, 1100, 850) is .None
+    assert ms_best_overlay_for_area(layout, top_left_hole) == .Some(1u64)
+    let .Some(tp) = ms_toolbar_placement(layout, top_left_hole, BAR_W, BAR_H) else { assert false; return }
+    assert tp.overlay_index == 1u64 && tp.window_id == 2u64
+    assert tp.x == 4 && tp.y == 666
+    let .Some(chip) = ms_size_chip_placement(layout, top_left_hole, tp, BAR_H, 100) else { assert false; return }
+    assert chip.overlay_index == 1u64 && chip.window_id == 2u64
+    assert chip.x == 0 && chip.y == 634
+}
+
+test "multiscreen three-display layout handles negative-Y dead corners, toolbar, chip and HUD" {
+    let main = ms_test_display(1u32, 0, 0, 1440, 900, 2)
+    let below = ms_test_display(2u32, -800, -300, 800, 600, 1)
+    let above = ms_test_display(3u32, 200, 900, 1000, 600, 1)
+    let .Some(layout) = ms_build_multiscreen_layout([main, below, above]) else { assert false; return }
+    assert layout.canvas == capture.VirtualCanvas {
+        min_x: -800
+        max_x: 1440
+        min_y: -300
+        max_y: 1500
+        width: 2240
+        height: 1800
+    }
+    assert layout.overlays[0].virtual_box == capture.Box { x0: 800, y0: 600, x1: 2240, y1: 1500 }
+    assert layout.overlays[1].virtual_box == capture.Box { x0: 0, y0: 1200, x1: 800, y1: 1800 }
+    assert layout.overlays[2].virtual_box == capture.Box { x0: 1000, y0: 0, x1: 2000, y1: 600 }
+
+    assert ms_overlay_index_at_virtual_point(layout, 900, 500) is .None
+    assert ms_nearest_overlay_index_for_virtual_point(layout, 900, 500) == .Some(0u64)
+    assert ms_overlay_index_at_virtual_point(layout, 700, 1100) is .None
+    assert ms_nearest_overlay_index_for_virtual_point(layout, 700, 1100) == .Some(0u64)
+
+    let tie_area = capture.Box { x0: 700, y0: 1400, x1: 950, y1: 1550 }
+    assert ms_overlay_index_at_virtual_point(layout, 949, 1549) is .None
+    assert ms_best_overlay_for_area(layout, tie_area) == .Some(0u64)
+
+    let larger_intersection = capture.Box { x0: 600, y0: 1400, x1: 950, y1: 1550 }
+    assert ms_best_overlay_for_area(layout, larger_intersection) == .Some(1u64)
+    let .Some(below_tp) = ms_toolbar_placement(layout, larger_intersection, BAR_W, BAR_H) else { assert false; return }
+    assert below_tp.overlay_index == 1u64 && below_tp.window_id == 2u64
+    assert below_tp.x == 344 && below_tp.y == 358
+    assert below_tp.x + BAR_W <= 800 - 4 && below_tp.y + BAR_H <= 600 - 4
+
+    let top_left_hole = capture.Box { x0: 700, y0: 1100, x1: 900, y1: 1300 }
+    assert ms_overlay_index_at_virtual_point(layout, 700, 1100) is .None
+    assert ms_best_overlay_for_area(layout, top_left_hole) == .Some(0u64)
+    let .Some(tp) = ms_toolbar_placement(layout, top_left_hole, BAR_W, BAR_H) else { assert false; return }
+    assert tp.overlay_index == 0u64 && tp.window_id == 1u64
+    assert tp.x == 4 && tp.y == 708
+    let .Some(chip) = ms_size_chip_placement(layout, top_left_hole, tp, BAR_H, 100) else { assert false; return }
+    assert chip.overlay_index == 0u64 && chip.window_id == 1u64
+    assert chip.x == 0 && chip.y == 468
+    assert chip.y + 24 <= tp.y
+
+    let .Some(hud) = ms_eyedropper_hud_placement(layout, 820, 620, ED_CARD_W, ED_CARD_H) else { assert false; return }
+    assert hud.overlay_index == 0u64 && hud.window_id == 1u64
+    assert hud.x == 38 && hud.y == 38
+    let .Some(flipped) = ms_eyedropper_hud_placement(layout, 2100, 1450, ED_CARD_W, ED_CARD_H) else { assert false; return }
+    assert flipped.overlay_index == 0u64 && flipped.window_id == 1u64
+    assert flipped.x == 1036 && flipped.y == 728
+    assert flipped.x >= 8 && flipped.x + ED_CARD_W <= 1440 - 8
+    assert flipped.y >= 8 && flipped.y + ED_CARD_H <= 900 - 8
+    let .Some(hole_hud) = ms_eyedropper_hud_placement(layout, 900, 500, ED_CARD_W, ED_CARD_H) else { assert false; return }
+    assert hole_hud.overlay_index == 0u64 && hole_hud.window_id == 1u64
+    assert hole_hud.x == 118 && hole_hud.y == 8
+}
+
+test "multiscreen rejects invalid output scales and handles empty intersections" {
+    let valid = ms_test_display(1u32, 0, 0, 800, 600, 1)
+    let .Some(layout) = ms_build_multiscreen_layout([valid]) else { assert false; return }
+    let outside = capture.Box { x0: -200, y0: -100, x1: -50, y1: -20 }
+    assert ms_project_box_to_overlay(layout.overlays[0], outside) is .None
+    assert ms_best_overlay_for_area(layout, outside) is .None
+    assert ms_toolbar_placement(layout, outside, BAR_W, BAR_H) is .None
+    let dummy = OverlayPlacement { overlay_index: 0u64, window_id: 1u64, x: 4, y: 4 }
+    assert ms_size_chip_placement(layout, outside, dummy, BAR_H, 100) is .None
+
+    let degenerate = capture.Box { x0: 100, y0: 100, x1: 100, y1: 200 }
+    assert ms_best_overlay_for_area(layout, degenerate) is .None
+    assert ms_toolbar_placement(layout, degenerate, BAR_W, BAR_H) is .None
+
+    let .Some(dragged) = capture.drag(.None, .Select, 500, 400, 100, 150, 800, 600) else {
+        assert false
+        return
+    }
+    assert dragged == capture.Box { x0: 100, y0: 150, x1: 500, y1: 400 }
+    let reversed = capture.Box { x0: 500, y0: 400, x1: 100, y1: 150 }
+    let .Some(tp) = ms_toolbar_placement(layout, dragged, BAR_W, BAR_H) else { assert false; return }
+    assert ms_toolbar_placement(layout, reversed, BAR_W, BAR_H) == .Some(tp)
+    let .Some(pin) = ms_pin_panel_geometry(layout, dragged, 1.0) else { assert false; return }
+    assert ms_pin_panel_geometry(layout, reversed, 1.0) == .Some(pin)
+
+    assert ms_pin_panel_geometry(layout, dragged, 0.0) is .None
+    assert ms_pin_panel_geometry(layout, dragged, -1.0) is .None
+    assert ms_pin_panel_geometry(layout, dragged, std.f64.NAN) is .None
+    assert ms_pin_panel_geometry(layout, dragged, std.f64.INFINITY) is .None
+}

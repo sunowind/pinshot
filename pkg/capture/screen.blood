@@ -39,6 +39,13 @@ pub extern service ScreenNative {
     fn upload_external(handle: u64, host: u64, slot: u64) -> i32 = "pinshot_screen_upload_external"
     fn crop_rgba(handle: u64, px_x: u32, px_y: u32, px_w: u32, px_h: u32, mut out: [u8]) -> i32 = "pinshot_screen_crop_rgba"
     fn snap_edge(handle: u64, vertical: i32, logical_w: i64, logical_h: i64, edge: i64, span0: i64, span1: i64, radius_pt: i64) -> i64 = "pinshot_screen_snap_edge"
+    fn capture_screens() -> u64 = "pinshot_screens_capture"
+    fn release_screens(handle: u64) = "pinshot_screens_free"
+    fn screens_status(handle: u64) -> i32 = "pinshot_screens_status"
+    fn screens_count(handle: u64) -> u32 = "pinshot_screens_count"
+    fn screens_display_handle(handle: u64, index: u32) -> u64 = "pinshot_screens_display_handle"
+    fn screens_display_id(handle: u64, index: u32) -> u32 = "pinshot_screens_display_id"
+    fn is_underdrawn(handle: u64) -> i32 = "pinshot_screen_is_underdrawn"
 }
 
 priv const SCREEN_OK: i32 = 0i32
@@ -78,6 +85,42 @@ pub struct NativeScreen {
     pub width: i64
     pub height: i64
     pub windows: Vec<WindowRect> = []
+}
+
+/// One captured display inside a native multi-display set. `handle` is a borrowed
+/// single-frame handle owned by its `NativeScreenSet`; never release it alone.
+pub struct NativeDisplay {
+    pub display_id: u32
+    pub handle: u64
+    pub pixel_width: u32
+    pub pixel_height: u32
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+    pub windows: Vec<WindowRect> = []
+}
+
+/// One native multi-display capture set. `handle` owns every child display handle
+/// and must be released with `release_screens_native(handle)`.
+pub struct NativeScreenSet {
+    pub handle: u64
+    pub canvas: VirtualCanvas
+    pub displays: Vec<NativeDisplay>
+    pub windows: Vec<WindowRect> = []
+}
+
+/// Converts a captured native display metadata record into pure topology info.
+pub fn native_display_info(d: NativeDisplay) -> DisplayInfo {
+    DisplayInfo {
+        id: d.display_id
+        x: d.x
+        y: d.y
+        width: d.width
+        height: d.height
+        pixel_width: d.pixel_width
+        pixel_height: d.pixel_height
+    }
 }
 
 /// Captures one still frame of the display containing the mouse pointer, excluding all windows
@@ -406,6 +449,588 @@ pub fn snap_resize_native(handle: u64, logical_w: i64, logical_h: i64, area: Box
     }
     if bottom {
         if snap_horizontal_native(handle, logical_w, logical_h, y1, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v > y0 { y1 = v }
+        }
+    }
+    .Some(Box { x0, y0, x1, y1 })
+}
+
+priv const MAX_NATIVE_OUTPUT_PIXELS: u64 = 134217728
+
+priv fn native_abs_f64(value: f64) -> f64 {
+    if value < 0.0 { -value } else { value }
+}
+
+priv fn native_valid_span(lo: i64, hi: i64) -> bool {
+    if hi <= lo {
+        return false
+    }
+    if lo < 0i64 && hi >= 0i64 && hi > std.i64.MAX + lo {
+        return false
+    }
+    true
+}
+
+priv fn native_valid_canvas(canvas: VirtualCanvas) -> bool {
+    if canvas.width <= 0i64 || canvas.height <= 0i64 {
+        return false
+    }
+    if !native_valid_span(canvas.min_x, canvas.max_x) || !native_valid_span(canvas.min_y, canvas.max_y) {
+        return false
+    }
+    canvas.max_x - canvas.min_x == canvas.width && canvas.max_y - canvas.min_y == canvas.height
+}
+
+priv fn native_boxes_overlap(a: Box, b: Box) -> bool {
+    a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0
+}
+
+priv fn native_clip_area(canvas: VirtualCanvas, area: Box) -> Option<Box> {
+    if !native_valid_canvas(canvas) {
+        return .None
+    }
+    let lo_x = std.num.min(area.x0, area.x1)
+    let hi_x = std.num.max(area.x0, area.x1)
+    let lo_y = std.num.min(area.y0, area.y1)
+    let hi_y = std.num.max(area.y0, area.y1)
+    let x0 = std.num.clamp(lo_x, 0i64, canvas.width)
+    let x1 = std.num.clamp(hi_x, 0i64, canvas.width)
+    let y0 = std.num.clamp(lo_y, 0i64, canvas.height)
+    let y1 = std.num.clamp(hi_y, 0i64, canvas.height)
+    if x0 >= x1 || y0 >= y1 {
+        return .None
+    }
+    .Some(Box { x0, y0, x1, y1 })
+}
+
+priv fn native_scaled_pixel_edge(point: f64, extent: f64, pixels: u64, upper: bool) -> u64 {
+    if point <= 0.0 { return 0u64 }
+    if point >= extent { return pixels }
+    let product = point * pixels.to_f64()
+    let value = if std.f64.is_finite(product) { product / extent } else { point / extent * pixels.to_f64() }
+    let rounded = if upper { std.f64.ceil(value) } else { std.f64.floor(value) }
+    std.num.min(pixels, rounded.to_u64())
+}
+
+priv fn native_scaled_output_extent(points: i64, scale: f64) -> Option<u64> {
+    let raw = points.to_f64() * scale
+    if !std.f64.is_finite(raw) || raw <= 0.0 {
+        return .None
+    }
+    let rounded = std.f64.ceil(raw)
+    if !std.f64.is_finite(rounded) || rounded <= 0.0 || rounded > std.u32.MAX.to_f64() {
+        return .None
+    }
+    let pixels = rounded.to_u64()
+    if pixels == 0u64 {
+        return .None
+    }
+    .Some(pixels)
+}
+
+priv fn native_output_edge(offset_points: i64, scale: f64, extent: u64, at_end: bool) -> u64 {
+    if at_end {
+        return extent
+    }
+    let raw = offset_points.to_f64() * scale
+    if !std.f64.is_finite(raw) || raw <= 0.0 {
+        return 0u64
+    }
+    let floored = std.f64.floor(raw)
+    if floored >= extent.to_f64() {
+        return extent
+    }
+    floored.to_u64()
+}
+
+priv fn native_blit_direct(mut out: Vec<u8>, src: pinclip.RgbaImage, dst_x: u64, dst_y: u64, dst_w: u64, dst_h: u64, out_width: u64) {
+    let src_stride = src.width.to_u64()
+    let source: [u8] = src.pixels.view_of()
+    let row_bytes = dst_w * 4u64
+    let row: u64 = 0u64
+    while row < dst_h {
+        let src_off = row * src_stride * 4u64
+        let dst_off = ((dst_y + row) * out_width + dst_x) * 4u64
+        std.Vec.copy_from_slice(mut out, dst_off, source, src_off, row_bytes)
+        row += 1u64
+    }
+}
+
+priv fn native_blit_scaled(mut out: Vec<u8>, src: pinclip.RgbaImage, dst_x: u64, dst_y: u64, dst_w: u64, dst_h: u64, out_width: u64) {
+    let src_w = src.width.to_u64()
+    let src_h = src.height.to_u64()
+    let src_stride = src_w
+    let source: [u8] = src.pixels.view_of()
+    let dy: u64 = 0u64
+    while dy < dst_h {
+        let sy = (dy * src_h) / dst_h
+        let dst_row = (dst_y + dy) * out_width
+        let dx: u64 = 0u64
+        while dx < dst_w {
+            let sx = (dx * src_w) / dst_w
+            let si = (sy * src_stride + sx) * 4u64
+            let di = (dst_row + dst_x + dx) * 4u64
+            out[di] = source[si]
+            out[di + 1u64] = source[si + 1u64]
+            out[di + 2u64] = source[si + 2u64]
+            out[di + 3u64] = source[si + 3u64]
+            dx += 1u64
+        }
+        dy += 1u64
+    }
+}
+
+priv fn native_crop_display(handle: u64, px_x: u64, px_y: u64, px_w: u64, px_h: u64) -> Option<pinclip.RgbaImage> needs { ScreenNative } {
+    if handle == 0u64 || px_w == 0u64 || px_h == 0u64 {
+        return .None
+    }
+    if px_x > std.u32.MAX.to_u64() || px_y > std.u32.MAX.to_u64()
+        || px_w > std.u32.MAX.to_u64() || px_h > std.u32.MAX.to_u64() {
+        return .None
+    }
+    if px_w > std.u64.MAX / 4u64 {
+        return .None
+    }
+    let row_bytes = px_w * 4u64
+    if row_bytes == 0u64 || px_h > std.u64.MAX / row_bytes {
+        return .None
+    }
+    let byte_len = row_bytes * px_h
+    if byte_len == 0u64 || byte_len / 4u64 > MAX_NATIVE_OUTPUT_PIXELS {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.filled<u8>(byte_len, 0u8)
+    let code = {
+        let dst = pixels.slice_mut(0u64, byte_len)
+        ScreenNative.crop_rgba(handle, px_x.to_u32(), px_y.to_u32(), px_w.to_u32(), px_h.to_u32(), mut dst)
+    }
+    if code != SCREEN_OK {
+        return .None
+    }
+    .Some(pinclip.RgbaImage {
+        width: px_w.to_u32()
+        height: px_h.to_u32()
+        pixels: move pixels
+    })
+}
+
+/// Captures every valid 1x/2x display in one ScreenCaptureKit content fetch,
+/// pointer display first. Keeps each frame in its own mmap-backed native result.
+/// Any failure releases the whole set before reporting and returning `.None`.
+pub fn capture_screens_native() -> Option<NativeScreenSet> needs { std.sys.Stdio, ScreenNative } {
+    let handle = ScreenNative.capture_screens()
+    if handle == 0u64 {
+        report_failure("could not allocate native multi-display capture state; retry or restart Pinshot")
+        return .None
+    }
+    let code = ScreenNative.screens_status(handle)
+    if code != SCREEN_OK {
+        ScreenNative.release_screens(handle)
+        report_failure(status_hint(code))
+        return .None
+    }
+    let count = ScreenNative.screens_count(handle)
+    if count == 0u32 {
+        ScreenNative.release_screens(handle)
+        report_failure("multi-display capture returned no displays")
+        return .None
+    }
+    let displays: Vec<NativeDisplay> = Vec.with_capacity(count.to_u64())
+    let infos: Vec<DisplayInfo> = Vec.with_capacity(count.to_u64())
+    let i: u32 = 0u32
+    while i < count {
+        let display_handle = ScreenNative.screens_display_handle(handle, i)
+        let display_id = ScreenNative.screens_display_id(handle, i)
+        if display_handle == 0u64 {
+            ScreenNative.release_screens(handle)
+            report_failure("native multi-display capture returned an invalid display handle")
+            return .None
+        }
+        let pixel_width = ScreenNative.pixel_width(display_handle)
+        let pixel_height = ScreenNative.pixel_height(display_handle)
+        if pixel_width == 0u32 || pixel_height == 0u32 {
+            ScreenNative.release_screens(handle)
+            report_failure("native multi-display capture returned an empty image")
+            return .None
+        }
+        let info = DisplayInfo {
+            id: display_id
+            x: ScreenNative.x(display_handle)
+            y: ScreenNative.y(display_handle)
+            width: ScreenNative.point_width(display_handle)
+            height: ScreenNative.point_height(display_handle)
+            pixel_width: pixel_width
+            pixel_height: pixel_height
+        }
+        if !valid_display(info) {
+            ScreenNative.release_screens(handle)
+            report_failure("native multi-display capture returned invalid display geometry")
+            return .None
+        }
+        let pixel_count = pixel_width.to_u64() * pixel_height.to_u64()
+        let byte_len = ScreenNative.byte_len(display_handle)
+        if pixel_count > 67108864u64 {
+            ScreenNative.release_screens(handle)
+            report_failure("native multi-display capture returned inconsistent image dimensions and byte count")
+            return .None
+        }
+        if pixel_count * 4u64 != byte_len {
+            ScreenNative.release_screens(handle)
+            report_failure("native multi-display capture returned inconsistent image dimensions and byte count")
+            return .None
+        }
+        let windows = read_windows(display_handle)
+        displays.push(NativeDisplay {
+            display_id: display_id
+            handle: display_handle
+            pixel_width: pixel_width
+            pixel_height: pixel_height
+            x: info.x
+            y: info.y
+            width: info.width
+            height: info.height
+            windows: move windows
+        })
+        infos.push(info)
+        i += 1u32
+    }
+    let canvas = match virtual_canvas(infos) {
+        .Some(value) => value,
+        .None => {
+            ScreenNative.release_screens(handle)
+            report_failure("native multi-display capture returned inconsistent display layout")
+            return .None
+        }
+    }
+    let merged: Vec<WindowRect> = Vec.new()
+    let di: u64 = 0u64
+    while di < displays.len() {
+        let mapped = map_windows_to_virtual(canvas, infos[di], displays[di].windows)
+        let wi: u64 = 0u64
+        while wi < mapped.len() {
+            merged.push(mapped[wi])
+            wi += 1u64
+        }
+        di += 1u64
+    }
+    .Some(NativeScreenSet {
+        handle: handle
+        canvas: canvas
+        displays: move displays
+        windows: move merged
+    })
+}
+
+/// Releases a native multi-display set and every child frame. No-op for 0.
+pub fn release_screens_native(handle: u64) needs { ScreenNative } {
+    if handle != 0u64 {
+        ScreenNative.release_screens(handle)
+    }
+}
+
+/// Returns the index in `set.displays` whose virtual box contains `(vx, vy)`.
+pub fn display_at_virtual_point(set: NativeScreenSet, vx: i64, vy: i64) -> Option<u64> {
+    if !native_valid_canvas(set.canvas) {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < set.displays.len() {
+        let info = native_display_info(set.displays[i])
+        if valid_display(info) {
+            let box = display_virtual_box(set.canvas, info)
+            if vx >= box.x0 && vx < box.x1 && vy >= box.y0 && vy < box.y1 {
+                return .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Maximum native scale among displays intersecting `area`, at least 1.0.
+pub fn output_scale_for_native_area(set: NativeScreenSet, area: Box) -> Option<f64> {
+    if set.displays.len() == 0u64 {
+        return .None
+    }
+    let .Some(clipped) = native_clip_area(set.canvas, area) else {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < set.displays.len() {
+        let info = native_display_info(set.displays[i])
+        if !valid_display(info) {
+            return .None
+        }
+        i += 1u64
+    }
+    let scale: f64 = 1.0
+    let j: u64 = 0u64
+    while j < set.displays.len() {
+        let info = native_display_info(set.displays[j])
+        let box = display_virtual_box(set.canvas, info)
+        if native_boxes_overlap(box, clipped) {
+            let native = display_scale(info)
+            if native > scale {
+                scale = native
+            }
+        }
+        j += 1u64
+    }
+    .Some(scale)
+}
+
+/// Crops a virtual top-left selection from native per-display frames. A
+/// single-display selection at that display's native scale reuses `crop_native`;
+/// cross-display and resampled paths crop only each intersecting display's local
+/// sub-block and stitch with the same bounds as `crop_multiscreen_at_scale`.
+pub fn crop_screens_native(set: NativeScreenSet, area: Box) -> Option<pinclip.RgbaImage> needs { ScreenNative } {
+    if set.handle == 0u64 || set.displays.len() == 0u64 {
+        return .None
+    }
+    let .Some(scale) = output_scale_for_native_area(set, area) else {
+        return .None
+    }
+    if !std.f64.is_finite(scale) || scale <= 0.0 {
+        return .None
+    }
+    let .Some(clipped) = native_clip_area(set.canvas, area) else {
+        return .None
+    }
+    let hit_count: u64 = 0u64
+    let hit_index: u64 = 0u64
+    let j: u64 = 0u64
+    while j < set.displays.len() {
+        let info = native_display_info(set.displays[j])
+        if !valid_display(info) {
+            return .None
+        }
+        let box = display_virtual_box(set.canvas, info)
+        if native_boxes_overlap(box, clipped) {
+            hit_count += 1u64
+            hit_index = j
+        }
+        j += 1u64
+    }
+    if hit_count == 1u64 {
+        let info = native_display_info(set.displays[hit_index])
+        let box = display_virtual_box(set.canvas, info)
+        let covered = box.x0 <= clipped.x0 && box.x1 >= clipped.x1
+            && box.y0 <= clipped.y0 && box.y1 >= clipped.y1
+        let diff = native_abs_f64(scale - display_scale(info))
+        if covered && diff <= 0.000000001 {
+            let lx0 = clipped.x0 - box.x0
+            let ly0 = clipped.y0 - box.y0
+            let lx1 = clipped.x1 - box.x0
+            let ly1 = clipped.y1 - box.y0
+            return crop_native(
+                set.displays[hit_index].handle,
+                info.pixel_width,
+                info.pixel_height,
+                info.width.to_f64(),
+                info.height.to_f64(),
+                lx0.to_f64(),
+                ly0.to_f64(),
+                lx1.to_f64(),
+                ly1.to_f64(),
+            )
+        }
+    }
+    let out_w = match native_scaled_output_extent(clipped.x1 - clipped.x0, scale) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let out_h = match native_scaled_output_extent(clipped.y1 - clipped.y0, scale) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let total = out_w * out_h
+    if total == 0u64 || total > MAX_NATIVE_OUTPUT_PIXELS || total > std.u64.MAX / 4u64 {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.filled<u8>(total * 4u64, 0u8)
+    let k: u64 = 0u64
+    while k < set.displays.len() {
+        let info = native_display_info(set.displays[k])
+        let box = display_virtual_box(set.canvas, info)
+        let ix0 = std.num.max(box.x0, clipped.x0)
+        let ix1 = std.num.min(box.x1, clipped.x1)
+        let iy0 = std.num.max(box.y0, clipped.y0)
+        let iy1 = std.num.min(box.y1, clipped.y1)
+        if ix0 < ix1 && iy0 < iy1 {
+            let lx0 = ix0 - box.x0
+            let lx1 = ix1 - box.x0
+            let ly0 = iy0 - box.y0
+            let ly1 = iy1 - box.y0
+            let sx0 = native_scaled_pixel_edge(lx0.to_f64(), info.width.to_f64(), info.pixel_width.to_u64(), false)
+            let sx1 = native_scaled_pixel_edge(lx1.to_f64(), info.width.to_f64(), info.pixel_width.to_u64(), true)
+            let sy0 = native_scaled_pixel_edge(ly0.to_f64(), info.height.to_f64(), info.pixel_height.to_u64(), false)
+            let sy1 = native_scaled_pixel_edge(ly1.to_f64(), info.height.to_f64(), info.pixel_height.to_u64(), true)
+            if sx0 < sx1 && sy0 < sy1 {
+                let ox0 = native_output_edge(ix0 - clipped.x0, scale, out_w, false)
+                let ox1 = native_output_edge(ix1 - clipped.x0, scale, out_w, ix1 == clipped.x1)
+                let oy0 = native_output_edge(iy0 - clipped.y0, scale, out_h, false)
+                let oy1 = native_output_edge(iy1 - clipped.y0, scale, out_h, iy1 == clipped.y1)
+                if ox0 < ox1 && oy0 < oy1 {
+                    let src_w = sx1 - sx0
+                    let src_h = sy1 - sy0
+                    let dst_w = ox1 - ox0
+                    let dst_h = oy1 - oy0
+                    let .Some(local_img) = native_crop_display(set.displays[k].handle, sx0, sy0, src_w, src_h) else {
+                        return .None
+                    }
+                    if src_w == dst_w && src_h == dst_h {
+                        native_blit_direct(mut pixels, local_img, ox0, oy0, dst_w, dst_h, out_w)
+                    } else {
+                        native_blit_scaled(mut pixels, local_img, ox0, oy0, dst_w, dst_h, out_w)
+                    }
+                }
+            }
+        }
+        k += 1u64
+    }
+    .Some(pinclip.RgbaImage {
+        width: out_w.to_u32()
+        height: out_h.to_u32()
+        pixels: move pixels
+    })
+}
+
+priv fn snap_vertical_screens_native(set: NativeScreenSet, edge_x: i64, y0: i64, y1: i64, radius_pt: i64) -> Option<i64> needs { ScreenNative } {
+    if !native_valid_canvas(set.canvas) || radius_pt <= 0i64 {
+        return .None
+    }
+    let lo_y = std.num.min(y0, y1)
+    let hi_y = std.num.max(y0, y1)
+    let i: u64 = 0u64
+    while i < set.displays.len() {
+        let info = native_display_info(set.displays[i])
+        if valid_display(info) {
+            let box = display_virtual_box(set.canvas, info)
+            if edge_x >= box.x0 && edge_x <= box.x1
+                && std.num.max(lo_y, box.y0) < std.num.min(hi_y, box.y1) {
+                let handle = set.displays[i].handle
+                if handle != 0u64 {
+                    let local_edge = edge_x - box.x0
+                    let local_y0 = std.num.clamp(lo_y - box.y0, 0i64, info.height)
+                    let local_y1 = std.num.clamp(hi_y - box.y0, 0i64, info.height)
+                    let v = ScreenNative.snap_edge(handle, 1i32, info.width, info.height, local_edge, local_y0, local_y1, radius_pt)
+                    if v >= 0i64 {
+                        return .Some(box.x0 + v)
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn snap_horizontal_screens_native(set: NativeScreenSet, edge_y: i64, x0: i64, x1: i64, radius_pt: i64) -> Option<i64> needs { ScreenNative } {
+    if !native_valid_canvas(set.canvas) || radius_pt <= 0i64 {
+        return .None
+    }
+    let lo_x = std.num.min(x0, x1)
+    let hi_x = std.num.max(x0, x1)
+    let i: u64 = 0u64
+    while i < set.displays.len() {
+        let info = native_display_info(set.displays[i])
+        if valid_display(info) {
+            let box = display_virtual_box(set.canvas, info)
+            if edge_y >= box.y0 && edge_y <= box.y1
+                && std.num.max(lo_x, box.x0) < std.num.min(hi_x, box.x1) {
+                let handle = set.displays[i].handle
+                if handle != 0u64 {
+                    let local_edge = edge_y - box.y0
+                    let local_x0 = std.num.clamp(lo_x - box.x0, 0i64, info.width)
+                    let local_x1 = std.num.clamp(hi_x - box.x0, 0i64, info.width)
+                    let v = ScreenNative.snap_edge(handle, 0i32, info.width, info.height, local_edge, local_x0, local_x1, radius_pt)
+                    if v >= 0i64 {
+                        return .Some(box.y0 + v)
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Virtual-canvas equivalent of `snap_select_native` with multi-display edge
+/// snapping mapped into each target display's local coordinates.
+pub fn snap_select_screens_native(set: NativeScreenSet, start_x: i64, start_y: i64, x: i64, y: i64, mods: SnapMods) -> Option<Box> needs { ScreenNative } {
+    if !native_valid_canvas(set.canvas) {
+        return .None
+    }
+    let logical_w = set.canvas.width
+    let logical_h = set.canvas.height
+    let ex: i64 = std.num.clamp(x, 0i64, logical_w)
+    let ey: i64 = std.num.clamp(y, 0i64, logical_h)
+    if mods.shift {
+        let dx: i64 = ex - start_x
+        let dy: i64 = ey - start_y
+        let adx: i64 = if dx < 0i64 { -dx } else { dx }
+        let ady: i64 = if dy < 0i64 { -dy } else { dy }
+        let side: i64 = std.num.min(adx, ady)
+        if side <= 0i64 {
+            return .None
+        }
+        let sx: i64 = if dx < 0i64 { start_x - side } else { start_x + side }
+        let sy: i64 = if dy < 0i64 { start_y - side } else { start_y + side }
+        return drag(.None, .Select, start_x, start_y, sx, sy, logical_w, logical_h)
+    }
+    let raw_opt: Option<Box> = drag(.None, .Select, start_x, start_y, ex, ey, logical_w, logical_h)
+    let .Some(raw) = raw_opt else { return .None }
+    if mods.opt || (raw.x1 - raw.x0) < 8i64 || (raw.y1 - raw.y0) < 8i64 {
+        return .Some(raw)
+    }
+    let snapped_x: i64 = match snap_vertical_screens_native(set, ex, raw.y0, raw.y1, BOUNDARY_SNAP_RADIUS) {
+        .Some(v) => v,
+        .None => ex,
+    }
+    let snapped_y: i64 = match snap_horizontal_screens_native(set, ey, raw.x0, raw.x1, BOUNDARY_SNAP_RADIUS) {
+        .Some(v) => v,
+        .None => ey,
+    }
+    drag(.None, .Select, start_x, start_y, snapped_x, snapped_y, logical_w, logical_h)
+}
+
+/// Virtual-canvas equivalent of `snap_resize_native` with multi-display edge
+/// snapping mapped into each target display's local coordinates.
+pub fn snap_resize_screens_native(set: NativeScreenSet, area: Box, gesture: Gesture, start_x: i64, start_y: i64, x: i64, y: i64, mods: SnapMods) -> Option<Box> needs { ScreenNative } {
+    if !native_valid_canvas(set.canvas) {
+        return .None
+    }
+    let logical_w = set.canvas.width
+    let logical_h = set.canvas.height
+    let .Resize { left, top, right, bottom } = gesture else {
+        return drag(.Some(area), gesture, start_x, start_y, x, y, logical_w, logical_h)
+    }
+    let raw_opt: Option<Box> = drag(.Some(area), gesture, start_x, start_y, x, y, logical_w, logical_h)
+    let .Some(b) = raw_opt else { return .None }
+    if mods.opt {
+        return .Some(b)
+    }
+    let x0: i64 = b.x0
+    let y0: i64 = b.y0
+    let x1: i64 = b.x1
+    let y1: i64 = b.y1
+    if left {
+        if snap_vertical_screens_native(set, x0, y0, y1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v < x1 { x0 = v }
+        }
+    }
+    if right {
+        if snap_vertical_screens_native(set, x1, y0, y1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v > x0 { x1 = v }
+        }
+    }
+    if top {
+        if snap_horizontal_screens_native(set, y0, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v < y1 { y0 = v }
+        }
+    }
+    if bottom {
+        if snap_horizontal_screens_native(set, y1, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
             if v > y0 { y1 = v }
         }
     }
