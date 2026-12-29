@@ -3,6 +3,7 @@ Package {
     name: "pin"
     version: "0.1.0"
     caps: []
+    ffi: Ffi { symbols: ["pinshot_pointer", "pinshot_pinch_install", "pinshot_pinch_sync"], macos: Link { c_sources: ["native.m"], frameworks: ["AppKit"], c_flags: ["-fobjc-arc"] } }
     deps: [
         Dep { name: "pinclip" },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },

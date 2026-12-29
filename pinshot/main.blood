@@ -1,7 +1,17 @@
 /// Pinshot entry point: argument handling, runner lifecycle and process exit status.
 namespace pinshot
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env } {
+fn sync_pinch(mut r: ui.app.Runner<u64, pin.Msg>, s: pin.State) needs { pin.Native } {
+    let hosts: Vec<u64> = []
+    for p in s.panels {
+        let _ = r.with_window(p.id, |mut sh| {
+            hosts.push(sh.host_handle())
+        })
+    }
+    pin.Native.pinch_sync(hosts.view_of())
+}
+
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native } {
     let from_clipboard = std.sys.Env.arg(0) == .Some("--clipboard")
     let state = if from_clipboard {
         let source = pin.read_panel() catch {
@@ -22,7 +32,9 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     r.set_idle_wait_ms(250u64)
     // First turn opens the FloatingPanel windows; wake immediately so we can upload before waiting on input.
     r.wake_now()
-    let alive = r.next(mut state, pin.shell, pin.draw, pin.update)
+    let alive = r.next(mut state, pin.shell, pin.draw, { mut s, move msg, mut cmds =>
+        pin.update(mut s, move msg, mut cmds)
+    })
     if !alive { return 0u8 }
     if r.open_count() == 0u64 { return 2u8 }
     if from_clipboard {
@@ -36,8 +48,13 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     for p in state.panels {
         if !p.uploaded { return 5u8 }
     }
+    pin.Native.pinch_install()
+    sync_pinch(mut r, state)
     r.invalidate_all()
-    while r.next(mut state, pin.shell, pin.draw, pin.update) {
+    while r.next(mut state, pin.shell, pin.draw, { mut s, move msg, mut cmds =>
+        pin.update(mut s, move msg, mut cmds)
+    }) {
+        sync_pinch(mut r, state)
         if (try pin.flush_copy(mut state)) is .Err(_) {
             std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
         }
@@ -46,5 +63,5 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+    provide { pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

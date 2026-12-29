@@ -21,7 +21,8 @@ pub fn read_panel() -> Option<Panel> needs { ui.desktop.Host } fails { pinclip.E
         id: PANEL_1_ID, px_w: w, px_h: h, rgba: move img.pixels
         image: ui.ImageId.none(), uploaded: false
         scale: std.num.min(1.0, 800.0 / std.num.max(w, h).to_f32())
-        origin_x: 0.0, origin_y: 0.0, drag_start_x: 0.0, drag_start_y: 0.0, dragging: false
+        origin_x: 0.0, origin_y: 0.0, drag_start_x: 0.0, drag_start_y: 0.0
+        drag_pointer_x: 0.0, drag_pointer_y: 0.0, dragging: false
     })
 }
 

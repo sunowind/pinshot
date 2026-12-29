@@ -1,0 +1,11 @@
+namespace pin
+
+/// macOS bridge for screen pointer position and trackpad magnify events.
+pub extern service Native {
+    /// Current pointer position in native screen points (bottom-left origin).
+    fn pointer(mut x: f32, mut y: f32) = "pinshot_pointer"
+    /// Installs the local magnify-event monitor once.
+    fn pinch_install() = "pinshot_pinch_install"
+    /// Replaces the window host handles watched for magnify events.
+    fn pinch_sync(hosts: [u64]) = "pinshot_pinch_sync"
+}

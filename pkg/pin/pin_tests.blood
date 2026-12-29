@@ -5,7 +5,7 @@ fn test_draw(s: pin.State, mut v: ui.View<pin.Msg>) {
 }
 
 fn test_on(mut s: pin.State, move msg: pin.Msg, move cmds: ui.Cmds<pin.Msg>) -> ui.Cmds<pin.Msg> {
-    pin.update_state(mut s, move msg)
+    pin.update_state(mut s, move msg, 0.0, 0.0)
     move cmds
 }
 
@@ -28,36 +28,40 @@ test "initial state seeds two panels with generated pixels" {
     assert !s.panels[0u64].uploaded && s.panels[0u64].image.is_none()
 }
 
-test "zoom clamps scale and resizes display points" {
+test "zoom scales proportionally and clamps scale and display points" {
     let s = pin.initial_state()
-    pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: -1.0 })
-    assert s.panels[0u64].scale > 1.0
+    pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: -40.0 }, 0.0, 0.0)
+    assert s.panels[0u64].scale > 1.09 && s.panels[0u64].scale < 1.11
+    pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: -20.0 }, 0.0, 0.0)
+    assert s.panels[0u64].scale > 1.15 && s.panels[0u64].scale < 1.16
     assert pin.panel_width(s, pin.PANEL_1_ID) > 160.0
     let i: u64 = 0u64
     while i < 100u64 {
-        pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: -1.0 })
+        pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: -40.0 }, 0.0, 0.0)
         i += 1u64
     }
     assert s.panels[0u64].scale == pin.MAX_SCALE
     i = 0u64
     while i < 200u64 {
-        pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: 1.0 })
+        pin.update_state(mut s, .Zoom { id: pin.PANEL_1_ID, dy: 40.0 }, 0.0, 0.0)
         i += 1u64
     }
     assert s.panels[0u64].scale == pin.MIN_SCALE
 }
 
-test "drag moves origin from gesture start and ignores move before start" {
+test "drag follows the screen pointer from the window origin at press" {
     let s = pin.initial_state()
     let x0 = s.panels[0u64].origin_x
     let y0 = s.panels[0u64].origin_y
-    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID, dx: 10.0, dy: 10.0 })
+    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID }, 500.0, 500.0)
     assert s.panels[0u64].origin_x == x0 && s.panels[0u64].origin_y == y0
-    pin.update_state(mut s, .DragStart { id: pin.PANEL_1_ID })
-    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID, dx: 15.0, dy: -7.0 })
+    pin.update_state(mut s, .DragStart { id: pin.PANEL_1_ID }, 100.0, 200.0)
+    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID }, 115.0, 207.0)
     assert s.panels[0u64].origin_x == x0 + 15.0
     assert s.panels[0u64].origin_y == y0 + 7.0
-    pin.update_state(mut s, .DragEnd { id: pin.PANEL_1_ID, dx: 20.0, dy: 5.0 })
+    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID }, 130.0, 207.0)
+    assert s.panels[0u64].origin_x == x0 + 30.0
+    pin.update_state(mut s, .DragEnd { id: pin.PANEL_1_ID }, 120.0, 195.0)
     assert s.panels[0u64].origin_x == x0 + 20.0
     assert s.panels[0u64].origin_y == y0 - 5.0
     assert !s.panels[0u64].dragging
@@ -65,11 +69,11 @@ test "drag moves origin from gesture start and ignores move before start" {
 
 test "copy and close update state without touching the system clipboard" {
     let s = pin.initial_state()
-    pin.update_state(mut s, .Copy { id: pin.PANEL_2_ID })
+    pin.update_state(mut s, .Copy { id: pin.PANEL_2_ID }, 0.0, 0.0)
     assert s.pending_copy == .Some(pin.PANEL_2_ID)
-    pin.update_state(mut s, .Close { id: pin.PANEL_1_ID })
+    pin.update_state(mut s, .Close { id: pin.PANEL_1_ID }, 0.0, 0.0)
     assert s.panels.len() == 1u64 && s.panels[0u64].id == pin.PANEL_2_ID
-    pin.update_state(mut s, .Copy { id: pin.PANEL_1_ID })
+    pin.update_state(mut s, .Copy { id: pin.PANEL_1_ID }, 0.0, 0.0)
     assert s.pending_copy == .Some(pin.PANEL_2_ID)
 }
 
