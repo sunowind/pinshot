@@ -28,7 +28,7 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
 }
 
 fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q: launch.State, mut shell: ShellState) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
     let fullscreen = shell.fullscreen_capture
     shell.fullscreen_capture = false
     let hosts: Vec<u64> = []
@@ -39,11 +39,11 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
     defer { show_pins(hosts, 1) }
     let .Some(screen) = capture.capture_native() else {
         let perm = desktop_ui.Native.has_screen_permission()
-        sync_tray(q, mut shell)
+        if !shell.worker_mode { sync_tray(q, mut shell) }
         if perm == 0i32 {
             desktop_ui.Native.prompt_screen_permission()
         } else {
-            desktop_ui.Native.toast(desktop_ui.TOAST_CAPTURE_FAILED)
+            show_toast(shell, desktop_ui.TOAST_CAPTURE_FAILED)
         }
         return 7u8
     }
@@ -53,29 +53,29 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         let .Some(img) = capture.crop_native(handle, screen.pixel_width, screen.pixel_height,
             screen.width.to_f64(), screen.height.to_f64(),
             0.0, 0.0, screen.width.to_f64(), screen.height.to_f64()) else {
-            desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED)
+            show_toast(shell, desktop_ui.TOAST_COPY_FAILED)
             return 7u8
         }
         let copied = (try pinclip.copy_rgba_png_native(img.pixels.view_of(), img.width, img.height)).is_ok()
         if copied {
-            desktop_ui.Native.toast(desktop_ui.TOAST_COPIED)
+            show_toast(shell, desktop_ui.TOAST_COPIED)
             return 0u8
         }
-        desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED)
+        show_toast(shell, desktop_ui.TOAST_COPY_FAILED)
         return 7u8
     }
     if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_SAVE {
         let .Some(img) = capture.crop_native(handle, screen.pixel_width, screen.pixel_height,
             screen.width.to_f64(), screen.height.to_f64(),
             0.0, 0.0, screen.width.to_f64(), screen.height.to_f64()) else {
-            desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+            show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
             return 7u8
         }
         let saved_ok = if shell.prefs.quick_save {
             let png = pinclip.encode_rgba_png_native(img.pixels.view_of(), img.width, img.height) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: fullscreen encode failed.")
-                    desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+                    show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
                     return 7u8
                 }
             }
@@ -89,10 +89,10 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
             }
         }
         if saved_ok {
-            desktop_ui.Native.toast(desktop_ui.TOAST_SAVED)
+            show_toast(shell, desktop_ui.TOAST_SAVED)
             return 0u8
         }
-        desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+        show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
         return 7u8
     }
     let result = edit_screen_native_with_mode(move screen, fullscreen, mut q, mut shell)
@@ -120,6 +120,27 @@ fn append_clipboard(mut state: pin.State, mut center: Option<u64>) -> u8 needs {
     0u8
 }
 
+fn append_clipboard_with_shell(mut state: pin.State, mut center: Option<u64>, shell: ShellState) -> u8
+    needs { ui.desktop.Host, desktop_ui.Native, launch.WorkerNative, std.sys.Stdio } {
+    if !shell.worker_mode {
+        return append_clipboard(mut state, mut center)
+    }
+    let source = pin.read_panel() catch {
+        _ => {
+            std.sys.Stdio.eprintln("Pinshot: could not read the clipboard image.")
+            show_toast(shell, desktop_ui.TOAST_CLIPBOARD_ERROR)
+            return 3u8
+        }
+    }
+    let .Some(p) = move source else {
+        std.sys.Stdio.eprintln("Pinshot: no image on the clipboard.")
+        show_toast(shell, desktop_ui.TOAST_NO_CLIPBOARD_IMAGE)
+        return 4u8
+    }
+    center = .Some(pin.append_panel(mut state, move p))
+    0u8
+}
+
 fn flush_save(mut state: pin.State) -> bool needs { ui.desktop.Host, std.sys.Fs, pinclip.PngNative } fails { pinclip.Error } {
     let .Some(id) = state.pending_save else { return false }
     state.pending_save = .None
@@ -131,12 +152,70 @@ fn flush_save(mut state: pin.State) -> bool needs { ui.desktop.Host, std.sys.Fs,
     false
 }
 
+const DEFAULT_WORKER_IDLE_MS: i32 = 20000i32
+
 @derive(Copy, Eq)
-enum Startup { Default, Demo, Edit, Sample, Capture, Clipboard, Standalone { keys: i32 }, Command, Help, Invalid }
+enum Startup { Default, Demo, Edit, Sample, Capture, Clipboard, Standalone { keys: i32 }, Command, Worker { idle_ms: i32 }, Help, Invalid }
+
+fn parse_pos_i32(s: str) -> Option<i32> {
+    if s.is_empty() || s.len() > 7u64 { return .None }
+    let val: i32 = 0i32
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        val = val * 10i32 + (b - 48u8).to_i32()
+        i += 1u64
+    }
+    if val <= 0i32 { return .None }
+    .Some(val)
+}
+
+fn worker_dir_from_env() -> str needs { std.sys.Env } {
+    let idx: u64 = 1u64
+    while idx < 8u64 {
+        let .Some(flag) = std.sys.Env.arg(idx) else { break }
+        if flag == "--worker-dir" {
+            return std.sys.Env.arg(idx + 1u64) ?? ""
+        }
+        idx += 1u64
+    }
+    ""
+}
+
+fn parse_worker_startup() -> Startup needs { std.sys.Env } {
+    let idle_ms: i32 = DEFAULT_WORKER_IDLE_MS
+    let seen_dir = false
+    let seen_idle = false
+    let idx: u64 = 1u64
+    loop {
+        let .Some(flag) = std.sys.Env.arg(idx) else { break }
+        if flag == "--worker-dir" {
+            if seen_dir { return .Invalid }
+            let .Some(dir) = std.sys.Env.arg(idx + 1u64) else { return .Invalid }
+            if dir.is_empty() { return .Invalid }
+            seen_dir = true
+            idx += 2u64
+        } else if flag == "--idle-ms" {
+            if seen_idle { return .Invalid }
+            let .Some(raw) = std.sys.Env.arg(idx + 1u64) else { return .Invalid }
+            let .Some(ms) = parse_pos_i32(raw) else { return .Invalid }
+            idle_ms = std.num.clamp(ms, 50i32, 600000i32)
+            seen_idle = true
+            idx += 2u64
+        } else {
+            return .Invalid
+        }
+    }
+    .Worker { idle_ms }
+}
 
 // Validate the entire invocation before opening windows or accessing the desktop.
 fn startup() -> Startup needs { std.sys.Env } {
     let .Some(arg) = std.sys.Env.arg(0) else { return .Default }
+    if arg == "--worker" {
+        return parse_worker_startup()
+    }
     if arg == "--standalone" {
         let .Some(a) = std.sys.Env.arg(1) else { return .Standalone { keys: 3 } }
         let .Some(b) = std.sys.Env.arg(2) else { return .Invalid }
@@ -157,13 +236,238 @@ fn startup() -> Startup needs { std.sys.Env } {
     }
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
+fn should_run_shell(mode: Startup, saved: i32) -> bool {
+    match mode {
+        .Default | .Standalone { .. } => true
+        .Capture | .Clipboard => valid_pair(saved)
+        _ => false
+    }
+}
+
+// Lightweight persistent menu-bar Shell: never opens ui.app.Runner, Metal,
+// ScreenCaptureKit or SwiftUI. Blocks in AppKit's native RunLoop at ~0% CPU and
+// spawns an ephemeral `--worker` child process on demand.
+fn run_shell(mode: Startup, code: i32, mut q: launch.State, mut shell: ShellState) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native } {
+    if launch.WorkerNative.shell_ctrl_start("") != 1i32 {
+        std.sys.Stdio.eprintln("Pinshot: could not start shell control channel.")
+        return 8u8
+    }
+    defer launch.WorkerNative.shell_ctrl_stop()
+    defer launch.WorkerNative.shell_worker_shutdown(1500i32)
+    defer hotkey.Native.disable()
+    defer desktop_ui.Native.tray_hide()
+
+    let (init_cap, init_clip) = load_saved_specs()
+    shell.capture_spec = init_cap
+    shell.clipboard_spec = init_clip
+    shell.prefs = desktop_ui.decode_prefs(desktop_ui.Native.prefs_load())
+
+    // Consume our own initial launch command before accepting other processes.
+    let first = launch.Native.poll()
+    if first != code { return 8u8 }
+    launch.Native.reply(1i32)
+
+    if code >= 3i32 {
+        let (req_cap, req_clip) = if code == 3i32 {
+            (init_cap, init_clip)
+        } else {
+            (hotkey.spec_from_letter(code / 256), hotkey.spec_from_letter(code % 256))
+        }
+        let err = apply_hotkey_specs(mut q, mut shell, req_cap, req_clip)
+        if err != hotkey.OK {
+            if mode == .Default {
+                q.mode = .Standalone
+                sync_tray(q, mut shell)
+                if err == hotkey.ERR_CONFLICT {
+                    desktop_ui.Native.toast(desktop_ui.TOAST_HOTKEY_CONFLICT)
+                }
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_OPEN_SETTINGS_CONFLICT, DEFAULT_WORKER_IDLE_MS)
+            } else {
+                return 9u8
+            }
+        } else if mode == .Default {
+            desktop_ui.Native.toast(desktop_ui.TOAST_RUNNING_IN_MENUBAR)
+        }
+    } else {
+        let _ = apply_hotkey_specs(mut q, mut shell, init_cap, init_clip)
+        let wcmd = if code == 1i32 { launch.WORKER_CMD_CAPTURE } else { launch.WORKER_CMD_PIN_CLIPBOARD }
+        let _ = launch.WorkerNative.shell_worker_send(wcmd, DEFAULT_WORKER_IDLE_MS)
+    }
+
+    loop {
+        for _ in 0..16 {
+            let lcmd = launch.Native.poll()
+            if lcmd == 0i32 { break }
+            if lcmd == 1i32 {
+                shell.delay_deadline_ns = 0u64
+                let ok = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, DEFAULT_WORKER_IDLE_MS) >= 0i32
+                launch.Native.reply(if ok { 1i32 } else { 0i32 })
+            } else if lcmd == 2i32 {
+                shell.delay_deadline_ns = 0u64
+                let ok = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PIN_CLIPBOARD, DEFAULT_WORKER_IDLE_MS) >= 0i32
+                launch.Native.reply(if ok { 1i32 } else { 0i32 })
+            } else if lcmd >= 3i32 {
+                let ok = switch_mode(mut q, lcmd)
+                launch.Native.reply(if ok { 1i32 } else { 0i32 })
+                if ok {
+                    if q.mode == .Command {
+                        sync_tray(q, mut shell)
+                        let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_SWITCH_COMMAND, DEFAULT_WORKER_IDLE_MS)
+                    } else {
+                        let (c1, c2) = load_saved_specs()
+                        shell.capture_spec = c1
+                        shell.clipboard_spec = c2
+                        sync_tray(q, mut shell)
+                    }
+                }
+            } else {
+                launch.Native.reply(0i32)
+            }
+        }
+
+        if q.mode == .Standalone {
+            for _ in 0..16 {
+                let hk = hotkey.Native.poll()
+                if hk == 0i32 { break }
+                shell.delay_deadline_ns = 0u64
+                if hk == 1i32 {
+                    let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, DEFAULT_WORKER_IDLE_MS)
+                } else if hk == 2i32 {
+                    let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PIN_CLIPBOARD, DEFAULT_WORKER_IDLE_MS)
+                }
+            }
+        }
+
+        for _ in 0..16 {
+            let ev = desktop_ui.Native.poll()
+            if ev == desktop_ui.EVENT_NONE { break }
+            if ev == desktop_ui.EVENT_CAPTURE {
+                shell.delay_deadline_ns = 0u64
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN {
+                shell.delay_deadline_ns = 0u64
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE_FULLSCREEN, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_3 {
+                shell.delay_deadline_ns = std.sys.Clock.now() + 3_000_000_000u64
+                desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_3)
+            } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_5 {
+                shell.delay_deadline_ns = std.sys.Clock.now() + 5_000_000_000u64
+                desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_5)
+            } else if ev == desktop_ui.EVENT_CLIPBOARD {
+                shell.delay_deadline_ns = 0u64
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PIN_CLIPBOARD, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP {
+                shell.prefs.window_snap = !shell.prefs.window_snap
+                desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PREFS_SYNC, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_TOGGLE_EDGE_SNAP {
+                shell.prefs.edge_snap = !shell.prefs.edge_snap
+                desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PREFS_SYNC, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_TOGGLE_SHOW_SIZE {
+                shell.prefs.show_size_badge = !shell.prefs.show_size_badge
+                desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PREFS_SYNC, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_OPEN_SETTINGS {
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_OPEN_SETTINGS, DEFAULT_WORKER_IDLE_MS)
+            } else if ev == desktop_ui.EVENT_RELAUNCH {
+                shell.relaunch_requested = true
+                shell.quit_requested = true
+                break
+            } else if ev == desktop_ui.EVENT_QUIT {
+                shell.quit_requested = true
+                break
+            }
+        }
+
+        for _ in 0..16 {
+            let cevt = launch.WorkerNative.shell_ctrl_poll()
+            if cevt == launch.CTRL_EVT_NONE { break }
+            if cevt == launch.CTRL_EVT_APPLY_HOTKEYS {
+                let cap = launch.WorkerNative.shell_ctrl_arg1()
+                let clip = launch.WorkerNative.shell_ctrl_arg2()
+                let err = apply_hotkey_specs(mut q, mut shell, cap, clip)
+                launch.WorkerNative.shell_ctrl_reply(err)
+                if err == hotkey.OK {
+                    desktop_ui.Native.toast(desktop_ui.TOAST_HOTKEYS_UPDATED)
+                } else if err == hotkey.ERR_CONFLICT {
+                    desktop_ui.Native.toast(desktop_ui.TOAST_HOTKEY_CONFLICT)
+                }
+            } else if cevt == launch.CTRL_EVT_SWITCH_COMMAND {
+                let ok = switch_mode(mut q, 4i32)
+                sync_tray(q, mut shell)
+                launch.WorkerNative.shell_ctrl_reply(if ok { 1i32 } else { 0i32 })
+            } else if cevt == launch.CTRL_EVT_SWITCH_STANDALONE {
+                let err = apply_hotkey_specs(mut q, mut shell, shell.capture_spec, shell.clipboard_spec)
+                launch.WorkerNative.shell_ctrl_reply(err)
+                if err == hotkey.ERR_CONFLICT {
+                    desktop_ui.Native.toast(desktop_ui.TOAST_HOTKEY_CONFLICT)
+                }
+            } else if cevt == launch.CTRL_EVT_PREFS_SYNC {
+                shell.prefs = desktop_ui.decode_prefs(desktop_ui.Native.prefs_load())
+                sync_tray(q, mut shell)
+                launch.WorkerNative.shell_ctrl_reply(1i32)
+            } else if cevt == launch.CTRL_EVT_TOAST {
+                let kind = launch.WorkerNative.shell_ctrl_arg1()
+                desktop_ui.Native.toast(kind)
+                launch.WorkerNative.shell_ctrl_reply(1i32)
+            } else if cevt == launch.CTRL_EVT_QUIT {
+                shell.quit_requested = true
+                launch.WorkerNative.shell_ctrl_reply(1i32)
+                break
+            } else if cevt == launch.CTRL_EVT_RELAUNCH {
+                shell.relaunch_requested = true
+                shell.quit_requested = true
+                launch.WorkerNative.shell_ctrl_reply(1i32)
+                break
+            }
+        }
+
+        if shell.quit_requested {
+            launch.WorkerNative.shell_worker_shutdown(1500i32)
+            if shell.tray_active {
+                desktop_ui.Native.tray_hide()
+                shell.tray_active = false
+            }
+            if shell.relaunch_requested {
+                desktop_ui.Native.relaunch()
+            }
+            return 0u8
+        }
+
+        let wait_ms: i32 = -1i32
+        if shell.delay_deadline_ns != 0u64 {
+            let now = std.sys.Clock.now()
+            if now >= shell.delay_deadline_ns {
+                shell.delay_deadline_ns = 0u64
+                let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, DEFAULT_WORKER_IDLE_MS)
+                continue
+            }
+            let rem_ms = ((shell.delay_deadline_ns - now) / 1_000_000u64).to_i32()
+            wait_ms = if rem_ms < 10i32 { 10i32 } else { rem_ms }
+        }
+
+        if q.mode == .Command && launch.WorkerNative.shell_worker_alive() == 0i32 {
+            if launch.Native.stop_idle() != 0i32 {
+                return 0u8
+            }
+            wait_ms = 50i32
+        }
+
+        desktop_ui.Native.app_wait(wait_ms)
+    }
+}
+
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
     let mode = startup()
     if mode == .Invalid || mode == .Help {
         std.sys.Stdio.eprintln("Usage: Pinshot [--demo | --edit | --sample | --capture | --clipboard | --standalone [X V] | --command | --help]")
         return if mode == .Help { 0u8 } else { 64u8 }
     }
     let q = launch.new(.Command)
+    let is_worker = match mode { .Worker { .. } => true, _ => false }
+    let worker_idle_ms: i32 = match mode { .Worker { idle_ms } => idle_ms, _ => DEFAULT_WORKER_IDLE_MS }
     let saved = ModeNative.load()
     let code: i32 = match mode {
         .Capture => 1
@@ -185,7 +489,24 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         }
     }
     defer launch.Native.stop()
-    let state = if connected {
+
+    // Standalone mode runs in the lightweight native Shell process without initializing
+    // ui.app.Runner, Metal, ScreenCaptureKit or SwiftUI.
+    if connected && should_run_shell(mode, saved) {
+        let shell = ShellState {}
+        return run_shell(mode, code, mut q, mut shell)
+    }
+
+    if is_worker {
+        let wdir = worker_dir_from_env()
+        if launch.WorkerNative.worker_start(wdir) != 1i32 {
+            std.sys.Stdio.eprintln("Pinshot: could not start worker channel.")
+            return 8u8
+        }
+    }
+    defer { if is_worker { launch.WorkerNative.worker_stop() } }
+
+    let state = if connected || is_worker {
         pin.State { panels: [], pending_copy: .None }
     } else if mode == .Edit {
         let result = run_editor(mut q)
@@ -212,44 +533,17 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         capture_spec: init_cap,
         clipboard_spec: init_clip,
         prefs: desktop_ui.decode_prefs(desktop_ui.Native.prefs_load()),
+        worker_mode: is_worker,
+        worker_idle_ms: worker_idle_ms.to_u64(),
     }
     if connected {
         // Consume the local launch request before accepting other processes.
         let first = launch.Native.poll()
         if first != code { return 8u8 }
         launch.Native.reply(1)
-        if code >= 3 {
-            if code == 4 {
-                let _ = switch_mode(mut q, 4)
-            } else {
-                let (req_cap, req_clip) = if code == 3 {
-                    (init_cap, init_clip)
-                } else {
-                    (hotkey.spec_from_letter(code / 256), hotkey.spec_from_letter(code % 256))
-                }
-                let err = apply_hotkey_specs(mut q, mut shell, req_cap, req_clip)
-                if err != hotkey.OK {
-                    if mode == .Default {
-                        // Keep the menu bar alive so the user can change conflicting shortcuts in Settings.
-                        q.mode = .Standalone
-                        sync_tray(q, mut shell)
-                        let perm = desktop_ui.Native.has_screen_permission()
-                        desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, 1i32, perm)
-                        desktop_ui.Native.settings_set_error(err)
-                        if err == hotkey.ERR_CONFLICT {
-                            desktop_ui.Native.toast(desktop_ui.TOAST_HOTKEY_CONFLICT)
-                        }
-                    } else {
-                        return 9u8
-                    }
-                } else if mode == .Default {
-                    desktop_ui.Native.toast(desktop_ui.TOAST_RUNNING_IN_MENUBAR)
-                }
-            }
+        if code == 4 {
+            let _ = switch_mode(mut q, 4)
         } else {
-            if valid_pair(saved) {
-                let _ = apply_hotkey_specs(mut q, mut shell, init_cap, init_clip)
-            }
             let _ = admit(mut q, code)
         }
     }
@@ -261,12 +555,41 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     loop {
         let _ = receive_with_shell(mut q, mut shell)
         if shell.quit_requested {
-            if shell.relaunch_requested {
+            if !shell.worker_mode && shell.relaunch_requested {
                 desktop_ui.Native.relaunch()
             }
             return status
         }
         let target_idle_ms: u64 = if shell.delay_deadline_ns != 0 { 50u64 } else { 2000u64 }
+        if shell.worker_mode {
+            let busy = !state.panels.is_empty()
+                || q.active.is_some()
+                || !q.queue.is_empty()
+                || desktop_ui.Native.settings_is_open() != 0i32
+            if busy {
+                shell.worker_idle_since_ns = 0u64
+            } else {
+                let now = std.sys.Clock.now()
+                if shell.worker_idle_since_ns == 0u64 {
+                    shell.worker_idle_since_ns = now
+                }
+                let timeout_ns: u64 = if shell.worker_command_mode {
+                    0u64
+                } else {
+                    shell.worker_idle_ms * 1_000_000u64
+                }
+                let elapsed = if now >= shell.worker_idle_since_ns { now - shell.worker_idle_since_ns } else { 0u64 }
+                if elapsed >= timeout_ns {
+                    if launch.WorkerNative.worker_stop_idle() != 0i32 {
+                        return status
+                    }
+                    target_idle_ms = 50u64
+                } else {
+                    let rem_ms = (timeout_ns - elapsed) / 1_000_000u64
+                    target_idle_ms = std.num.max(50u64, std.num.min(2000u64, rem_ms))
+                }
+            }
+        }
         if target_idle_ms != idle_wait_ms {
             idle_wait_ms = target_idle_ms
             r.set_idle_wait_ms(idle_wait_ms)
@@ -277,11 +600,12 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             r.wake_now()
         }
         q.pins = state.panels.len()
-        if launch.should_exit(q) && launch.Native.stop_idle() != 0 { return status }
+        if !shell.worker_mode && launch.should_exit(q) && launch.Native.stop_idle() != 0 { return status }
         if q.active is .Some(request) {
+            shell.worker_idle_since_ns = 0u64
             let result = if request.kind == .Capture {
                 capture_again(mut r, mut state, mut q, mut shell)
-            } else { append_clipboard(mut state, mut center) }
+            } else { append_clipboard_with_shell(mut state, mut center, shell) }
             if request.id == 1 { status = result }
             let _ = launch.complete(mut q, request.id)
             r.wake_now()
@@ -320,19 +644,19 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         let copying = state.pending_copy.is_some()
         if (try pin.flush_copy_native(mut state)) is .Err(_) {
             std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
-            desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED)
+            show_toast(shell, desktop_ui.TOAST_COPY_FAILED)
         } else if copying {
-            desktop_ui.Native.toast(desktop_ui.TOAST_COPIED)
+            show_toast(shell, desktop_ui.TOAST_COPIED)
         }
         let saved_ok = flush_save(mut state) catch {
             _ => {
                 std.sys.Stdio.eprintln("Pinshot: save failed. The panel is still open.")
-                desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+                show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
                 false
             }
         }
         if saved_ok {
-            desktop_ui.Native.toast(desktop_ui.TOAST_SAVED)
+            show_toast(shell, desktop_ui.TOAST_SAVED)
         }
         if state.pending_capture {
             state.pending_capture = false
@@ -342,5 +666,5 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.NativeSys, desktop_ui.Native.Live, AnnotationNative, capture.ScreenNative, pinclip.PngNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+    provide { launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.NativeSys, desktop_ui.Native.Live, AnnotationNative, capture.ScreenNative, pinclip.PngNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

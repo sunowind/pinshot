@@ -9,7 +9,6 @@ extern service ModeNative {
     fn save_clipboard_spec(value: i32) = "pinshot_clipboard_spec_save"
 }
 
-@derive(Copy)
 struct ShellState {
     capture_spec: i32 = hotkey.DEFAULT_CAPTURE_SPEC
     clipboard_spec: i32 = hotkey.DEFAULT_CLIPBOARD_SPEC
@@ -19,6 +18,18 @@ struct ShellState {
     delay_deadline_ns: u64 = 0
     tray_active: bool = false
     prefs: desktop_ui.Prefs = desktop_ui.default_prefs()
+    worker_mode: bool = false
+    worker_command_mode: bool = false
+    worker_idle_ms: u64 = 20000u64
+    worker_idle_since_ns: u64 = 0u64
+}
+
+fn show_toast(shell: ShellState, kind: i32) needs { desktop_ui.Native, launch.WorkerNative } {
+    if shell.worker_mode {
+        let rc = launch.WorkerNative.worker_ctrl_call(launch.CTRL_EVT_TOAST, kind, 0i32)
+        if rc >= 0i32 { return }
+    }
+    desktop_ui.Native.toast(kind)
 }
 
 // Each legacy pair is two ASCII virtual-key labels. The sign of the preference

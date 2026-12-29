@@ -132,14 +132,45 @@ static void pinshot_ui_event_push(int32_t code) {
     pinshot_ui_post_wakeup();
 }
 
-static int32_t pinshot_ui_ensure_prefs_loaded(void) {
-    if ((g_prefs_bits & PINSHOT_UI_PREFS_VALID) == 0) {
-        NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:kPinshotPrefsKey];
-        if (((int32_t)saved & PINSHOT_UI_PREFS_VALID) != 0) {
-            g_prefs_bits = (int32_t)saved;
-        } else {
-            g_prefs_bits = PINSHOT_UI_DEFAULT_PREFS;
+void pinshot_ui_app_wait(int32_t timeout_ms) {
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        static BOOL initialized = NO;
+        if (!initialized) {
+            initialized = YES;
+            [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [app finishLaunching];
         }
+        NSDate *until = (timeout_ms < 0)
+            ? [NSDate distantFuture]
+            : [NSDate dateWithTimeIntervalSinceNow:(double)timeout_ms / 1000.0];
+        NSEvent *ev = [app nextEventMatchingMask:NSEventMaskAny
+                                        untilDate:until
+                                           inMode:NSDefaultRunLoopMode
+                                          dequeue:YES];
+        if (ev) {
+            if (ev.type != NSEventTypeApplicationDefined) {
+                [app sendEvent:ev];
+            }
+            while ((ev = [app nextEventMatchingMask:NSEventMaskAny
+                                           untilDate:[NSDate distantPast]
+                                              inMode:NSDefaultRunLoopMode
+                                             dequeue:YES]) != nil) {
+                if (ev.type != NSEventTypeApplicationDefined) {
+                    [app sendEvent:ev];
+                }
+            }
+            [app updateWindows];
+        }
+    }
+}
+
+static int32_t pinshot_ui_ensure_prefs_loaded(void) {
+    NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:kPinshotPrefsKey];
+    if (((int32_t)saved & PINSHOT_UI_PREFS_VALID) != 0) {
+        g_prefs_bits = (int32_t)saved;
+    } else {
+        g_prefs_bits = PINSHOT_UI_DEFAULT_PREFS;
     }
     return g_prefs_bits;
 }
@@ -1782,17 +1813,23 @@ willBeInsertedIntoToolbar:(BOOL)flag {
         (void)keepAlive;
         g_settings = nil;
     }
+    pinshot_ui_post_wakeup();
 }
 @end
 
+int32_t pinshot_ui_settings_is_open(void) {
+    return (g_settings != nil && g_settings.window != nil && g_settings.window.visible) ? 1 : 0;
+}
+
 void pinshot_ui_tray_sync(int32_t capture_spec, int32_t clipboard_spec, int32_t standalone, int32_t has_perm) {
     @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
         g_tray_capture_spec = capture_spec;
         g_tray_clipboard_spec = clipboard_spec;
         g_standalone = standalone;
         g_has_perm = has_perm;
-        if ([NSApp activationPolicy] != NSApplicationActivationPolicyAccessory) {
-            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        if ([app activationPolicy] != NSApplicationActivationPolicyAccessory) {
+            [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         }
         if (!g_status_item) {
             g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
@@ -2009,6 +2046,9 @@ void pinshot_ui_prompt_screen_permission(void) {
 int32_t pinshot_ui_prefs_load(void) {
     @autoreleasepool {
         NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:kPinshotPrefsKey];
+        if (((int32_t)saved & PINSHOT_UI_PREFS_VALID) != 0) {
+            g_prefs_bits = (int32_t)saved;
+        }
         return (int32_t)saved;
     }
 }

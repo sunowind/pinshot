@@ -138,3 +138,42 @@
 - `pinshot/styles.m` 的模式偏好改用 `NSUserDefaults.standardUserDefaults`，与 CLI 和 Launch Services 共用的 bundle 偏好域一致。直接验证实际构建的应用：`--standalone G H` 后 `PinshotLaunchKeysV1 = 18248` 且无警告，另一进程执行 `--command` 后变为 `-18248`，主进程退出 0，套接字清理完成。
 - 新增 `scripts/check-mode-prefs.sh`：将 `pinshot/styles.m` 与 `scripts/check-mode-prefs.m` 编入临时真实 `.app` bundle，使用唯一 `CFBundleIdentifier`，验证初始值 0、正值 `18248` 和负值 `-18248` 的跨进程写入与重读、`defaults` 域内持久化值以及无 stderr 警告。测试不读取或修改实际 `local.pinshot` 域，运行时清理临时域与文件。
 - `scripts/verify.sh` 加入该检查并通过：111 项 Blood 测试、`check`、`lint`（0 项告警）、原生离线检查、launch IPC、真实 bundle 模式偏好、hotkey stub、应用构建与启动参数检查全部通过。
+
+## 内存与性能分阶段优化：阶段 A + B0 探针 + 阶段 B（2026-12-29）
+
+### 优化前基线（运行中 `/Applications/Pinshot.app`，PID `93869`）
+
+- 截图并回到空闲后常驻 `phys_footprint` **93.14 MiB**（峰值 **432.3 MiB**，RSS 266.4 MiB），空闲 CPU **0.39%–0.81%**。
+- 根因分布：`Malloc Large (empty)` 46.3 MiB（macOS 27.3.1 xzone/libmalloc 释放整屏 29.5 MiB、裁剪 6.16 MiB、`encode_rgba_png` 冗余复制 6.16 MiB 与纯 Blood PNG 滤波缓冲 4.9 MiB 后不归还内核）；`DefaultMallocZone` 33.5 MiB（含 19.1 MiB 堆碎片，由单进程首次拉入 `ScreenCaptureKit`/`CoreML`/`Vision`/`Metal`/`SwiftUI` 造成）；工具栏 `frost: 0.85` 触发每帧 6-pass 全屏模糊与 2 张全屏分辨率模糊纹理（~60 MiB 峰值）；`set_idle_wait_ms(50)` 导致 20 Hz 空闲轮询。
+
+### 阶段 A：单进程定点优化（提交 `9d952f4`）
+
+- **A1（移除编辑器全屏模糊）**：去掉 [editor_view.blood](../pinshot/editor_view.blood) 工具栏 `frost: 0.85` 与 `glass: .Surface`，保留深色半透明底色、1pt 描边与投影，消除 2 × 全屏模糊纹理峰值与每帧 6-pass 模糊。
+- **A2（`mmap` 抓帧 + `ImageIO` 原生 PNG 编码）**：
+  - [pkg/capture/screen.m](../pkg/capture/screen.m) 将 `CGImageRef` 直接光栅化至匿名 `mmap` 并当场 `CGImageRelease`，提供 `pinshot_screen_upload_external`（零拷贝直传 Blood Metal 外部纹理）、`pinshot_screen_crop_rgba` 与 `pinshot_screen_snap_edge`，退出编辑器时 `munmap` 立即归还内核。`scripts/check-screen.m` 离线实测 `mmap`/`munmap` 释放后 `phys_footprint` 回落及裁剪/边缘吸附一致性通过。
+  - [pkg/pinclip/png_native.m](../pkg/pinclip/png_native.m) 新增基于 Apple `ImageIO`（`CGImageDestinationCreateWithDataConsumer` + 可增长 `mmap` 缓冲）的直通 RGBA8/RGB8 编码器，消除 `encode_rgba_png` 冗余整块复制与纯 Blood PNG 大块滤波缓冲。`scripts/check-png.m` 验证不透明、半透明、1×1、奇数尺寸与 1600×900 往返逐像素一致。
+- **A3（事件驱动唤醒）**：[pkg/desktop_ui/native.m](../pkg/desktop_ui/native.m) 导出 `pinshot_ui_post_wakeup()`，由热键（[pkg/hotkey/native.m](../pkg/hotkey/native.m)）、托盘/设置事件与 [pkg/launch/launch_native.c](../pkg/launch/launch_native.c) 的私有串行 GCD 读监听源统一投递 `NSEventTypeApplicationDefined` 唤醒哨兵；主循环与编辑器默认 `set_idle_wait_ms(2000)`，延时倒计时期间动态切回 `50` ms，空闲 0 贴图时跳过 `sync_pinch` 分配。
+
+### 阶段 B0 决策闸门实测（同二进制常驻壳 vs 弱链接 vs 拉起耗时）
+
+在 macOS 27.3.1（arm64）下使用独立临时探针（各 5 轮，1.5s RunLoop，不触碰真实截屏与剪贴板）实测：
+
+| 方案 | 含 `NSStatusItem` `phys_footprint` 中位（范围） | 无 `NSStatusItem` `phys_footprint` 中位 |
+| --- | ---: | ---: |
+| V1 最小链接（AppKit/Foundation/Carbon/CG/SM） | **10.92 MiB**（10.91–11.03） | 6.14 MiB |
+| V2 同二进制全框架强链接（含 SCK/Metal/ImageIO 等） | **10.97 MiB**（10.89–11.00） | 6.03 MiB |
+| V3 同二进制弱链接 SCK/Metal | **10.94 MiB**（10.84–10.95） | 6.13 MiB |
+
+- `posix_spawn` 拉起 V2 全框架二进制（12 轮汇总）：进入 `main()` 中位 **6.14 ms**（4.59–10.91 ms）；`[NSApplication sharedApplication]` + `MTLCreateSystemDefaultDevice()` 就绪中位 **42.72 ms**（40.69–65.06 ms）；打包 `Pinshot --help` 热缓存退出中位 **5.40 ms**（首次冷页缓存 492.3 ms）。
+- 结论：同二进制强链接常驻壳即可稳定在 **~11 MiB**（远低于 15 MiB 闸门），无需 `-weak_framework` 或拆分双二进制，完整保留 `local.pinshot` 签名与 TCC 屏幕录制权限归属。
+
+### 阶段 B：常驻壳与 20 秒热保活 Worker 分离
+
+- **角色拆分**：独立常驻模式进入轻量 `run_shell`（[pinshot/main.blood](../pinshot/main.blood)），仅通过 [pkg/desktop_ui/native.m](../pkg/desktop_ui/native.m) 的 `pinshot_ui_app_wait` 在原生 AppKit RunLoop 阻塞等待，不初始化 `ui.app.Runner`、Metal、ScreenCaptureKit 或偏好窗；按需通过 [pkg/launch/worker_native.c](../pkg/launch/worker_native.c) `posix_spawn` 拉起同可执行文件 `--worker` 执行截图、编辑、贴图、剪贴板、保存与偏好设置窗。
+- **20 秒热保活与自动回收**：Worker 在 0 贴图 ∧ 无编辑会话 ∧ 无排队命令 ∧ 偏好窗已关闭（`pinshot_ui_settings_is_open() == 0`）后开始 20 秒（可通过 `--idle-ms` 配置）热保活计时；期间连续触发零冷启动，超时后调用 `worker_stop_idle()` 优雅退出，由操作系统 100% 回收全部框架与堆碎片。
+- **自动化验证与实测结果**：
+  - `spikes/launch/worker-self-test.sh`：通过冷启动排队与重复 Capture 合并、存活复用、双向 `ctrl.sock` RPC（快捷键冲突回传/Toast/偏好同步）、`SIGKILL` 崩溃自愈与优雅关停。
+  - `scripts/check-shell-worker.sh`：在隔离临时目录运行打包 `build/Pinshot.app/Contents/MacOS/Pinshot --worker --idle-ms 600`，确认创建 `worker.sock`、拒绝非同可执行文件调用方（`ERR unauthorized`）、空闲超时后退出码 `0` 并清理套接字。
+  - `build/measure` 实测打包 `Pinshot --worker --idle-ms 6200`（5 样本，无窗口打开）：`phys_footprint` **2.73 MiB**，RSS **10.75 MiB**，空闲 CPU **0.00%–0.01%**，到期退出码 `0`。
+  - `scripts/verify.sh`（167 项 Blood 测试、0 lint 告警、全部原生离线检查与打包签名）、`integrations/tinycast/verify.sh` 与 `scripts/check-session.sh` 全部通过。
+- **未覆盖项（需真机人工安装验收）**：将最新 `build/Pinshot.app` 安装到 `/Applications/Pinshot.app` 后的真实 TCC 屏幕录制授权延续性、连续 10 轮真实截图→标注→复制→等待 20s 回收后的 Shell `phys_footprint`/`vmmap`、系统级全局实体按键触发、多屏/全屏空间与真实偏好设置窗交互。另记录 `scripts/check-hotkeys.sh` 因历史 `KeySpec` 迁移后探针仍发送 ASCII 字母 ID（与本轮改动无关）存在既有失败，待后续单独同步。

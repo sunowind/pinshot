@@ -192,6 +192,11 @@ pub service Native default Native.Live {
     fn tray_hide()
     /// Non-blocking dequeue of one `EVENT_*` action, or `EVENT_NONE`.
     fn poll() -> i32
+    /// Waits up to `timeout_ms` milliseconds (negative waits indefinitely) for
+    /// native application events, dispatching them before returning.
+    fn app_wait(timeout_ms: i32)
+    /// Returns 1 while the native settings window is open and visible, else 0.
+    fn settings_is_open() -> i32
     /// Capture shortcut pending confirmation after `EVENT_APPLY_HOTKEYS`.
     fn pending_capture_spec() -> i32
     /// Clipboard shortcut pending confirmation after `EVENT_APPLY_HOTKEYS`.
@@ -229,6 +234,8 @@ pub extern service NativeSys {
     fn tray_sync(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) = "pinshot_ui_tray_sync"
     fn tray_hide() = "pinshot_ui_tray_hide"
     fn poll() -> i32 = "pinshot_ui_poll"
+    fn app_wait(timeout_ms: i32) = "pinshot_ui_app_wait"
+    fn settings_is_open() -> i32 = "pinshot_ui_settings_is_open"
     fn pending_capture_spec() -> i32 = "pinshot_ui_pending_capture_spec"
     fn pending_clipboard_spec() -> i32 = "pinshot_ui_pending_clipboard_spec"
     fn settings_open(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) = "pinshot_ui_settings_open"
@@ -256,6 +263,14 @@ pub layer Native.Live: Native needs { NativeSys } {
 
     fn poll() -> i32 {
         NativeSys.poll()
+    }
+
+    fn app_wait(timeout_ms: i32) {
+        NativeSys.app_wait(timeout_ms)
+    }
+
+    fn settings_is_open() -> i32 {
+        NativeSys.settings_is_open()
     }
 
     fn pending_capture_spec() -> i32 {
@@ -323,6 +338,8 @@ priv struct MemoryState {
     priv tray_visible: bool,
     priv tray_sync_count: u64,
     priv tray_hide_count: u64,
+    priv app_wait_count: u64,
+    priv last_app_wait_ms: i32,
     priv settings_visible: bool,
     priv settings_open_count: u64,
     priv settings_close_count: u64,
@@ -348,6 +365,8 @@ priv fn empty_memory_state() -> MemoryState {
         tray_visible: false,
         tray_sync_count: 0u64,
         tray_hide_count: 0u64,
+        app_wait_count: 0u64,
+        last_app_wait_ms: 0i32,
         settings_visible: false,
         settings_open_count: 0u64,
         settings_close_count: 0u64,
@@ -389,6 +408,10 @@ pub service MemoryCtrl {
     fn tray_sync_count() -> u64
     /// Number of `tray_hide` calls.
     fn tray_hide_count() -> u64
+    /// Number of `app_wait` calls.
+    fn app_wait_count() -> u64
+    /// Last timeout in milliseconds passed to `app_wait`.
+    fn last_app_wait_ms() -> i32
     /// Last capture shortcut passed to `tray_sync`.
     fn tray_capture_spec() -> i32
     /// Last clipboard shortcut passed to `tray_sync`.
@@ -454,6 +477,17 @@ pub layer Native.Memory: Native, MemoryCtrl {
                 st.events.try_remove(0) ?? EVENT_NONE
             }
         }
+    }
+
+    fn app_wait(timeout_ms: i32) {
+        state.with_mutex { mut st =>
+            st.app_wait_count += 1u64
+            st.last_app_wait_ms = timeout_ms
+        }
+    }
+
+    fn settings_is_open() -> i32 {
+        state.with_mutex { mut st => if st.settings_visible { 1i32 } else { 0i32 } }
     }
 
     fn pending_capture_spec() -> i32 {
@@ -576,6 +610,14 @@ pub layer Native.Memory: Native, MemoryCtrl {
 
     fn tray_hide_count() -> u64 {
         state.with_mutex { mut st => st.tray_hide_count }
+    }
+
+    fn app_wait_count() -> u64 {
+        state.with_mutex { mut st => st.app_wait_count }
+    }
+
+    fn last_app_wait_ms() -> i32 {
+        state.with_mutex { mut st => st.last_app_wait_ms }
     }
 
     fn tray_capture_spec() -> i32 {

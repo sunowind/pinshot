@@ -13,6 +13,8 @@ Package {
             "pinshot_ui_tray_sync",
             "pinshot_ui_tray_hide",
             "pinshot_ui_poll",
+            "pinshot_ui_app_wait",
+            "pinshot_ui_settings_is_open",
             "pinshot_ui_pending_capture_spec",
             "pinshot_ui_pending_clipboard_spec",
             "pinshot_ui_settings_open",

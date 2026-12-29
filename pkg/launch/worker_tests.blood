@@ -1,0 +1,50 @@
+namespace launch.worker_tests
+
+test "worker command and control event constants match the wire protocol" {
+    assert launch.WORKER_CMD_NONE == 0i32
+    assert launch.WORKER_CMD_CAPTURE == 1i32
+    assert launch.WORKER_CMD_PIN_CLIPBOARD == 2i32
+    assert launch.WORKER_CMD_CAPTURE_FULLSCREEN == 3i32
+    assert launch.WORKER_CMD_OPEN_SETTINGS == 4i32
+    assert launch.WORKER_CMD_OPEN_SETTINGS_CONFLICT == 5i32
+    assert launch.WORKER_CMD_PREFS_SYNC == 6i32
+    assert launch.WORKER_CMD_SWITCH_COMMAND == 7i32
+    assert launch.WORKER_CMD_SHUTDOWN == 8i32
+
+    assert launch.CTRL_EVT_NONE == 0i32
+    assert launch.CTRL_EVT_WORKER_READY == 1i32
+    assert launch.CTRL_EVT_WORKER_EXITED == 2i32
+    assert launch.CTRL_EVT_APPLY_HOTKEYS == 3i32
+    assert launch.CTRL_EVT_SWITCH_COMMAND == 4i32
+    assert launch.CTRL_EVT_SWITCH_STANDALONE == 5i32
+    assert launch.CTRL_EVT_PREFS_SYNC == 6i32
+    assert launch.CTRL_EVT_TOAST == 7i32
+    assert launch.CTRL_EVT_QUIT == 8i32
+    assert launch.CTRL_EVT_RELAUNCH == 9i32
+}
+
+test "native worker bridge rejects invalid arguments and stopped calls safely" {
+    provide { launch.WorkerNative } {
+        assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_NONE, 0i32) < 0i32
+        assert launch.WorkerNative.shell_worker_send(-1i32, 0i32) < 0i32
+        assert launch.WorkerNative.shell_worker_send(9i32, 0i32) < 0i32
+        assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, 0i32) < 0i32
+
+        assert launch.WorkerNative.worker_ctrl_call(launch.CTRL_EVT_NONE, 0i32, 0i32) < 0i32
+        assert launch.WorkerNative.worker_ctrl_call(99i32, 0i32, 0i32) < 0i32
+        assert launch.WorkerNative.worker_ctrl_call(launch.CTRL_EVT_APPLY_HOTKEYS, 0i32, 0i32) < 0i32
+
+        assert launch.WorkerNative.shell_ctrl_poll() == 0i32
+        assert launch.WorkerNative.shell_ctrl_arg1() == 0i32
+        assert launch.WorkerNative.shell_ctrl_arg2() == 0i32
+        assert launch.WorkerNative.shell_worker_alive() == 0i32
+        assert launch.WorkerNative.worker_poll() == 0i32
+        assert launch.WorkerNative.worker_stop_idle() == 1i32
+
+        launch.WorkerNative.shell_ctrl_reply(1i32)
+        launch.WorkerNative.shell_worker_shutdown(0i32)
+        launch.WorkerNative.shell_ctrl_stop()
+        launch.WorkerNative.worker_stop()
+        assert launch.WorkerNative.shell_worker_alive() == 0i32
+    }
+}

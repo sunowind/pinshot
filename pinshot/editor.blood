@@ -1021,7 +1021,7 @@ fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     })
 }
 
-fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
+fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
     let w = WIDTH.to_u64() * 2
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
@@ -1030,7 +1030,7 @@ fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, u
 }
 
 fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
     apply_prefs(mut s, shell.prefs)
     let raw_prefs = desktop_ui.Native.prefs_load()
     if (raw_prefs & desktop_ui.PREFS_VALID) == 0i32 {
@@ -1131,13 +1131,13 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
             let done = save_editor(mut s) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: save failed. Retry or cancel.")
-                    desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+                    show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
                     s.failed = true
                     false
                 }
             }
             if done {
-                desktop_ui.Native.toast(desktop_ui.TOAST_SAVED)
+                show_toast(shell, desktop_ui.TOAST_SAVED)
                 return .None
             }
             let _ = r.with_window(1, |mut sh| {
@@ -1159,14 +1159,14 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
             let result = finish_editor(s, ox, oy) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: export failed. Retry or cancel.")
-                    if copying { desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED) }
+                    if copying { show_toast(shell, desktop_ui.TOAST_COPY_FAILED) }
                     s.output = .None
                     s.failed = true
                     r.invalidate_all()
                     continue
                 }
             }
-            if copying { desktop_ui.Native.toast(desktop_ui.TOAST_COPIED) }
+            if copying { show_toast(shell, desktop_ui.TOAST_COPIED) }
             return move result
         }
     }
@@ -1174,7 +1174,7 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
 }
 
 fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
     let w = frame.width.to_u64()
     let h = frame.height.to_u64()
     s.snap_frame = .Some(move frame)
@@ -1201,10 +1201,10 @@ fn screen_editor_dims(px_w: u32, px_h: u32, x: i64, y: i64, width: i64, height: 
 }
 
 fn edit_screen_native_with_mode(move screen: capture.NativeScreen, fullscreen_preselect: bool, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
     let .Some(s) = screen_editor_dims(screen.pixel_width, screen.pixel_height, screen.x, screen.y, screen.width, screen.height, screen.windows.view_of()) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
-        desktop_ui.Native.toast(desktop_ui.TOAST_CAPTURE_FAILED)
+        show_toast(shell, desktop_ui.TOAST_CAPTURE_FAILED)
         return .None
     }
     s.native_handle = screen.handle

@@ -261,6 +261,50 @@ test "prefs bitfield encodes and decodes cleanly with default fallback" {
     assert desktop_ui.decode_prefs(bits) == custom
 }
 
+test "memory app wait counts calls and records timeout" {
+    provide { desktop_ui.Native.Memory } {
+        assert desktop_ui.MemoryCtrl.app_wait_count() == 0u64
+        assert desktop_ui.MemoryCtrl.last_app_wait_ms() == 0i32
+
+        desktop_ui.Native.app_wait(50i32)
+        assert desktop_ui.MemoryCtrl.app_wait_count() == 1u64
+        assert desktop_ui.MemoryCtrl.last_app_wait_ms() == 50i32
+
+        desktop_ui.Native.app_wait(-1i32)
+        assert desktop_ui.MemoryCtrl.app_wait_count() == 2u64
+        assert desktop_ui.MemoryCtrl.last_app_wait_ms() == -1i32
+
+        desktop_ui.Native.app_wait(0i32)
+        assert desktop_ui.MemoryCtrl.app_wait_count() == 3u64
+        assert desktop_ui.MemoryCtrl.last_app_wait_ms() == 0i32
+
+        desktop_ui.MemoryCtrl.reset()
+        assert desktop_ui.MemoryCtrl.app_wait_count() == 0u64
+        assert desktop_ui.MemoryCtrl.last_app_wait_ms() == 0i32
+    }
+}
+
+test "memory settings_is_open tracks visibility across open and close" {
+    provide { desktop_ui.Native.Memory } {
+        assert desktop_ui.Native.settings_is_open() == 0i32
+
+        desktop_ui.Native.settings_open(
+            desktop_ui.DEFAULT_CAPTURE_SPEC,
+            desktop_ui.DEFAULT_CLIPBOARD_SPEC,
+            1i32,
+            0i32,
+        )
+        assert desktop_ui.Native.settings_is_open() == 1i32
+
+        desktop_ui.Native.settings_close()
+        assert desktop_ui.Native.settings_is_open() == 0i32
+        assert desktop_ui.MemoryCtrl.settings_close_count() == 1u64
+
+        desktop_ui.MemoryCtrl.reset()
+        assert desktop_ui.Native.settings_is_open() == 0i32
+    }
+}
+
 test "memory prefs relaunch and quick save actions stay pure" {
     provide { desktop_ui.Native.Memory } {
         let p = desktop_ui.Prefs { window_snap: false, quick_save: true, default_tool: 3i32 }

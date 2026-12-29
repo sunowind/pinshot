@@ -8,7 +8,14 @@ Package {
         symbols: [
             "pinshot_launch_start", "pinshot_launch_poll",
             "pinshot_launch_reply", "pinshot_launch_stop", "pinshot_launch_stop_idle",
+            "pinshot_shell_ctrl_start", "pinshot_shell_ctrl_stop",
+            "pinshot_shell_worker_send", "pinshot_shell_worker_alive",
+            "pinshot_shell_worker_shutdown", "pinshot_shell_ctrl_poll",
+            "pinshot_shell_ctrl_arg1", "pinshot_shell_ctrl_arg2",
+            "pinshot_shell_ctrl_reply", "pinshot_worker_start",
+            "pinshot_worker_poll", "pinshot_worker_stop_idle",
+            "pinshot_worker_stop", "pinshot_worker_ctrl_call",
         ]
-        macos: Link { c_sources: ["launch_native.c"] }
+        macos: Link { c_sources: ["launch_native.c", "worker_native.c"] }
     }
 }

@@ -19,6 +19,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphi
     -framework ImageIO scripts/check-png.m -o build/check-png
 build/check-png
 spikes/launch/self-test.sh
+spikes/launch/worker-self-test.sh
 scripts/check-launch.sh
 scripts/check-mode-prefs.sh
 pkg/hotkey/check-native-stub.sh
@@ -31,3 +32,4 @@ status=0
 invalid=$("$bin" --unknown 2>&1) || status=$?
 [[ "$status" == 64 && "$invalid" == "$usage" ]]
 echo "ok: packaged startup help and unknown command"
+scripts/check-shell-worker.sh "$bin"

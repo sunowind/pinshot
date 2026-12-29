@@ -170,3 +170,51 @@ test "apply_prefs configures editor defaults and quick save bypasses dialog" {
         assert desktop_ui.MemoryCtrl.quick_save_count() == 1u64
     }
 }
+
+test "worker startup flags parse idle timeout, directory and reject malformed arguments" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.push_arg("--worker")
+        assert startup() == .Worker { idle_ms: DEFAULT_WORKER_IDLE_MS }
+        assert worker_dir_from_env() == ""
+
+        std.sys.Env.Test.push_arg("--idle-ms")
+        std.sys.Env.Test.push_arg("500")
+        assert startup() == .Worker { idle_ms: 500i32 }
+
+        std.sys.Env.Test.push_arg("--worker-dir")
+        std.sys.Env.Test.push_arg("/tmp/pinshot-test")
+        assert startup() == .Worker { idle_ms: 500i32 }
+        assert worker_dir_from_env() == "/tmp/pinshot-test"
+
+        // Clamps below minimum and rejects duplicate/unknown flags.
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--worker")
+        std.sys.Env.Test.push_arg("--idle-ms")
+        std.sys.Env.Test.push_arg("1")
+        assert startup() == .Worker { idle_ms: 50i32 }
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--worker")
+        std.sys.Env.Test.push_arg("--idle-ms")
+        std.sys.Env.Test.push_arg("0")
+        assert startup() == .Invalid
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--worker")
+        std.sys.Env.Test.push_arg("--unknown")
+        assert startup() == .Invalid
+    }
+}
+
+test "should_run_shell selects persistent Shell for standalone modes and ephemeral Worker for command mode" {
+    let saved_standalone: i32 = 88 * 256 + 86
+    let saved_command: i32 = 0 - saved_standalone
+    assert should_run_shell(.Default, saved_command)
+    assert should_run_shell(.Standalone { keys: 3 }, saved_command)
+    assert should_run_shell(.Capture, saved_standalone)
+    assert should_run_shell(.Clipboard, saved_standalone)
+    assert !should_run_shell(.Capture, saved_command)
+    assert !should_run_shell(.Clipboard, saved_command)
+    assert !should_run_shell(.Command, saved_standalone)
+    assert !should_run_shell(.Worker { idle_ms: 20000i32 }, saved_standalone)
+}

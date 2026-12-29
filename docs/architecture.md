@@ -38,15 +38,18 @@
 
 依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`edit`、`pin`、`pinclip` 声明 `caps: []`，`capture` 声明 `caps: [.Stdio]`，`launch` 通过 FFI 处理本机进程通信，`hotkey` 通过 FFI 调用 Carbon，入口包使用 `.Env`、`.Stdio`、`.Fs`。
 
-当前产品包含五处最小 Objective-C 原生桥（均使用 `-fobjc-arc`）：
+当前产品包含六处最小 Objective-C/C 原生桥（Objective-C 均使用 `-fobjc-arc`）：
 
 - `pkg/pin/native.m`：弹出贴图右键菜单，拖动时读取 AppKit 屏幕鼠标坐标，避免窗口跟随后本地坐标回授滞后；并将 Blood v0.0.26 未处理的 `NSEventTypeMagnify` 触控板捏合转换为 `EV_SCROLL` 送入滚轮路径（真机触控板方向与灵敏度待验）。
-- `pkg/capture/screen.m`：通过 `ScreenCaptureKit` 截取鼠标所在显示器的单帧并转为打包 RGBA8（真机授权与多屏待验）。
-- `pinshot/text.m`：通过 `CoreText` / `CoreGraphics` 栅格化单行中英文标注，使预览纹理与导出合成共用同一位图。
-- `pinshot/styles.m`：通过 `NSUserDefaults` 标准偏好域读写工具样式预设编号与模式偏好 `PinshotLaunchKeysV1`，CLI 与 Launch Services 共用 bundle `local.pinshot` 域。
-- `pkg/hotkey/native.m`：通过 Carbon `RegisterEventHotKey` 注册 ⌘⇧+字母全局快捷键，使用应用事件处理器抑制长按重复并排队；冲突时回退并保留旧配置（不申请辅助功能或输入监控权限）。
+- `pkg/capture/screen.m`：通过 `ScreenCaptureKit` 截取鼠标所在显示器的单帧并直接光栅化到匿名 `mmap` 缓冲（立即 `CGImageRelease`），提供零拷贝外部纹理上传（`blood_ui_upload_external_pixels`）、按选区裁剪与边缘梯度吸附；退出编辑器时 `munmap` 立即归还内核。
+- `pkg/pinclip/png_native.m`：通过 Apple `ImageIO`（`CGImageDestinationCreateWithDataConsumer` + 可增长 `mmap` 缓冲）将直通 RGBA8/RGB8 零拷贝编码为 PNG，避免大块 `malloc` 滞留。
+- `pkg/desktop_ui/native.m`：提供菜单栏 `NSStatusItem`、非激活 Toast、偏好设置窗（运行在 Worker 内）、`pinshot_ui_post_wakeup` 事件驱动唤醒哨兵、`pinshot_ui_app_wait` 原生 RunLoop 等待及跨进程 `NSUserDefaults` 刷新。
+- `pinshot/text.m` / `pinshot/styles.m`：`CoreText` / `CoreGraphics` 单行中英文标注栅格化，以及通过 `NSUserDefaults.standardUserDefaults` 读写样式与模式偏好。
+- `pkg/hotkey/native.m`：通过 Carbon `RegisterEventHotKey` 注册全局快捷键，使用应用事件处理器抑制长按重复、排队并触发唤醒哨兵；冲突时回退并保留旧配置（不申请辅助功能或输入监控权限）。
 
-跨进程通道 `pkg/launch/launch_native.c` 为 C 桥：按用户私有目录维护单实例锁与 Unix 域套接字，校验对端同 UID 与解析后的可执行路径一致，固定命令 1..4 或两个字母键；`pinshot/mode.blood` 负责模式切换与快捷键偏好符号约定，`pinshot/session.blood` 让贴图 Runner 与编辑器 Runner 共用接收逻辑。模式偏好使用 `NSUserDefaults.standardUserDefaults`，避免将应用自身 bundle 标识当作 suite 名而无法持久化。
+跨进程与进程分离通道位于 `pkg/launch/`（纯 C，零 AppKit 依赖）：
+- `pkg/launch/launch_native.c`：按用户私有目录维护单实例锁与对外 `launch.sock`，校验对端同 UID 与解析后的可执行路径一致，并通过私有关联 GCD 读监听源触发 `pinshot_ui_post_wakeup`。
+- `pkg/launch/worker_native.c`：负责独立常驻模式下的 **Shell + 短生命周期 Worker** 分离架构。同二进制常驻壳（`run_shell`）仅持有 `launch.sock`、`ctrl.sock`、`NSStatusItem` 与 Carbon 热键，在原生 AppKit RunLoop 阻塞等待（~11 MiB，~0% CPU）；按需 `posix_spawn` 同路径 `Pinshot --worker`（持有 `worker.sock`）承载 ScreenCaptureKit、Metal 编辑器、贴图与偏好设置窗。Worker 在 0 贴图、无活动编辑、无排队命令且偏好窗关闭后热保活 20 秒即优雅退出，由操作系统彻底回收重型框架与堆碎片；命令模式（`--command` / Tinycast）在无常驻壳时继续作为单次短生命周期进程运行。
 
 ## 需要先约定的行为
 

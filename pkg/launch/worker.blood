@@ -1,0 +1,68 @@
+/// Shell/Worker process supervisor and bidirectional peer-verified IPC.
+/// Shell owns ctrl.sock and supervises one Worker process; Worker owns worker.sock.
+/// Only fixed integer command/event codes cross either socket.
+namespace launch
+
+pub const WORKER_CMD_NONE: i32 = 0i32
+pub const WORKER_CMD_CAPTURE: i32 = 1i32
+pub const WORKER_CMD_PIN_CLIPBOARD: i32 = 2i32
+pub const WORKER_CMD_CAPTURE_FULLSCREEN: i32 = 3i32
+pub const WORKER_CMD_OPEN_SETTINGS: i32 = 4i32
+pub const WORKER_CMD_OPEN_SETTINGS_CONFLICT: i32 = 5i32
+pub const WORKER_CMD_PREFS_SYNC: i32 = 6i32
+pub const WORKER_CMD_SWITCH_COMMAND: i32 = 7i32
+pub const WORKER_CMD_SHUTDOWN: i32 = 8i32
+
+pub const CTRL_EVT_NONE: i32 = 0i32
+pub const CTRL_EVT_WORKER_READY: i32 = 1i32
+pub const CTRL_EVT_WORKER_EXITED: i32 = 2i32
+pub const CTRL_EVT_APPLY_HOTKEYS: i32 = 3i32
+pub const CTRL_EVT_SWITCH_COMMAND: i32 = 4i32
+pub const CTRL_EVT_SWITCH_STANDALONE: i32 = 5i32
+pub const CTRL_EVT_PREFS_SYNC: i32 = 6i32
+pub const CTRL_EVT_TOAST: i32 = 7i32
+pub const CTRL_EVT_QUIT: i32 = 8i32
+pub const CTRL_EVT_RELAUNCH: i32 = 9i32
+
+/// Native bridge for Shell supervision and Worker IPC. Both sockets live in the
+/// same private per-user directory as launch.sock and verify peer UID plus
+/// resolved executable path on both ends.
+pub extern service WorkerNative {
+    /// Prepares the private directory and binds `<dir>/ctrl.sock`. Returns 1 on
+    /// success, negative on setup/path failure.
+    fn shell_ctrl_start(dir: [u8]) -> i32 = "pinshot_shell_ctrl_start"
+    /// Tears down ctrl.sock (inode-verified), connections and proc-exit watcher.
+    fn shell_ctrl_stop() = "pinshot_shell_ctrl_stop"
+    /// Sends a fixed command to the Worker, spawning `--worker` when needed.
+    /// Returns 1 when queued/delivered, 0 for no-op shutdown/prefs/switch without
+    /// a live Worker, and negative on invalid arguments or IPC failure.
+    fn shell_worker_send(cmd: i32, idle_ms: i32) -> i32 = "pinshot_shell_worker_send"
+    /// Returns 1 while a supervised Worker process exists, else 0.
+    fn shell_worker_alive() -> i32 = "pinshot_shell_worker_alive"
+    /// Sends SHUTDOWN when ready and waits up to `timeout_ms` for clean exit,
+    /// escalating to SIGTERM/SIGKILL and reaping if needed.
+    fn shell_worker_shutdown(timeout_ms: i32) = "pinshot_shell_worker_shutdown"
+    /// Non-blocking Shell event pump: accepts control RPCs, handles READY,
+    /// reaps exited Workers and returns the next `CTRL_EVT_*` or 0.
+    fn shell_ctrl_poll() -> i32 = "pinshot_shell_ctrl_poll"
+    /// First integer argument of the currently surfaced control event.
+    fn shell_ctrl_arg1() -> i32 = "pinshot_shell_ctrl_arg1"
+    /// Second integer argument of the currently surfaced control event.
+    fn shell_ctrl_arg2() -> i32 = "pinshot_shell_ctrl_arg2"
+    /// Replies `OK <code>` to the surfaced control RPC and closes its connection.
+    fn shell_ctrl_reply(code: i32) = "pinshot_shell_ctrl_reply"
+    /// Prepares the private directory, binds `<dir>/worker.sock` and best-effort
+    /// sends `READY <pid>` to ctrl.sock. Returns 1 on success, negative on failure.
+    fn worker_start(dir: [u8]) -> i32 = "pinshot_worker_start"
+    /// Non-blocking Worker command pump. Returns the next queued
+    /// `WORKER_CMD_*` or 0.
+    fn worker_poll() -> i32 = "pinshot_worker_poll"
+    /// Stops and unlinks worker.sock (and returns 1) only when no connection is
+    /// reading and no command is queued; otherwise returns 0.
+    fn worker_stop_idle() -> i32 = "pinshot_worker_stop_idle"
+    /// Idempotently stops the Worker listener and removes worker.sock.
+    fn worker_stop() = "pinshot_worker_stop"
+    /// Synchronous Worker → Shell control RPC; returns the Shell reply code or
+    /// -1 on transport/protocol failure.
+    fn worker_ctrl_call(evt: i32, arg1: i32, arg2: i32) -> i32 = "pinshot_worker_ctrl_call"
+}
