@@ -2,11 +2,12 @@
 
 2026-12-29 · Apple Silicon，macOS 27.3.1，Blood 0.0.26
 
-## 菜单栏图标与关于页（本地构建）
+## 0.1.5（构建 6）菜单栏图标与关于页
 
-- `scripts/verify.sh` 通过，lint 零告警，243 项 Blood 测试通过（123 项执行，120 项缓存）。应用构建、签名校验与 Worker 隔离检查通过。
+- 升版后 `scripts/verify.sh` 通过，lint 零告警，243 项 Blood 测试通过（189 项执行，54 项缓存）。应用构建、签名校验与 Worker 隔离检查通过。
+- `scripts/install.sh --open` 从 0.1.4（构建 5）覆盖安装到 `/Applications/Pinshot.app`。安装后的版本、构建号和可执行文件与构建产物一致，严格签名校验通过，签名要求未变。新进程从安装目录启动并监听 `launch.sock` 和 `ctrl.sock`。
 - [菜单栏探针](../scripts/check-menu-bar.m) 确认状态菜单和应用菜单都保留「偏好设置」，没有「关于」或「检查更新」项，设置工具栏仍有「关于」页。独立设置进程切换图标后，常驻进程能读到变化。隐藏后重新启动不创建图标，再次用 `open` 打开临时应用收到一次打开设置的事件，恢复图标后菜单仍可用。
-- macOS 对临时应用输出了 `sandbox_extension_issue_file_to_process` 警告，探针断言均通过。未覆盖已安装应用、登录自启、实体快捷键或界面目视验收。
+- macOS 对临时应用输出了 `sandbox_extension_issue_file_to_process` 警告，探针断言均通过。安装后未实测图标开关、登录自启、实体快捷键、屏幕录制授权或界面显示。
 
 ## 0.1.4（构建 5）覆盖安装
 

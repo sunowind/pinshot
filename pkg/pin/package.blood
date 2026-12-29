@@ -1,7 +1,7 @@
 /// Pin windows, their state, gestures and copy intent. No process entry point.
 Package {
     name: "pin"
-    version: "0.1.4"
+    version: "0.1.5"
     caps: []
     ffi: Ffi { symbols: ["pinshot_context_menu", "pinshot_panel_visible", "pinshot_pointer", "pinshot_pinch_install", "pinshot_pinch_sync"], macos: Link { c_sources: ["native.m"], frameworks: ["AppKit"], c_flags: ["-fobjc-arc"] } }
     deps: [

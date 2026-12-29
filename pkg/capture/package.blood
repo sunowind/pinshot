@@ -1,7 +1,7 @@
 /// Single- and multi-display capture, selection geometry and packed RGBA8 crops.
 Package {
     name: "capture"
-    version: "0.1.4"
+    version: "0.1.5"
     caps: [.Stdio]
     ffi: Ffi {
         symbols: [

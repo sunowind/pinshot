@@ -6,7 +6,7 @@
 /// it never creates windows, menu bar items or system dialogs.
 Package {
     name: "desktop_ui"
-    version: "0.1.4"
+    version: "0.1.5"
     caps: []
     ffi: Ffi {
         symbols: [

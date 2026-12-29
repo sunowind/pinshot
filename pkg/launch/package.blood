@@ -1,7 +1,7 @@
 /// Launch request coordination: serial commands, request IDs and exit policy.
 Package {
     name: "launch"
-    version: "0.1.4"
+    version: "0.1.5"
     src: "."
     caps: []
     ffi: Ffi {
