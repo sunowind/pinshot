@@ -104,6 +104,50 @@ test "saved shortcuts survive command mode and malformed preferences use default
     assert saved_pair(0) == saved_pair(-2147483648i32)
 }
 
+test "saved shortcuts prefer a valid custom pair and fall back together" {
+    let legacy: i32 = 71 * 256 + 72
+    let f1 = hotkey.SPEC_VALID + 122i32
+    let opt_a = hotkey.SPEC_VALID + hotkey.MOD_OPT
+    let (cap, clip) = resolve_specs(f1, opt_a, 0 - legacy)
+    assert cap == f1 && clip == opt_a
+    for invalid in [0i32, f1] {
+        let (a, b) = resolve_specs(f1, invalid, 0 - legacy)
+        assert a == hotkey.spec_from_letter(71) && b == hotkey.spec_from_letter(72)
+    }
+    let (x, v) = resolve_specs(0, 0, -2147483648i32)
+    assert x == hotkey.DEFAULT_CAPTURE_SPEC && v == hotkey.DEFAULT_CLIPBOARD_SPEC
+}
+
+test "leaving the menu bar hides it once and returning restores the custom shortcuts" {
+    provide { desktop_ui.Native.Memory } {
+        let q = launch.new(.Standalone)
+        let shell = ShellState { capture_spec: hotkey.SPEC_VALID + 122i32, clipboard_spec: hotkey.SPEC_VALID + 120i32 }
+        sync_tray(q, mut shell)
+        q.mode = .Command
+        sync_tray(q, mut shell)
+        sync_tray(q, mut shell)
+        assert !shell.tray_active && !desktop_ui.MemoryCtrl.tray_visible()
+        assert desktop_ui.MemoryCtrl.tray_hide_count() == 1
+        q.mode = .Standalone
+        sync_tray(q, mut shell)
+        assert shell.tray_active && desktop_ui.MemoryCtrl.tray_visible()
+        assert desktop_ui.MemoryCtrl.tray_capture_spec() == shell.capture_spec
+        assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == shell.clipboard_spec
+    }
+}
+
+test "only recognized global shortcuts replace a pending delayed capture" {
+    let shell = ShellState { delay_deadline_ns: 42 }
+    assert hotkey_command(mut shell, hotkey.NONE) == launch.WORKER_CMD_NONE
+    assert hotkey_command(mut shell, 99) == launch.WORKER_CMD_NONE
+    assert shell.delay_deadline_ns == 42
+    assert hotkey_command(mut shell, hotkey.CAPTURE) == launch.WORKER_CMD_CAPTURE
+    assert shell.delay_deadline_ns == 0
+    shell.delay_deadline_ns = 84
+    assert hotkey_command(mut shell, hotkey.CLIPBOARD) == launch.WORKER_CMD_PIN_CLIPBOARD
+    assert shell.delay_deadline_ns == 0
+}
+
 test "shell events open settings, trigger capture/clipboard and quit cleanly" {
     provide { desktop_ui.Native.Memory, std.sys.Host } {
         let q = launch.new(.Standalone)

@@ -53,18 +53,16 @@ fn letter(arg: str) -> i32 {
 }
 
 fn load_saved_specs() -> (i32, i32) needs { ModeNative } {
-    let cap = ModeNative.load_capture_spec()
-    let clip = ModeNative.load_clipboard_spec()
+    resolve_specs(ModeNative.load_capture_spec(), ModeNative.load_clipboard_spec(), ModeNative.load())
+}
+
+// Restore shortcuts as a pair. A partial preference must never mix two generations.
+fn resolve_specs(cap: i32, clip: i32, legacy: i32) -> (i32, i32) {
     if hotkey.validate_specs(cap, clip) == hotkey.OK {
         return (cap, clip)
     }
-    let pair = saved_pair(ModeNative.load())
-    let a = hotkey.spec_from_letter(pair / 256)
-    let b = hotkey.spec_from_letter(pair % 256)
-    if hotkey.validate_specs(a, b) == hotkey.OK {
-        return (a, b)
-    }
-    (hotkey.DEFAULT_CAPTURE_SPEC, hotkey.DEFAULT_CLIPBOARD_SPEC)
+    let pair = saved_pair(legacy)
+    (hotkey.spec_from_letter(pair / 256), hotkey.spec_from_letter(pair % 256))
 }
 
 fn sync_tray(q: launch.State, mut shell: ShellState) needs { desktop_ui.Native } {

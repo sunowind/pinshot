@@ -319,12 +319,10 @@ fn run_shell(mode: Startup, code: i32, mut q: launch.State, mut shell: ShellStat
         if q.mode == .Standalone {
             for _ in 0..16 {
                 let hk = hotkey.Native.poll()
-                if hk == 0i32 { break }
-                shell.delay_deadline_ns = 0u64
-                if hk == 1i32 {
-                    let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_CAPTURE, DEFAULT_WORKER_IDLE_MS)
-                } else if hk == 2i32 {
-                    let _ = launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PIN_CLIPBOARD, DEFAULT_WORKER_IDLE_MS)
+                if hk == hotkey.NONE { break }
+                let cmd = hotkey_command(mut shell, hk)
+                if cmd != launch.WORKER_CMD_NONE {
+                    let _ = launch.WorkerNative.shell_worker_send(cmd, DEFAULT_WORKER_IDLE_MS)
                 }
             }
         }

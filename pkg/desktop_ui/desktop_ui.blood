@@ -32,7 +32,7 @@ pub const EVENT_OPEN_SETTINGS: i32 = 3i32
 pub const EVENT_QUIT: i32 = 4i32
 /// The settings window confirmed a new shortcut pair; read both pending specs.
 pub const EVENT_APPLY_HOTKEYS: i32 = 5i32
-/// The settings window switched to command / Tinycast mode.
+/// The settings window switched to command-line-only mode.
 pub const EVENT_SWITCH_COMMAND: i32 = 6i32
 /// The settings window switched to standalone menu bar mode.
 pub const EVENT_SWITCH_STANDALONE: i32 = 7i32

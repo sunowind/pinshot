@@ -56,11 +56,15 @@ expect_pref() {
 }
 
 run_helper initial 0 load
+run_helper initial-specs "0 0" load-specs
 run_helper save-positive 18248 save 18248
+run_helper save-specs "" save-specs
+run_helper standalone-specs "1007a 10400" load-specs
 expect_pref 18248
 run_helper load-positive 18248 load
 run_helper save-negative -18248 save -18248
 expect_pref -18248
 run_helper load-negative -18248 load
+run_helper command-specs "1007a 10400" load-specs
 
-echo "ok: real bundle persisted signed mode preferences across processes"
+echo "ok: real bundle persisted mode and both custom shortcuts across processes"

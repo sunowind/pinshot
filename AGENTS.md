@@ -4,11 +4,10 @@
 
 ## 文档索引
 
-- 当前阶段与交付计划：[docs/roadmap.md](docs/roadmap.md)
-- 分阶段功能迁移计划（M0–M5）：[docs/migration-plan.md](docs/migration-plan.md)
-- 原生实测数据（P5–P8）、启动方式与未覆盖项：[docs/native-validation.md](docs/native-validation.md)
-- 本地开发与试用入口：[README.md](README.md)
-- 历史归档：`docs/archive/`（初版 PRD、交互设计、P4 技术调研、架构提案与早期开发计划）
+- [使用、构建和项目结构](README.md)
+- [P8 待验收事项](docs/roadmap.md)
+- [当前验证、复现方式和已知边界](docs/native-validation.md)
+- [历史资料索引](docs/archive/README.md)，含已结束的功能迁移计划、原始路线图、分阶段实测与交互原型
 
 ## Blood 工具链与 Skill
 
@@ -22,9 +21,9 @@
 
 - **快速内循环**：修改 Blood 后先跑定向测试，如 `PATH="$PWD/.local-tools:$PATH" blood --frozen test <target>`。
 - **整合门禁**：运行 `scripts/verify.sh`（依次执行 `bootstrap.sh`、`blood pkg fetch`、`blood --frozen check/lint/test`、原生离线检查 `check-screen`/`check-text`/`check-png`、`spikes/launch` 自检、`check-launch`/`check-mode-prefs`/`hotkey` stub/`desktop_ui/check-native.sh`、`scripts/build.sh app`、启动参数与 `scripts/check-shell-worker.sh`）。
-- **仅打包**：`scripts/build.sh [app|focus]`，默认 `app` 生成 `build/Pinshot.app` 并执行 plist 校验与本地临时签名。
+- **仅打包**：`scripts/build.sh [app|focus]`，默认 `app` 生成 `build/Pinshot.app` 并执行 plist 校验与签名验证。签名身份选择见 [README](README.md)。
 - **焦点与内存探针**：`scripts/check-focus.sh [background|foreground]`。
-- 原生窗口与真实系统行为需单独验证，并在 `docs/native-validation.md` 记录启动方式、实测结果与未覆盖场景。
+- 原生窗口与真实系统行为需单独验证。快捷键探针用 `scripts/check-hotkeys.sh`，生成图窗口联调用 `scripts/check-session.sh`。在 `docs/native-validation.md` 记录实测结果，待验收场景维护在 `docs/roadmap.md`。
 
 ## 代码结构与原生桥接
 

@@ -30,6 +30,15 @@ pub fn receive(mut q: launch.State) -> u64 needs { launch.Native, hotkey.Native,
     count
 }
 
+fn hotkey_command(mut shell: ShellState, code: i32) -> i32 {
+    let .Some(action) = hotkey.action_from_poll(code) else { return launch.WORKER_CMD_NONE }
+    shell.delay_deadline_ns = 0
+    match action {
+        .Capture => launch.WORKER_CMD_CAPTURE
+        .Clipboard => launch.WORKER_CMD_PIN_CLIPBOARD
+    }
+}
+
 // Worker commands and desktop events use different numeric protocols.
 // Store the capture mode on the request so a later hotkey cannot replace it.
 fn worker_action(cmd: i32) -> Option<launch.Command> {

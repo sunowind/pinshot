@@ -1772,7 +1772,7 @@ static void pinshot_ui_add_cheatsheet_row(NSView *parent,
     NSView *mc = modeCard.contentView;
     [mc addSubview:pinshot_ui_section_label(@"运行模式与启动", NSMakeRect(16.0, 190.0, 240.0, 18.0))];
 
-    _modeSegmented = pinshot_ui_segmented(@[@"独立常驻", @"仅命令 / Tinycast"],
+    _modeSegmented = pinshot_ui_segmented(@[@"菜单栏常驻", @"仅命令行"],
                                           NSMakeRect(16.0, 152.0, 448.0, 28.0),
                                           self, @selector(modeChanged:));
     [mc addSubview:_modeSegmented];
@@ -2210,7 +2210,7 @@ willBeInsertedIntoToolbar:(BOOL)flag {
     self.modeSegmented.selectedSegment = self.standalone != 0 ? 0 : 1;
     self.modeHintLabel.stringValue = self.standalone != 0
         ? @"在菜单栏常驻，并通过全局快捷键随时截图、贴图与标注。"
-        : @"仅响应命令行 / Tinycast 请求，不在菜单栏常驻。";
+        : @"仅响应命令行请求，隐藏菜单栏图标并停用全局快捷键。";
 }
 
 - (void)refreshPermission {
