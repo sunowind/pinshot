@@ -1,55 +1,59 @@
 # Pinshot
 
-为 Apple Silicon Mac 做的轻量截图与贴图工具。打开 Pinshot 后，应用在后台常驻，默认显示菜单栏图标，全局快捷键在其他应用中也能使用。截图、标注和贴图都在本机完成，默认不保存历史。
+**English** · [简体中文](README.zh-CN.md)
 
-| 想做什么 | 默认操作 |
+Pinshot is a lightweight screenshot and annotation tool for Apple Silicon Macs. Capture a region, mark it up, and pin it above other windows for reference. Everything runs locally, and Pinshot keeps no screenshot history by default.
+
+Pinshot runs in the background and shows a menu bar icon by default. Its global shortcuts work even when another app has focus.
+
+| To | Default controls |
 | --- | --- |
-| 截图并复制 | ⌘⇧X 框选，直接拖动画框。双击选区、按回车或 ⌘C 复制 |
-| 把截图留在桌面 | 框选后按 ⌘P 或点「置顶」，保留剪贴板原内容 |
-| 把已有图片钉到桌面 | ⌘⇧V 从剪贴板贴图 |
-| 操作贴图 | 拖动移动，滚轮或捏合缩放，⌘0 复原，⌘C 复制原图，双击关闭 |
+| Capture and copy | Press ⌘⇧X and drag to select a region. Double-click the selection, press Return, or press ⌘C to copy. |
+| Pin a screenshot | Press ⌘P or click Pin (置顶) after selecting a region. Your clipboard stays unchanged. |
+| Pin an image from the clipboard | Press ⌘⇧V. |
+| Work with a pinned image | Drag to move, scroll or pinch to zoom, press ⌘0 to reset the zoom, ⌘C to copy at full resolution, or double-click to close. |
 
-首次截图需要 macOS 屏幕录制权限。点击菜单栏图标可截取区域、截取指针所在屏幕，或延时 3 秒、5 秒截图。在「偏好设置」中可录制快捷键、查看权限、设置登录自启与快速保存目录。快捷键冲突时请换用其他组合。
+macOS requires Screen Recording permission for your first capture. From the menu bar, you can capture a region, capture the display under the pointer, or start a 3- or 5-second timer. In Preferences (偏好设置), you can record shortcuts, check permissions, enable launch at login, and choose a quick-save folder. If a shortcut conflicts with another app, record a different combination.
 
-在「偏好设置 → 通用」开启「隐藏菜单栏图标」后，全局快捷键仍然可用，重启后也会保留选择。要恢复图标，在 Pinshot 运行时从 Finder 或 Spotlight 再次打开它，进入偏好设置并关闭该选项。版本和构建号可在「偏好设置 → 关于」查看。
+To hide the menu bar icon, open **Preferences → General** (偏好设置 → 通用) and enable **Hide menu bar icon** (隐藏菜单栏图标). Global shortcuts stay active, and the setting persists across restarts. To restore the icon, open Pinshot again from Finder or Spotlight while it’s running. This opens Preferences, where you can turn the setting off. Find the version and build number under **Preferences → About** (偏好设置 → 关于).
 
-## 构建与安装
+## Build and install
 
-需要 Apple Silicon、macOS 15+ 和 Xcode Command Line Tools 16.3+。在仓库根目录运行以下命令即可从源码试用。
+Requires Apple Silicon, macOS 15 or later, and Xcode Command Line Tools 16.3 or later. To try Pinshot from source, run these commands from the repository root.
 
 ```sh
 scripts/build.sh
 open build/Pinshot.app
 ```
 
-日常使用可运行 `scripts/install.sh --open`。它会重新构建、停止正在运行的已安装版本、替换 `/Applications/Pinshot.app` 并启动。请先处理尚未保存的贴图。省略 `--open` 可只安装。
+For everyday use, run `scripts/install.sh --open`. **Save any pinned images you want to keep first.** The script rebuilds Pinshot, stops the installed copy if it’s running, replaces `/Applications/Pinshot.app`, and launches it. Omit `--open` to install without launching.
 
-首次构建会下载并校验 Blood 0.0.26，安装到 `.local-tools/`，获取锁定依赖，并链接项目内的 Blood skill。构建脚本优先使用 `PINSHOT_CODESIGN_IDENTITY` 指定的签名身份，其次查找名称含 Pinshot 的身份或其他可用身份。没有可用身份时使用临时签名，重新安装后可能需要重新授权。
+The first build downloads and verifies Blood 0.0.26, installs it in `.local-tools/`, fetches the locked dependencies, and links the Blood skill into the project. The build script uses the signing identity specified by `PINSHOT_CODESIGN_IDENTITY` if set. Otherwise, it looks for an identity with Pinshot in its name, then falls back to any available identity. If none is available, it uses ad hoc signing. You may need to grant permissions again after reinstalling.
 
-## 截图和标注
+## Capture and annotate
 
-真实截图支持悬停选择窗口、单击吸附、Tab 切换候选和按住 Option 暂停边缘吸附。可跨屏框选，拖动边缘或手柄调整范围，按住空格拖动整个选区。移动选区时标注保留在原图位置。
+Hover over a window to preview its bounds, then click to snap the selection to it. Press Tab to cycle through candidates or hold Option to temporarily disable edge snapping. You can drag a selection across displays, resize it by dragging an edge or handle, or hold Space and drag to move it. Annotations stay anchored to the original image when the selection moves.
 
-| 工具 | 按键 |
+| Tools | Keys, in order |
 | --- | --- |
-| 选择、矩形、椭圆、直线、箭头 | V、R、O、L、A |
-| 画笔、荧光笔、脱敏、聚光灯高亮、放大镜 | P、M、B、H、G |
-| 序号、文字、取色器 | N、T、I |
+| Select, rectangle, ellipse, line, arrow | V, R, O, L, A |
+| Pen, highlighter, redaction, spotlight, magnifier | P, M, B, H, G |
+| Numbered marker, text, color picker | N, T, I |
 
-- 选中标注后可拖动、缩放、修改样式、用方向键微调或按 Delete 删除。⌘Z 撤销，⇧⌘Z 重做。颜色、粗细、字号等样式会保留到下次使用。
-- 文字输入时回车先确认文字，Esc 放弃当前输入，⌘C 只用于文字。取色器可复制十六进制或 RGB 色值。
-- ⌘S 保存 PNG，成功后结束编辑。快速保存会跳过对话框并给重名文件自动编号。取消或保存失败时可继续编辑。保存不改剪贴板。
-- 「取消」直接退出。Esc 先放弃当前操作或取消选择，再按退出。
+- **Edit** a selected annotation by dragging, resizing, or changing its style. Use the arrow keys to nudge it or Delete to remove it. Press ⌘Z to undo and ⇧⌘Z to redo. Pinshot remembers colors, stroke widths, and font sizes.
+- **Text and color** — While typing, Return commits the text, Esc discards the current input, and ⌘C copies only text. The color picker can copy hex or RGB values.
+- **Save** with ⌘S to export a PNG and finish editing. Quick save skips the dialog and numbers files to avoid name collisions. If you cancel or saving fails, the editor stays open. Saving leaves the clipboard unchanged.
+- **Cancel** exits immediately. Esc first cancels the current action or clears the selection. Press it again to exit.
 
-## 贴图
+## Pinned images
 
-按 ⌘P 置顶后，贴图获得焦点即可用 ⌘C 复制含标注的原分辨率图片。⌘+、⌘- 和 ⌘0 可缩放或恢复显示尺寸。⌘S 另存为 PNG 并保留窗口，Esc 或 ⌘W 关闭。右键也可复制、保存、复原或关闭。
+Press ⌘P to pin a capture. With the pinned image focused, press ⌘C to copy it at its original resolution, including annotations. Use ⌘+ and ⌘- to zoom, or ⌘0 to reset the zoom. Press ⌘S to save a PNG and keep the window open. Esc or ⌘W closes it. You can also right-click to copy, save, reset the zoom, or close.
 
-贴图获得焦点时按 ⌘N 再次截图。已有贴图会暂时隐藏，完成、取消或捕获失败后恢复。编辑期间再次请求截图会沿用当前编辑会话，贴图请求排队，轮到时才读取剪贴板。
+Press ⌘N with a pinned image focused to start another capture. Pinshot hides existing pins during capture and restores them when the capture finishes, is canceled, or fails. If you request another capture while editing, Pinshot reuses the active editor. Clipboard pin requests wait in a queue and read the clipboard only when their turn arrives.
 
-## 命令行与生成图演示
+## Command line and demos
 
-日常使用直接打开应用即可。脚本调用和开发调试可使用以下入口，每次只选一项。
+For everyday use, open the app normally. For scripts and development, choose one mode per invocation.
 
 ```sh
 open -g -n build/Pinshot.app --args --capture
@@ -57,30 +61,30 @@ open -g -n build/Pinshot.app --args --clipboard
 build/Pinshot.app/Contents/MacOS/Pinshot --help
 ```
 
-| 参数 | 行为 |
+| Argument | Behavior |
 | --- | --- |
-| 无参数 | 启动后台常驻模式，恢复上次快捷键，首次使用 ⌘⇧X 和 ⌘⇧V |
-| `--capture`、`--clipboard` | 请求区域截图或从系统剪贴板贴图 |
-| `--standalone` | 启用常驻和已保存的快捷键。可追加两个不同字母，例如 `--standalone G H` 设为 ⌘⇧G 和 ⌘⇧H |
-| `--command` | 切到「仅命令行」，隐藏菜单栏图标、释放快捷键，任务结束且无窗口时退出。下次无参数启动会恢复常驻 |
-| `--edit`、`--demo`、`--sample` | 分别用生成图演示交互编辑、双贴图和固定裁剪贴图。无需录屏权限，手动复制仍会写入系统剪贴板 |
+| No arguments | Run in the background with saved shortcuts. The initial defaults are ⌘⇧X and ⌘⇧V. |
+| `--capture`, `--clipboard` | Capture a region or pin an image from the system clipboard, respectively. |
+| `--standalone` | Run in the background with saved shortcuts. Optionally supply two distinct letters. For example, `--standalone G H` sets ⌘⇧G and ⌘⇧H. |
+| `--command` | Switch to command-only mode, hide the menu bar icon, and release global shortcuts. Exit when work is complete and no windows remain. Launch without arguments to resume background mode. |
+| `--edit`, `--demo`, `--sample` | Try the editor, two pinned images, or a pinned preset crop, respectively. These demos use generated images and require no Screen Recording permission. Manually copying still writes to the system clipboard. |
 
-同一路径的应用会将截图、贴图与模式切换请求发给运行中的实例。直接调用可执行文件时，后续进程返回 0 表示请求已接收，操作结果由主进程报告。投递失败返回 8，超时后先检查窗口状态，避免重复贴图。未知或多余参数返回 64。
+Launches from the same app path forward capture, pin, and mode changes to the running instance. When you invoke the executable directly, a forwarding process exits with code 0 once the request is accepted. The main process reports the outcome. Delivery failures return 8. After a timeout, check the open windows before retrying to avoid duplicate pins. Unknown or extra arguments return 64.
 
-## 开发与验证
+## Development and verification
 
-菜单栏进程负责全局快捷键和本机命令，按需启动同一可执行文件的 Worker 处理截图、编辑、贴图和设置窗口。常驻模式下 Worker 空闲约 2 秒后退出。
+The menu bar process handles global shortcuts and local commands. It launches the same executable as a worker on demand for capture, editing, pinned images, and preferences. In background mode, the worker exits after about two seconds of inactivity.
 
-| 路径 | 职责 |
+| Path | Responsibilities |
 | --- | --- |
-| [pinshot/](pinshot/) | 应用入口、事件循环、编辑器、文字与样式偏好 |
-| [capture](pkg/capture/) · [edit](pkg/edit/) | 多屏捕获、框选与吸附、标注、撤销重做和图像合成 |
-| [pin](pkg/pin/) · [pinclip](pkg/pinclip/) | 贴图交互、剪贴板与 PNG 读写 |
-| [launch](pkg/launch/) · [hotkey](pkg/hotkey/) · [desktop_ui](pkg/desktop_ui/) | 跨进程命令、快捷键、菜单栏、偏好设置与提示 |
-| [scripts/](scripts/) · [packaging/](packaging/) · [spikes/](spikes/) | 构建、验证、打包模板和独立探针 |
+| [pinshot/](pinshot/) | App entry point, event loop, editor, text handling, and style preferences |
+| [capture](pkg/capture/) · [edit](pkg/edit/) | Multi-display capture, selection and snapping, annotations, undo and redo, and image compositing |
+| [pin](pkg/pin/) · [pinclip](pkg/pinclip/) | Pinned window interactions, clipboard access, and PNG input and output |
+| [launch](pkg/launch/) · [hotkey](pkg/hotkey/) · [desktop_ui](pkg/desktop_ui/) | Interprocess commands, shortcuts, menu bar, preferences, and notifications |
+| [scripts/](scripts/) · [packaging/](packaging/) · [spikes/](spikes/) | Build and verification scripts, packaging templates, and standalone probes |
 
-运行 `scripts/verify.sh` 检查 Blood 代码、执行测试和原生探针，并构建应用、校验签名和启动行为。需桌面会话的探针和已知限制见[验证记录](docs/native-validation.md)。
+Run `scripts/verify.sh` to check and lint Blood code, run tests and native probes, build the app, and verify its signature and startup behavior. See the [validation notes](docs/native-validation.md) for probes that require a desktop session and for known limitations.
 
-[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 或提交 PR 时运行同一脚本，跳过仅修改 Markdown 或 `docs/` 的变更。也可在 Actions → Verify 中手动运行。CI 使用临时签名，不发布安装包。
+[GitHub Actions](.github/workflows/verify.yml) runs the same script on pushes to `main` and on pull requests. Changes limited to Markdown files or `docs/` are skipped. You can also start a run manually under **Actions → Verify**. CI uses ad hoc signing and does not publish installers.
 
-[当前验收计划](docs/roadmap.md) · [历史计划与原型](docs/archive/README.md) · [协作规则](AGENTS.md)
+Further reading in Chinese · [Acceptance checklist](docs/roadmap.md) · [Archived plans and prototypes](docs/archive/README.md) · [Contributor guidelines](AGENTS.md)
