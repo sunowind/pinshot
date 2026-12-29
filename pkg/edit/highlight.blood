@@ -1,0 +1,126 @@
+/// Spotlight highlight annotations: dim every pixel outside the union of all
+/// highlight rectangles exactly once, then leave highlighted regions untouched.
+namespace edit
+
+/// Default opaque-ish black dim strength (0..=255) stored in `Mark.param`.
+pub const HIGHLIGHT_DIM_ALPHA: u16 = 140u16
+
+/// Builds a normalized spotlight highlight rectangle with black dim `dim_alpha`.
+pub fn mark_highlight(x0: i64, y0: i64, x1: i64, y1: i64, dim_alpha: u16) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: 1u32,
+        arrow: false,
+        ink: .Red,
+        tile: .None,
+        kind: .Highlight,
+        param: if dim_alpha > 255u16 { 255u16 } else { dim_alpha },
+    }
+}
+
+/// Returns the clamped black dim alpha (`0..=255`) for a highlight mark.
+pub fn highlight_dim_alpha(m: Mark) -> u8 {
+    if m.param > 255u16 { 255u8 } else { m.param.to_u8() }
+}
+
+/// Composites translucent black `alpha` over one straight RGBA8 pixel.
+priv fn dim_pixel(mut dst: pinclip.RgbaImage, off: u64, alpha: u8) {
+    if alpha == 0u8 {
+        return
+    }
+    let sa: u64 = alpha.to_u64()
+    let inv: u64 = 255u64 - sa
+    let da: u64 = dst.pixels[off + 3u64].to_u64()
+    let den: u64 = sa * 255u64 + da * inv
+    let out_a: u8 = ((den + 127u64) / 255u64).to_u8()
+    let nr: u64 = dst.pixels[off].to_u64() * da * inv
+    let ng: u64 = dst.pixels[off + 1u64].to_u64() * da * inv
+    let nb: u64 = dst.pixels[off + 2u64].to_u64() * da * inv
+    dst.pixels[off] = ((nr + den / 2u64) / den).to_u8()
+    dst.pixels[off + 1u64] = ((ng + den / 2u64) / den).to_u8()
+    dst.pixels[off + 2u64] = ((nb + den / 2u64) / den).to_u8()
+    dst.pixels[off + 3u64] = out_a
+}
+
+priv fn dim_span(mut dst: pinclip.RgbaImage, y: i64, x0: i64, x1: i64, alpha: u8) -> bool {
+    if x1 <= x0 {
+        return false
+    }
+    let stride: u64 = dst.width.to_u64()
+    let row: u64 = y.to_u64() * stride
+    let px: i64 = x0
+    while px < x1 {
+        let off: u64 = (row + px.to_u64()) * 4u64
+        dim_pixel(mut dst, off, alpha)
+        px += 1i64
+    }
+    true
+}
+
+/// Dims every pixel of `dst` outside the union of `rects` exactly once with black
+/// at `dim_alpha`. Rectangles are normalized and clipped to `dst`. Returns `true`
+/// when at least one pixel was processed.
+pub fn highlight_dim(mut dst: pinclip.RgbaImage, rects: [Bounds], dim_alpha: u8) -> bool {
+    if dim_alpha == 0u8 || !check_dst(dst) {
+        return false
+    }
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let drew: bool = false
+    let py: i64 = 0i64
+    while py < img_h {
+        let active: Vec<Bounds> = Vec.new()
+        let i: u64 = 0u64
+        while i < rects.len() {
+            let r: Bounds = rects[i]
+            let rx0: i64 = std.num.min(r.x0, r.x1)
+            let rx1: i64 = std.num.max(r.x0, r.x1)
+            let ry0: i64 = std.num.min(r.y0, r.y1)
+            let ry1: i64 = std.num.max(r.y0, r.y1)
+            if py >= ry0 && py < ry1 {
+                let left: i64 = std.num.max(0i64, rx0)
+                let right: i64 = std.num.min(img_w, rx1)
+                if left < right {
+                    active.push(Bounds { x0: left, y0: py, x1: right, y1: py + 1i64 })
+                }
+            }
+            i += 1u64
+        }
+        // Insertion-sort merged row intervals by left edge.
+        let j: u64 = 1u64
+        while j < active.len() {
+            let key: Bounds = active[j]
+            let k: u64 = j
+            while k > 0u64 && active[k - 1u64].x0 > key.x0 {
+                active[k] = active[k - 1u64]
+                k -= 1u64
+            }
+            active[k] = key
+            j += 1u64
+        }
+        let cursor: i64 = 0i64
+        let m: u64 = 0u64
+        while m < active.len() {
+            let iv: Bounds = active[m]
+            if iv.x0 > cursor {
+                if dim_span(mut dst, py, cursor, iv.x0, dim_alpha) {
+                    drew = true
+                }
+            }
+            if iv.x1 > cursor {
+                cursor = iv.x1
+            }
+            m += 1u64
+        }
+        if cursor < img_w {
+            if dim_span(mut dst, py, cursor, img_w, dim_alpha) {
+                drew = true
+            }
+        }
+        py += 1i64
+    }
+    drew
+}

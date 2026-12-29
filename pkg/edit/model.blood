@@ -15,6 +15,8 @@ pub enum Kind {
     Number
     Pencil
     Marker
+    Highlight
+    Loupe
 }
 
 /// A 2D point in original-image pixel coordinates.
@@ -177,6 +179,11 @@ pub fn mark_blur(x0: i64, y0: i64, x1: i64, y1: i64, radius: u16) -> Mark {
 /// Returns `true` for censor/redaction layers rendered before vector and text marks.
 pub fn is_censor(kind: Kind) -> bool {
     kind == .Pixelate || kind == .Blur || kind == .Solid
+}
+
+/// Returns `true` for spotlight highlight marks composited as one union dim layer.
+pub fn is_highlight(kind: Kind) -> bool {
+    kind == .Highlight
 }
 
 /// Returns the normalized bounding box of `m` in original-image pixels.

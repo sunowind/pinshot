@@ -1,0 +1,362 @@
+/// 2× (configurable) local magnifier loupe annotations rendered purely in Blood.
+/// Single-circle mode samples beneath the loupe center; dual-circle mode samples a
+/// source circle offset by `(src_dx, src_dy)` and draws a ring + connector + target.
+namespace edit
+
+/// Default loupe magnification factor stored in `Mark.param`.
+pub const LOUPE_DEFAULT_MAG: u16 = 2u16
+
+priv fn norm_mag(raw: u16) -> u16 {
+    if raw == 0u16 {
+        LOUPE_DEFAULT_MAG
+    } else if raw > 16u16 {
+        16u16
+    } else {
+        raw
+    }
+}
+
+/// Returns the effective clamped magnification factor for a loupe mark.
+pub fn loupe_mag(m: Mark) -> i64 {
+    norm_mag(m.param).to_i64()
+}
+
+priv fn pack_axis(v: i32) -> i64 {
+    let clamped: i64 = std.num.clamp(v.to_i64(), -32768i64, 32767i64)
+    clamped + 32768i64
+}
+
+priv fn pack_source(src_dx: i32, src_dy: i32) -> u32 {
+    if src_dx == 0i32 && src_dy == 0i32 {
+        return 0u32
+    }
+    let lo: i64 = pack_axis(src_dx)
+    let hi: i64 = pack_axis(src_dy)
+    (lo | (hi << 16i64)).to_u32()
+}
+
+/// Returns the dual-circle source x offset (0 for single-circle loupes).
+pub fn loupe_src_dx(m: Mark) -> i32 {
+    if m.group == 0u32 {
+        return 0i32
+    }
+    let bits: i64 = m.group.to_i64()
+    ((bits & 65535i64) - 32768i64).to_i32()
+}
+
+/// Returns the dual-circle source y offset (0 for single-circle loupes).
+pub fn loupe_src_dy(m: Mark) -> i32 {
+    if m.group == 0u32 {
+        return 0i32
+    }
+    let bits: i64 = m.group.to_i64()
+    (((bits >> 16i64) & 65535i64) - 32768i64).to_i32()
+}
+
+/// Returns a copy of `m` with updated dual-circle source offsets.
+pub fn with_loupe_source(m: Mark, src_dx: i32, src_dy: i32) -> Mark {
+    Mark { group: pack_source(src_dx, src_dy), ..m }
+}
+
+/// Builds a single-circle loupe mark centered in normalized bounds at 2×.
+pub fn mark_loupe(x0: i64, y0: i64, x1: i64, y1: i64) -> Mark {
+    mark_loupe_mag(x0, y0, x1, y1, LOUPE_DEFAULT_MAG)
+}
+
+/// Builds a single-circle loupe mark with explicit magnification.
+pub fn mark_loupe_mag(x0: i64, y0: i64, x1: i64, y1: i64, mag: u16) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: 1u32,
+        arrow: false,
+        ink: .Red,
+        tile: .None,
+        kind: .Loupe,
+        param: norm_mag(mag),
+    }
+}
+
+/// Builds a dual-circle loupe mark with source sampling center offset by
+/// `(src_dx, src_dy)` pixels from the target circle center at 2×.
+pub fn mark_loupe_dual(x0: i64, y0: i64, x1: i64, y1: i64, src_dx: i32, src_dy: i32) -> Mark {
+    mark_loupe_dual_mag(x0, y0, x1, y1, src_dx, src_dy, LOUPE_DEFAULT_MAG)
+}
+
+/// Builds a dual-circle loupe mark with explicit magnification.
+pub fn mark_loupe_dual_mag(
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    src_dx: i32,
+    src_dy: i32,
+    mag: u16,
+) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: 1u32,
+        arrow: false,
+        ink: .Red,
+        tile: .None,
+        kind: .Loupe,
+        param: norm_mag(mag),
+        group: pack_source(src_dx, src_dy),
+    }
+}
+
+/// Tests whether `(x, y)` hits the target circle or the dual source sampling circle.
+pub fn loupe_hit(m: Mark, x: i64, y: i64, slop: i64) -> bool {
+    let b: Bounds = mark_bounds(m)
+    let w: f64 = (b.x1 - b.x0).to_f64()
+    let h: f64 = (b.y1 - b.y0).to_f64()
+    let r: f64 = std.f64.min(w, h) * 0.5
+    if !(r > 0.0) {
+        return false
+    }
+    let pad: f64 = if slop > 0i64 { slop.to_f64() } else { 0.0 }
+    let cx: f64 = (b.x0 + b.x1).to_f64() * 0.5
+    let cy: f64 = (b.y0 + b.y1).to_f64() * 0.5
+    let dx: f64 = x.to_f64() - cx
+    let dy: f64 = y.to_f64() - cy
+    let rr: f64 = r + pad
+    if dx * dx + dy * dy <= rr * rr {
+        return true
+    }
+    let sdx: i64 = loupe_src_dx(m).to_i64()
+    let sdy: i64 = loupe_src_dy(m).to_i64()
+    if sdx != 0i64 || sdy != 0i64 {
+        let mag: f64 = loupe_mag(m).to_f64()
+        let sr: f64 = r / mag + pad
+        let sx: f64 = cx + sdx.to_f64()
+        let sy: f64 = cy + sdy.to_f64()
+        let ex: f64 = x.to_f64() - sx
+        let ey: f64 = y.to_f64() - sy
+        if ex * ex + ey * ey <= sr * sr {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cdist(a: f64, b: f64) -> f64 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn stroke_ring(
+    mut dst: pinclip.RgbaImage,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    ink: Ink,
+) -> bool {
+    if !(radius > 0.0) {
+        return false
+    }
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = std.num.clamp(std.f64.floor(cx - radius - 2.0).to_i64(), 0i64, img_w)
+    let right: i64 = std.num.clamp(std.f64.ceil(cx + radius + 2.0).to_i64(), 0i64, img_w)
+    let top: i64 = std.num.clamp(std.f64.floor(cy - radius - 2.0).to_i64(), 0i64, img_h)
+    let bottom: i64 = std.num.clamp(std.f64.ceil(cy + radius + 2.0).to_i64(), 0i64, img_h)
+    if left >= right || top >= bottom {
+        return false
+    }
+    let (r, g, b) = rgb(ink)
+    let drew: bool = false
+    let py: i64 = top
+    while py < bottom {
+        let dy: f64 = py.to_f64() + 0.5 - cy
+        let px: i64 = left
+        while px < right {
+            let dx: f64 = px.to_f64() + 0.5 - cx
+            let d: f64 = std.f64.hypot(dx, dy)
+            let cov: f64 = std.f64.clamp(1.0 - cdist(d, radius), 0.0, 1.0)
+            if cov > 0.0 {
+                let sa: u8 = std.f64.round(cov * 255.0).to_u8()
+                if sa > 0u8 {
+                    blend_rgba(mut dst, px, py, r, g, b, sa)
+                    drew = true
+                }
+            }
+            px += 1i64
+        }
+        py += 1i64
+    }
+    drew
+}
+
+priv fn stroke_segment(
+    mut dst: pinclip.RgbaImage,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    ink: Ink,
+) -> bool {
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let min_x: f64 = std.f64.min(ax, bx) - 2.0
+    let max_x: f64 = std.f64.max(ax, bx) + 2.0
+    let min_y: f64 = std.f64.min(ay, by) - 2.0
+    let max_y: f64 = std.f64.max(ay, by) + 2.0
+    let left: i64 = std.num.clamp(std.f64.floor(min_x).to_i64(), 0i64, img_w)
+    let right: i64 = std.num.clamp(std.f64.ceil(max_x).to_i64(), 0i64, img_w)
+    let top: i64 = std.num.clamp(std.f64.floor(min_y).to_i64(), 0i64, img_h)
+    let bottom: i64 = std.num.clamp(std.f64.ceil(max_y).to_i64(), 0i64, img_h)
+    if left >= right || top >= bottom {
+        return false
+    }
+    let (r, g, b) = rgb(ink)
+    let drew: bool = false
+    let py: i64 = top
+    while py < bottom {
+        let pfy: f64 = py.to_f64() + 0.5
+        let px: i64 = left
+        while px < right {
+            let pfx: f64 = px.to_f64() + 0.5
+            let d: f64 = point_segment_dist(pfx, pfy, ax, ay, bx, by)
+            let cov: f64 = std.f64.clamp(1.0 - d, 0.0, 1.0)
+            if cov > 0.0 {
+                let sa: u8 = std.f64.round(cov * 255.0).to_u8()
+                if sa > 0u8 {
+                    blend_rgba(mut dst, px, py, r, g, b, sa)
+                    drew = true
+                }
+            }
+            px += 1i64
+        }
+        py += 1i64
+    }
+    drew
+}
+
+/// Renders a loupe over `dst` using `[x0, x1) × [y0, y1)` as the target circle
+/// bounding box. Source pixels are snapshotted before any write so in-place
+/// sampling can never pollute the magnified output. Out-of-bounds source samples
+/// clamp to the nearest image edge and output is clipped to `dst`.
+pub fn loupe_ink(
+    mut dst: pinclip.RgbaImage,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    src_dx: i64,
+    src_dy: i64,
+    mag: u16,
+    ink: Ink,
+) -> bool {
+    if !check_dst(dst) {
+        return false
+    }
+    let min_x: i64 = std.num.min(x0, x1)
+    let max_x: i64 = std.num.max(x0, x1)
+    let min_y: i64 = std.num.min(y0, y1)
+    let max_y: i64 = std.num.max(y0, y1)
+    let w: f64 = (max_x - min_x).to_f64()
+    let h: f64 = (max_y - min_y).to_f64()
+    let radius: f64 = std.f64.min(w, h) * 0.5
+    if !(radius >= 0.5) {
+        return false
+    }
+    let cx: f64 = (min_x + max_x).to_f64() * 0.5
+    let cy: f64 = (min_y + max_y).to_f64() * 0.5
+    let mag_f: f64 = norm_mag(mag).to_f64()
+    let dual: bool = src_dx != 0i64 || src_dy != 0i64
+    let src_cx: f64 = if dual { cx + src_dx.to_f64() } else { cx }
+    let src_cy: f64 = if dual { cy + src_dy.to_f64() } else { cy }
+
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let stride: u64 = dst.width.to_u64()
+    let left: i64 = std.num.clamp(std.f64.floor(cx - radius).to_i64(), 0i64, img_w)
+    let right: i64 = std.num.clamp(std.f64.ceil(cx + radius).to_i64(), 0i64, img_w)
+    let top: i64 = std.num.clamp(std.f64.floor(cy - radius).to_i64(), 0i64, img_h)
+    let bottom: i64 = std.num.clamp(std.f64.ceil(cy + radius).to_i64(), 0i64, img_h)
+    let tw: i64 = right - left
+    let th: i64 = bottom - top
+    let drew: bool = false
+
+    if tw > 0i64 && th > 0i64 {
+        let count: u64 = tw.to_u64() * th.to_u64()
+        let buffer: Vec<u8> = Vec.filled<u8>(count * 4u64, 0u8)
+        let mask: Vec<u8> = Vec.filled<u8>(count, 0u8)
+        let r2: f64 = radius * radius
+        let py: i64 = top
+        while py < bottom {
+            let dy: f64 = py.to_f64() + 0.5 - cy
+            let px: i64 = left
+            while px < right {
+                let dx: f64 = px.to_f64() + 0.5 - cx
+                if dx * dx + dy * dy <= r2 {
+                    let sx_f: f64 = src_cx + dx / mag_f
+                    let sy_f: f64 = src_cy + dy / mag_f
+                    let sx: i64 = std.num.clamp(std.f64.floor(sx_f).to_i64(), 0i64, img_w - 1i64)
+                    let sy: i64 = std.num.clamp(std.f64.floor(sy_f).to_i64(), 0i64, img_h - 1i64)
+                    let si: u64 = (sy.to_u64() * stride + sx.to_u64()) * 4u64
+                    let rel: u64 = ((py - top).to_u64() * tw.to_u64() + (px - left).to_u64())
+                    let di: u64 = rel * 4u64
+                    buffer[di] = dst.pixels[si]
+                    buffer[di + 1u64] = dst.pixels[si + 1u64]
+                    buffer[di + 2u64] = dst.pixels[si + 2u64]
+                    buffer[di + 3u64] = dst.pixels[si + 3u64]
+                    mask[rel] = 1u8
+                }
+                px += 1i64
+            }
+            py += 1i64
+        }
+
+        if dual {
+            let src_r: f64 = radius / mag_f
+            let vx: f64 = cx - src_cx
+            let vy: f64 = cy - src_cy
+            let dist: f64 = std.f64.hypot(vx, vy)
+            if dist > src_r + radius && dist > 0.0 {
+                let ux: f64 = vx / dist
+                let uy: f64 = vy / dist
+                let ax: f64 = src_cx + ux * src_r
+                let ay: f64 = src_cy + uy * src_r
+                let bx: f64 = cx - ux * radius
+                let by: f64 = cy - uy * radius
+                if stroke_segment(mut dst, ax, ay, bx, by, ink) {
+                    drew = true
+                }
+            }
+            if stroke_ring(mut dst, src_cx, src_cy, src_r, ink) {
+                drew = true
+            }
+        }
+
+        // Blit the pre-sampled target circle on top of connector/ring writes.
+        let by: i64 = top
+        while by < bottom {
+            let bx: i64 = left
+            while bx < right {
+                let rel: u64 = (by - top).to_u64() * tw.to_u64() + (bx - left).to_u64()
+                if mask[rel] != 0u8 {
+                    let di: u64 = (by.to_u64() * stride + bx.to_u64()) * 4u64
+                    let si: u64 = rel * 4u64
+                    dst.pixels[di] = buffer[si]
+                    dst.pixels[di + 1u64] = buffer[si + 1u64]
+                    dst.pixels[di + 2u64] = buffer[si + 2u64]
+                    dst.pixels[di + 3u64] = buffer[si + 3u64]
+                    drew = true
+                }
+                bx += 1i64
+            }
+            by += 1i64
+        }
+    } else if dual {
+        let src_r: f64 = radius / mag_f
+        if stroke_ring(mut dst, src_cx, src_cy, src_r, ink) {
+            drew = true
+        }
+    }
+    drew
+}

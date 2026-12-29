@@ -1,0 +1,370 @@
+namespace edit.enhanced_tests
+
+priv fn flat_image(w: u32, h: u32, r: u8, g: u8, b: u8) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let n: u64 = w.to_u64() * h.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(255u8)
+        i += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+/// Encodes source `(x, y)` uniquely into `(r = 4x, g = 4y, b = 77, a = 255)` for 0..=63.
+priv fn coord_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            pixels.push((x * 4u64).to_u8())
+            pixels.push((y * 4u64).to_u8())
+            pixels.push(77u8)
+            pixels.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn striped_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            let hi: bool = (x % 2u64) == 0u64
+            pixels.push(if hi { 220u8 } else { 20u8 })
+            pixels.push(if hi { 100u8 } else { 180u8 })
+            pixels.push(if (y % 2u64) == 0u64 { 200u8 } else { 40u8 })
+            pixels.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn px(img: pinclip.RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let off: u64 = (y * img.width.to_u64() + x) * 4u64
+    (img.pixels[off], img.pixels[off + 1u64], img.pixels[off + 2u64], img.pixels[off + 3u64])
+}
+
+priv fn raw_px(img: pinclip.RgbaImage, x: i64, y: i64) -> (u8, u8, u8, u8) {
+    px(img, x.to_u64(), y.to_u64())
+}
+
+test "highlight dims outside its rectangle once and leaves interior unchanged at 1x and 2x coords" {
+    // 1x coordinates: flat (200,100,40) dimmed by alpha 128 -> (100,50,20).
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_highlight(20, 15, 50, 35, 128u16))
+    let img: pinclip.RgbaImage = flat_image(80u32, 60u32, 200u8, 100u8, 40u8)
+    edit.render(h, mut img, 0, 0)
+    assert px(img, 30u64, 20u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img, 20u64, 15u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img, 49u64, 34u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img, 5u64, 5u64) == (100u8, 50u8, 20u8, 255u8)
+    assert px(img, 50u64, 20u64) == (100u8, 50u8, 20u8, 255u8)
+    assert px(img, 20u64, 35u64) == (100u8, 50u8, 20u8, 255u8)
+
+    // 2x backing coordinates behave identically with doubled dimensions.
+    let h2: edit.History = edit.history()
+    assert edit.add(mut h2, edit.mark_highlight(40, 30, 100, 70, 128u16))
+    let img2: pinclip.RgbaImage = flat_image(160u32, 120u32, 200u8, 100u8, 40u8)
+    edit.render(h2, mut img2, 0, 0)
+    assert px(img2, 60u64, 40u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img2, 10u64, 10u64) == (100u8, 50u8, 20u8, 255u8)
+
+    // Direct pure union API and dim alpha clamping accessors.
+    let rects: Vec<edit.Bounds> = [
+        edit.Bounds { x0: 0, y0: 0, x1: 4, y1: 4 },
+        edit.Bounds { x0: 20, y0: 20, x1: 30, y1: 30 },
+    ]
+    let raw: pinclip.RgbaImage = flat_image(8u32, 8u32, 200u8, 100u8, 40u8)
+    assert edit.highlight_dim(mut raw, rects.view_of(), 128u8)
+    assert px(raw, 1u64, 1u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(raw, 7u64, 7u64) == (100u8, 50u8, 20u8, 255u8)
+    let clamped: edit.Mark = edit.mark_highlight(0, 0, 4, 4, 999u16)
+    assert edit.highlight_dim_alpha(clamped) == 255u8
+    assert edit.highlight_dim_alpha(edit.mark_highlight(0, 0, 4, 4, 0u16)) == 0u8
+    let zero_before: pinclip.RgbaImage = flat_image(4u32, 4u32, 200u8, 100u8, 40u8)
+    let zero_img: pinclip.RgbaImage = flat_image(4u32, 4u32, 200u8, 100u8, 40u8)
+    assert !edit.highlight_dim(mut zero_img, rects.view_of(), 0u8)
+    assert zero_img.pixels == zero_before.pixels
+}
+
+test "multiple highlights dim the outside union once without compounding overlap" {
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_highlight(5, 5, 35, 25, 128u16))
+    assert edit.add(mut h, edit.mark_highlight(25, 15, 50, 35, 128u16))
+    let img: pinclip.RgbaImage = flat_image(60u32, 40u32, 200u8, 100u8, 40u8)
+    edit.render(h, mut img, 0, 0)
+
+    // Inside either highlight, including their overlap, remains untouched.
+    assert px(img, 10u64, 10u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img, 40u64, 25u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img, 30u64, 20u64) == (200u8, 100u8, 40u8, 255u8)
+    // Outside union is dimmed exactly once (same value as a single highlight).
+    assert px(img, 1u64, 1u64) == (100u8, 50u8, 20u8, 255u8)
+    assert px(img, 58u64, 38u64) == (100u8, 50u8, 20u8, 255u8)
+
+    // Two highlights with different strengths use the strongest alpha once outside.
+    let h2: edit.History = edit.history()
+    assert edit.add(mut h2, edit.mark_highlight(0, 0, 10, 10, 64u16))
+    assert edit.add(mut h2, edit.mark_highlight(20, 20, 30, 30, 192u16))
+    let img2: pinclip.RgbaImage = flat_image(32u32, 32u32, 200u8, 100u8, 40u8)
+    edit.render(h2, mut img2, 0, 0)
+    assert px(img2, 5u64, 5u64) == (200u8, 100u8, 40u8, 255u8)
+    assert px(img2, 25u64, 25u64) == (200u8, 100u8, 40u8, 255u8)
+    // alpha 192 -> inv 63; round(200 * 63 / 255) = 49, round(100*63/255)=25, round(40*63/255)=10.
+    assert px(img2, 15u64, 15u64) == (49u8, 25u8, 10u8, 255u8)
+}
+
+test "highlight layer sits above censor and below vector marks" {
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_pixelate(0, 0, 20, 40, 4u16))
+    assert edit.add(mut h, edit.mark_highlight(20, 0, 40, 40, 128u16))
+    assert edit.add(mut h, edit.mark_rect(2, 2, 10, 10, 2u32, .Blue))
+    let img: pinclip.RgbaImage = striped_image(40u32, 40u32)
+    edit.render(h, mut img, 0, 0)
+    // Left side is pixelated to (120,140,120) then dimmed once -> (60,70,60).
+    assert px(img, 10u64, 10u64) == (60u8, 70u8, 60u8, 255u8)
+    // Vector rectangle renders after the highlight layer and stays crisp blue.
+    assert px(img, 2u64, 2u64) == (0u8, 0u8, 255u8, 255u8)
+    // Right side is inside the highlight and untouched by dimming.
+    assert px(img, 30u64, 10u64) == px(striped_image(40u32, 40u32), 30u64, 10u64)
+}
+
+test "highlight supports bounds, translate, 8 handles, resize, layer hit order and undo redo" {
+    let hl: edit.Mark = edit.mark_highlight(20, 20, 70, 70, 140u16)
+    let b: edit.Bounds = edit.mark_bounds(hl)
+    assert b.x0 == 20 && b.y0 == 20 && b.x1 == 70 && b.y1 == 70
+    assert edit.mark_handles(hl).len() == 8u64
+    let moved: edit.Mark = edit.translate_mark(hl, 5, -10, 200, 200)
+    assert edit.mark_bounds(moved) == edit.Bounds { x0: 25, y0: 10, x1: 75, y1: 60 }
+    let .Some(resized) = edit.resize_mark(hl, .BottomRight, 90, 80, 4, 200, 200) else {
+        assert false
+        return
+    }
+    assert resized.x1 == 90 && resized.y1 == 80
+    assert edit.hit_mark(hl, 30, 30, 0)
+    assert !edit.hit_mark(hl, 10, 10, 0)
+
+    // Render layer hit precedence: vector > highlight > censor, independent of insertion order.
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, hl) // index 0: highlight
+    assert edit.add(mut h, edit.mark_pixelate(10, 10, 80, 80, 4u16)) // index 1: censor
+    assert edit.add(mut h, edit.mark_rect(25, 25, 65, 65, 4u32, .Blue)) // index 2: vector border
+    assert edit.hit_top(h, 25, 40, 0) == .Some(2u64)
+    assert edit.hit_top(h, 45, 45, 0) == .Some(0u64)
+    assert edit.hit_top(h, 12, 12, 0) == .Some(1u64)
+
+    // Undo/redo around highlight additions and redo clearing.
+    let h2: edit.History = edit.history()
+    assert edit.add(mut h2, edit.mark_highlight(0, 0, 10, 10, 140u16))
+    assert edit.add(mut h2, edit.mark_loupe(20, 20, 40, 40))
+    assert edit.undo(mut h2)
+    assert h2.marks.len() == 1u64 && edit.mark_kind(h2.marks[0u64]) == .Highlight
+    assert edit.redo(mut h2)
+    assert h2.marks.len() == 2u64 && edit.mark_kind(h2.marks[1u64]) == .Loupe
+    assert edit.delete_at(mut h2, 0u64)
+    assert edit.undo(mut h2)
+    assert edit.mark_kind(h2.marks[0u64]) == .Highlight
+}
+
+test "single-circle 2x loupe samples exact pixels without in-place pollution" {
+    let source: pinclip.RgbaImage = coord_image(64u32, 64u32)
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_loupe(16, 16, 32, 32))
+    let img: pinclip.RgbaImage = coord_image(64u32, 64u32)
+    edit.render(h, mut img, 0, 0)
+
+    // Center magnifier: bbox center (24,24), radius 8, mag 2.
+    assert raw_px(img, 24, 24) == raw_px(source, 24, 24)
+    // Target x=26 maps to source x=25 (snapshot must use original source, not overwritten x=25).
+    assert raw_px(img, 26, 24) == raw_px(source, 25, 24)
+    assert raw_px(img, 26, 24) != raw_px(source, 24, 24)
+    assert raw_px(img, 23, 24) == raw_px(source, 23, 24)
+    // Bbox corner lies outside the circle and stays untouched.
+    assert raw_px(img, 16, 16) == raw_px(source, 16, 16)
+    // Outside the bounding box stays untouched.
+    assert raw_px(img, 40, 40) == raw_px(source, 40, 40)
+    // Magnification factor accessor and higher zoom.
+    let m: edit.Mark = edit.mark_loupe(16, 16, 32, 32)
+    assert edit.loupe_mag(m) == 2i64
+    let h3: edit.History = edit.history()
+    assert edit.add(mut h3, edit.mark_loupe_mag(16, 16, 32, 32, 3u16))
+    let img3: pinclip.RgbaImage = coord_image(64u32, 64u32)
+    edit.render(h3, mut img3, 0, 0)
+    assert edit.loupe_mag(h3.marks[0u64]) == 3i64
+    // Target x=26 center offset 2.5 / 3 = 0.833 -> source x=24.833 -> pixel 24.
+    assert raw_px(img3, 26, 24) == raw_px(source, 24, 24)
+}
+
+test "dual-circle loupe draws source ring, connector and magnified target from offset source" {
+    let source: pinclip.RgbaImage = coord_image(64u32, 64u32)
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_loupe_dual(24, 24, 48, 48, -24i32, 0i32))
+    let img: pinclip.RgbaImage = coord_image(64u32, 64u32)
+    edit.render(h, mut img, 0, 0)
+
+    // Target center (36,36), source center S=(12,36), source radius 6, mag 2.
+    assert raw_px(img, 36, 36) == raw_px(source, 12, 36)
+    assert raw_px(img, 38, 36) == raw_px(source, 13, 36)
+    assert raw_px(img, 38, 36) != raw_px(source, 14, 36)
+    // Source ring near top of source circle changes pixel toward red ink.
+    let (sr, sg, sb, _) = raw_px(img, 12, 30)
+    let (or, og, ob, _) = raw_px(source, 12, 30)
+    assert (sr, sg, sb) != (or, og, ob)
+    assert sr > or && sg < og && sb < ob
+    // Connector segment between circles is drawn and clipped.
+    let (cr, cg, cb, _) = raw_px(img, 21, 36)
+    let (rr, rg, rb, _) = raw_px(source, 21, 36)
+    assert cr > rr && cg < rg && cb < rb
+    // Target bbox corner outside circle remains untouched (connector is far away).
+    assert raw_px(img, 25, 25) == raw_px(source, 25, 25)
+    // Inside source circle away from ring stays original.
+    assert raw_px(img, 12, 36) == raw_px(source, 12, 36)
+}
+
+test "loupe clips at image edges and clamps out-of-bounds source samples" {
+    // Target circle clipped by right/bottom image border.
+    let source: pinclip.RgbaImage = coord_image(40u32, 40u32)
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_loupe(30, 30, 50, 50))
+    let img: pinclip.RgbaImage = coord_image(40u32, 40u32)
+    edit.render(h, mut img, 0, 0)
+    // Target pixel (38,38): center 38.5, dx=-1.5/2 -> source 39.25 -> pixel 39.
+    assert raw_px(img, 38, 38) == raw_px(source, 39, 39)
+    assert raw_px(img, 37, 37) == raw_px(source, 38, 38)
+    // Bbox corner outside circle untouched.
+    assert raw_px(img, 30, 30) == raw_px(source, 30, 30)
+
+    // Dual source center outside the image clamps sampled pixels to the edge.
+    let h2: edit.History = edit.history()
+    assert edit.add(mut h2, edit.mark_loupe_dual(10, 10, 30, 30, 50i32, 0i32))
+    let img2: pinclip.RgbaImage = coord_image(40u32, 40u32)
+    edit.render(h2, mut img2, 0, 0)
+    // Target center (20,20) maps to source (70.25,20.25) -> clamped x=39, y=20.
+    assert raw_px(img2, 20, 20) == raw_px(source, 39, 20)
+    // Direct pure function rejects invalid destination dimensions safely.
+    let bad: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 4u32,
+        height: 4u32,
+        pixels: Vec.with_capacity(3u64),
+    }
+    assert !edit.loupe_ink(mut bad, 0, 0, 4, 4, 0, 0, 2u16, .Red)
+}
+
+test "loupe supports translate, resize, 8 handles and dual source-circle hit testing" {
+    let m: edit.Mark = edit.mark_loupe(20, 20, 60, 60)
+    assert edit.mark_handles(m).len() == 8u64
+    assert edit.hit_mark(m, 40, 40, 0)
+    assert edit.hit_mark(m, 40, 20, 0)
+    assert !edit.hit_mark(m, 21, 21, 0)
+    assert !edit.hit_mark(m, 70, 40, 0)
+
+    let dual: edit.Mark = edit.mark_loupe_dual(20, 20, 60, 60, 60i32, 0i32)
+    // Target center (40,40) r20; source center (100,40) r10.
+    assert edit.hit_mark(dual, 40, 40, 0)
+    assert edit.hit_mark(dual, 100, 40, 0)
+    assert edit.hit_mark(dual, 92, 40, 0)
+    assert !edit.hit_mark(dual, 80, 40, 0)
+
+    let moved: edit.Mark = edit.translate_mark(dual, 5, -3, 200, 200)
+    assert edit.mark_bounds(moved) == edit.Bounds { x0: 25, y0: 17, x1: 65, y1: 57 }
+    assert edit.loupe_src_dx(moved) == 60i32 && edit.loupe_src_dy(moved) == 0i32
+    let with_src: edit.Mark = edit.with_loupe_source(moved, -12i32, 7i32)
+    assert edit.loupe_src_dx(with_src) == -12i32 && edit.loupe_src_dy(with_src) == 7i32
+    assert edit.hit_mark(with_src, 33, 44, 0)
+    // Center moves to (45,37); source center moves to (105,37).
+    assert edit.hit_mark(moved, 45, 37, 0)
+    assert edit.hit_mark(moved, 105, 37, 0)
+
+    let .Some(resized) = edit.resize_mark(m, .BottomRight, 80, 80, 4, 200, 200) else {
+        assert false
+        return
+    }
+    assert resized.x1 == 80 && resized.y1 == 80
+    // New center (50,50), radius 30.
+    assert edit.hit_mark(resized, 50, 50, 0)
+    assert edit.hit_mark(resized, 80, 50, 0)
+    assert !edit.hit_mark(resized, 81, 50, 0)
+
+    // Loupe renders in the top vector layer, above highlight and censor.
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_pixelate(0, 0, 64, 64, 4u16))
+    assert edit.add(mut h, edit.mark_highlight(0, 0, 20, 64, 128u16))
+    assert edit.add(mut h, edit.mark_loupe(16, 16, 48, 48))
+    assert edit.hit_top(h, 32, 32, 0) == .Some(2u64)
+}
+
+test "eyedropper samples pixels and formats uppercase hex and rgb strings" {
+    let img: pinclip.RgbaImage = flat_image(4u32, 3u32, 255u8, 128u8, 0u8)
+    let .Some(sample) = edit.sample_pixel(img, 2, 1) else { assert false; return }
+    assert sample == edit.RgbaColor { r: 255u8, g: 128u8, b: 0u8, a: 255u8 }
+    assert edit.sample_pixel(img, -1, 0).is_none()
+    assert edit.sample_pixel(img, 0, -1).is_none()
+    assert edit.sample_pixel(img, 4, 0).is_none()
+    assert edit.sample_pixel(img, 0, 3).is_none()
+    let bad: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 2u32,
+        height: 2u32,
+        pixels: Vec.with_capacity(4u64),
+    }
+    assert edit.sample_pixel(bad, 0, 0).is_none()
+
+    let c1: edit.RgbaColor = edit.RgbaColor { r: 255u8, g: 128u8, b: 0u8, a: 200u8 }
+    assert edit.format_hex(c1) == "#FF8000"
+    assert edit.format_rgb(c1) == "rgb(255, 128, 0)"
+    let c2: edit.RgbaColor = edit.RgbaColor { r: 10u8, g: 171u8, b: 255u8, a: 0u8 }
+    assert edit.format_hex(c2) == "#0AABFF"
+    assert edit.format_rgb(c2) == "rgb(10, 171, 255)"
+    let c3: edit.RgbaColor = edit.RgbaColor { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+    assert edit.format_hex(c3) == "#000000"
+    assert edit.format_rgb(c3) == "rgb(0, 0, 0)"
+}
+
+test "eyedropper grid samples row-major cells and marks out-of-bounds cells" {
+    let img: pinclip.RgbaImage = coord_image(5u32, 5u32)
+    let .Some(g) = edit.sample_grid(img, 2, 2, 1) else { assert false; return }
+    assert g.radius == 1i64 && g.side == 3u32
+    assert g.cells.len() == 9u64 && g.valid.len() == 9u64
+    let i: u64 = 0u64
+    while i < 9u64 {
+        assert g.valid[i]
+        i += 1u64
+    }
+    assert g.cells[0u64] == edit.RgbaColor { r: 4u8, g: 4u8, b: 77u8, a: 255u8 }
+    assert g.cells[4u64] == edit.RgbaColor { r: 8u8, g: 8u8, b: 77u8, a: 255u8 }
+    assert g.cells[8u64] == edit.RgbaColor { r: 12u8, g: 12u8, b: 77u8, a: 255u8 }
+
+    // Center at top-left corner: top row, left column and diagonal are out of bounds.
+    let .Some(edge) = edit.sample_grid(img, 0, 0, 1) else { assert false; return }
+    assert !edge.valid[0u64] && !edge.valid[1u64] && !edge.valid[3u64]
+    assert !edge.valid[2u64] && !edge.valid[6u64]
+    assert edge.valid[4u64] && edge.valid[5u64] && edge.valid[7u64] && edge.valid[8u64]
+    assert edge.cells[0u64] == edit.RgbaColor { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
+    assert edge.cells[4u64] == edit.RgbaColor { r: 0u8, g: 0u8, b: 77u8, a: 255u8 }
+    assert edge.cells[8u64] == edit.RgbaColor { r: 4u8, g: 4u8, b: 77u8, a: 255u8 }
+
+    // Radius 0 returns a single center cell; invalid radii/images return None.
+    let .Some(single) = edit.sample_grid(img, 3, 1, 0) else { assert false; return }
+    assert single.side == 1u32 && single.cells.len() == 1u64 && single.valid[0u64]
+    assert single.cells[0u64] == edit.RgbaColor { r: 12u8, g: 4u8, b: 77u8, a: 255u8 }
+    assert edit.sample_grid(img, 2, 2, -1).is_none()
+    assert edit.sample_grid(img, 2, 2, 17).is_none()
+    let bad: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 0u32,
+        height: 2u32,
+        pixels: Vec.with_capacity(0u64),
+    }
+    assert edit.sample_grid(bad, 0, 0, 1).is_none()
+    let .Some(max_grid) = edit.sample_grid(img, 2, 2, 16) else { assert false; return }
+    assert max_grid.side == 33u32 && max_grid.cells.len() == 1089u64
+}

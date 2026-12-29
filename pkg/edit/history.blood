@@ -83,11 +83,19 @@ priv fn valid_image(image: pinclip.RgbaImage) -> bool {
     image.pixels.len() == count * 4u64
 }
 
+priv fn group_of(mark: Mark) -> u32 {
+    // Loupe marks pack dual-circle source offsets into `group`; never batch-group them.
+    if mark_kind(mark) == .Loupe {
+        return 0u32
+    }
+    mark.group
+}
+
 priv fn entry_group(e: UndoEntry) -> u32 {
     match e {
-        .Add { mark, .. } => mark.group,
-        .Delete { mark, .. } => mark.group,
-        .Update { after, .. } => after.group,
+        .Add { mark, .. } => group_of(mark),
+        .Delete { mark, .. } => group_of(mark),
+        .Update { after, .. } => group_of(after),
     }
 }
 
@@ -617,6 +625,20 @@ pub fn render_mark(h: History, mark: Mark, mut dst: pinclip.RgbaImage, offset_x:
                 }
             }
         }
+        .Highlight => {
+            let rects: Vec<Bounds> = [Bounds { x0: x0, y0: y0, x1: x1, y1: y1 }]
+            let _ = highlight_dim(mut dst, rects.view_of(), highlight_dim_alpha(mark))
+        }
+        .Loupe => {
+            let _ = loupe_ink(
+                mut dst,
+                x0, y0, x1, y1,
+                loupe_src_dx(mark).to_i64(),
+                loupe_src_dy(mark).to_i64(),
+                mark.param,
+                mark.ink,
+            )
+        }
         .Rect => {
             let _ = outline_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
         }
@@ -624,8 +646,9 @@ pub fn render_mark(h: History, mark: Mark, mut dst: pinclip.RgbaImage, offset_x:
 }
 
 /// Renders all visible marks onto an already cropped destination image in deterministic
-/// layer order: censor/redaction marks first (against underlying pixels), followed by
-/// vector, freeform, numbered and text annotations in creation order.
+/// layer order: censor/redaction marks first (against underlying pixels), then one
+/// union highlight dim layer, then vector, freeform, numbered, loupe and text
+/// annotations in creation order.
 pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
     let i: u64 = 0u64
     while i < h.marks.len() {
@@ -635,10 +658,32 @@ pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i
         }
         i += 1u64
     }
+    let rectangles: Vec<Bounds> = Vec.new()
+    let dim_alpha: u8 = 0u8
+    let k: u64 = 0u64
+    while k < h.marks.len() {
+        let m: Mark = h.marks[k]
+        if is_highlight(mark_kind(m)) {
+            let b: Bounds = mark_bounds(m)
+            rectangles.push(Bounds {
+                x0: shift(b.x0, offset_x),
+                y0: shift(b.y0, offset_y),
+                x1: shift(b.x1, offset_x),
+                y1: shift(b.y1, offset_y),
+            })
+            let a: u8 = highlight_dim_alpha(m)
+            if a > dim_alpha { dim_alpha = a }
+        }
+        k += 1u64
+    }
+    if !rectangles.is_empty() {
+        let _ = highlight_dim(mut dst, rectangles.view_of(), dim_alpha)
+    }
     let j: u64 = 0u64
     while j < h.marks.len() {
         let m: Mark = h.marks[j]
-        if !is_censor(mark_kind(m)) {
+        let kind: Kind = mark_kind(m)
+        if !is_censor(kind) && !is_highlight(kind) {
             render_mark(h, m, mut dst, offset_x, offset_y)
         }
         j += 1u64

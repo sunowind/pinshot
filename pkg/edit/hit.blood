@@ -142,8 +142,9 @@ pub fn hit_mark(m: Mark, x: i64, y: i64, slop: i64) -> bool {
             let dy: f64 = y.to_f64() - cy
             dx * dx + dy * dy <= r * r
         }
+        .Loupe => loupe_hit(m, x, y, pad),
         _ => {
-            // Text, Solid, Pixelate, Blur, Pencil, Marker bounding hit.
+            // Text, Solid, Pixelate, Blur, Highlight, Pencil, Marker bounding hit.
             b.x1 > b.x0 && b.y1 > b.y0
                 && x >= b.x0 - pad && x <= b.x1 + pad
                 && y >= b.y0 - pad && y <= b.y1 + pad
@@ -209,16 +210,26 @@ priv fn hit_mark_index(h: History, i: u64, x: i64, y: i64, pad: i64) -> bool {
 }
 
 /// Finds the topmost annotation hit by `(x, y)` within `slop`.
-/// Matches render layer order: non-censor marks sit above censor marks, so they
-/// are tested first in reverse insertion order, then censor marks in reverse order.
+/// Matches render layer order: vector/text/loupe marks sit above the highlight
+/// layer, which sits above censor marks. Each layer keeps reverse insertion order.
 pub fn hit_top(h: History, x: i64, y: i64, slop: i64) -> Option<u64> {
     let pad: i64 = if slop > 0i64 { slop } else { 0i64 }
     let i: u64 = h.marks.len()
     while i > 0u64 {
         i -= 1u64
-        if !is_censor(mark_kind(h.marks[i])) {
+        let kind: Kind = mark_kind(h.marks[i])
+        if !is_censor(kind) && !is_highlight(kind) {
             if hit_mark_index(h, i, x, y, pad) {
                 return .Some(i)
+            }
+        }
+    }
+    let k: u64 = h.marks.len()
+    while k > 0u64 {
+        k -= 1u64
+        if is_highlight(mark_kind(h.marks[k])) {
+            if hit_mark_index(h, k, x, y, pad) {
+                return .Some(k)
             }
         }
     }

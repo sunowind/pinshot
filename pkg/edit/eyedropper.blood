@@ -1,0 +1,135 @@
+/// Pure eyedropper color sampling and formatting helpers over straight RGBA8 images.
+namespace edit
+
+/// Straight RGBA8 color sample.
+@derive(Copy, Eq)
+pub struct RgbaColor {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+/// Sampled square neighborhood for the eyedropper magnifier HUD.
+pub struct ColorGrid {
+    pub radius: i64
+    pub side: u32
+    pub cells: Vec<RgbaColor>
+    pub valid: Vec<bool>
+}
+
+priv fn image_ok(img: pinclip.RgbaImage) -> bool {
+    if img.width == 0u32 || img.height == 0u32 {
+        return false
+    }
+    let count: u64 = img.width.to_u64() * img.height.to_u64()
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    img.pixels.len() == count * 4u64
+}
+
+/// Samples one pixel from a straight RGBA8 image. Out-of-bounds coordinates or
+/// invalid images return `.None`.
+pub fn sample_pixel(img: pinclip.RgbaImage, x: i64, y: i64) -> Option<RgbaColor> {
+    if !image_ok(img) {
+        return .None
+    }
+    if x < 0i64 || y < 0i64 || x >= img.width.to_i64() || y >= img.height.to_i64() {
+        return .None
+    }
+    let off: u64 = (y.to_u64() * img.width.to_u64() + x.to_u64()) * 4u64
+    .Some(RgbaColor {
+        r: img.pixels[off],
+        g: img.pixels[off + 1u64],
+        b: img.pixels[off + 2u64],
+        a: img.pixels[off + 3u64],
+    })
+}
+
+priv fn hex_digit(v: u8) -> str {
+    match v {
+        0u8 => "0"
+        1u8 => "1"
+        2u8 => "2"
+        3u8 => "3"
+        4u8 => "4"
+        5u8 => "5"
+        6u8 => "6"
+        7u8 => "7"
+        8u8 => "8"
+        9u8 => "9"
+        10u8 => "A"
+        11u8 => "B"
+        12u8 => "C"
+        13u8 => "D"
+        14u8 => "E"
+        _ => "F"
+    }
+}
+
+priv fn hex_byte(v: u8) -> str {
+    let hi: str = hex_digit(v >> 4u8)
+    let lo: str = hex_digit(v & 15u8)
+    "${hi}${lo}"
+}
+
+/// Formats `c` as uppercase `#RRGGBB` (alpha ignored).
+pub fn format_hex(c: RgbaColor) -> str {
+    let rr: str = hex_byte(c.r)
+    let gg: str = hex_byte(c.g)
+    let bb: str = hex_byte(c.b)
+    "#${rr}${gg}${bb}"
+}
+
+/// Formats `c` as `rgb(r, g, b)` (alpha ignored).
+pub fn format_rgb(c: RgbaColor) -> str {
+    let r: u64 = c.r.to_u64()
+    let g: u64 = c.g.to_u64()
+    let b: u64 = c.b.to_u64()
+    "rgb(${r}, ${g}, ${b})"
+}
+
+/// Samples a `(2*radius + 1)²` neighborhood centered at `(cx, cy)` in row-major
+/// order. Valid radius is `0..=16`; invalid radius or images return `.None`.
+/// Out-of-bounds cells are filled with `(0, 0, 0, 0)` and marked `valid = false`.
+pub fn sample_grid(img: pinclip.RgbaImage, cx: i64, cy: i64, radius: i64) -> Option<ColorGrid> {
+    if !image_ok(img) || radius < 0i64 || radius > 16i64 {
+        return .None
+    }
+    let side_i: i64 = radius * 2i64 + 1i64
+    let count: u64 = side_i.to_u64() * side_i.to_u64()
+    let cells: Vec<RgbaColor> = Vec.with_capacity(count)
+    let valid: Vec<bool> = Vec.with_capacity(count)
+    let img_w: i64 = img.width.to_i64()
+    let img_h: i64 = img.height.to_i64()
+    let dy: i64 = -radius
+    while dy <= radius {
+        let dx: i64 = -radius
+        while dx <= radius {
+            let x: i64 = cx + dx
+            let y: i64 = cy + dy
+            if x >= 0i64 && y >= 0i64 && x < img_w && y < img_h {
+                let off: u64 = (y.to_u64() * img.width.to_u64() + x.to_u64()) * 4u64
+                cells.push(RgbaColor {
+                    r: img.pixels[off],
+                    g: img.pixels[off + 1u64],
+                    b: img.pixels[off + 2u64],
+                    a: img.pixels[off + 3u64],
+                })
+                valid.push(true)
+            } else {
+                cells.push(RgbaColor { r: 0u8, g: 0u8, b: 0u8, a: 0u8 })
+                valid.push(false)
+            }
+            dx += 1i64
+        }
+        dy += 1i64
+    }
+    .Some(ColorGrid {
+        radius: radius,
+        side: side_i.to_u32(),
+        cells: move cells,
+        valid: move valid,
+    })
+}
