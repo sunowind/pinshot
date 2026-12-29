@@ -1,6 +1,6 @@
 # Pinshot 原生架构提案
 
-2026-12-29 · P4 · 基于 [Blood v0.0.26 源码调研](technical-research.md)，P5 按此结构验证
+2026-12-29 · P4 提案，已随 P5–P8 实现更新代码落位 · 基于 [Blood v0.0.26 源码调研](technical-research.md)
 
 建议用一个 Pinshot.app 进程运行 Blood 事件循环。Blood 管理工作流、选区、标注、贴图和设置。优先复用 ui.app 与 ui.desktop，先把 Objective-C 限定在系统截图等确有缺口的接口。Tinycast 只发命令，不传图像，也不持有窗口。以下类型名表达职责，具体签名以原生验证为准。
 
@@ -25,18 +25,18 @@
 
 | 路径 | 包 | 职责 |
 | --- | --- | --- |
-| `pinshot/` | `pinshot` | 产品入口 `pinshot.main`：参数、Runner 生命周期、编辑器视图、焦点、清理、退出码及文字/样式原生桥（`text.m`、`styles.m`） |
+| `pinshot/` | `pinshot` | 产品入口 `pinshot.main`：参数、Shell/Worker 与会话生命周期、编辑器与工具栏视图、标注交互、焦点、清理、退出码及文字/样式原生桥（`text.m`、`styles.m`） |
 | `pkg/pin/` | `pin` | 贴图窗口、交互状态、纹理上传、复制意图与窗口/手势桥（`native.m`）（对应 Pi 03） |
 | `pkg/pinclip/` | `pinclip` | 剪贴板 PNG 读写与 RGBA8 编解码（Pi 04 的系统服务部分） |
-| `pkg/capture/` | `capture` | 单屏 ScreenCaptureKit 捕获（`screen.m`）、选区手势与 Retina 裁剪（Pi 01） |
-| `pkg/edit/` | `edit` | 矩形、箭头、文字合成与撤销重做历史（Pi 02） |
-| `pkg/launch/` | `launch` | Unix 域套接字、单实例锁与纯请求状态机。贴图和编辑器 Runner 共用 `pinshot.receive`，产品事件循环消费 `launch.Native` |
-| `pkg/hotkey/` | `hotkey` | Carbon 全局快捷键（⌘⇧+字母）注册、冲突回退、重复抑制与队列；`Stub` 为离线模型 |
+| `pkg/capture/` | `capture` | 单屏 ScreenCaptureKit 捕获（`screen.m`）、选区手势与 Retina 裁剪、窗口/像素边缘吸附（`snap.blood`、`selection.blood`），以及多屏虚拟画布与跨屏裁剪纯 Blood 核心（`multiscreen.blood`，待原生接线）（Pi 01） |
+| `pkg/edit/` | `edit` | 标注模型与命中测试、10 种编辑工具合成、撤销重做历史、离屏 RGBA8 预览导出，以及高亮/放大镜/取色器核心（`highlight.blood`、`loupe.blood`、`eyedropper.blood`，待 UI 接线）（Pi 02） |
+| `pkg/launch/` | `launch` | Unix 域套接字、单实例锁、纯请求状态机与 Shell/Worker 进程分离。贴图和编辑器 Runner 共用 `pinshot.receive`，产品事件循环消费 `launch.Native` |
+| `pkg/hotkey/` | `hotkey` | Carbon 全局快捷键注册（通用 `KeySpec` 组合键与功能键）、冲突回退、重复抑制与队列；`Stub` 为离线模型 |
 | `integrations/tinycast/` | Swift 薄适配 | 两个 `no-view` 命令，以固定参数调用 `open -g -n` 唤起 Pinshot，不传图像、不持有窗口 |
 | `spikes/launch/` | C 离线程序与原生联调脚本 | 验证固定命令送达、调用方筛选、并发启动、崩溃接管与退出清理，不进入产品 |
 | `spikes/focus/` | `focus` | P5 原生焦点和内存探针，仅作验证，不进入产品 |
 
-依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`edit`、`pin`、`pinclip` 声明 `caps: []`，`capture` 声明 `caps: [.Stdio]`，`launch` 通过 FFI 处理本机进程通信，`hotkey` 通过 FFI 调用 Carbon，入口包使用 `.Env`、`.Stdio`、`.Fs`。
+依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`edit`、`pin`、`pinclip` 声明 `caps: []`，`capture` 声明 `caps: [.Stdio]`，`launch` 通过 FFI 处理本机进程通信，`hotkey` 通过 FFI 调用 Carbon，入口包使用 `.Env`、`.Stdio`、`.Fs`、`.Clock`。
 
 当前产品包含六处最小 Objective-C/C 原生桥（Objective-C 均使用 `-fobjc-arc`）：
 

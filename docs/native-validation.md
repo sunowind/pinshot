@@ -1,6 +1,6 @@
-# P5 原生验证记录
+# 原生验证记录（P5–P8）
 
-2026-12-29 · Apple Silicon，macOS 27.3.1，Xcode 27.3，Blood 0.0.26
+2026-12-29 · Apple Silicon，macOS 27.3.1，Xcode 27.3，Blood 0.0.26 · 按时间顺序追加，最新结论见文末
 
 ## 工具链与原生桥接
 
