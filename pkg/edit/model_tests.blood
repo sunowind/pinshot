@@ -1,0 +1,146 @@
+namespace edit.model_tests
+
+priv fn solid_tile(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let count: u64 = w.to_u64() * h.to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+        i += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+test "hit_mark distinguishes hollow rectangle borders from interior and respects z-order" {
+    let h: edit.History = edit.history()
+    let outer: edit.Mark = edit.mark_rect(10, 10, 100, 80, 4u32, .Red)
+    let inner: edit.Mark = edit.mark_rect(40, 30, 70, 60, 4u32, .Blue)
+    let arrow: edit.Mark = edit.mark_arrow(120, 20, 180, 20, 4u32, .Green)
+    assert edit.add(mut h, outer)
+    assert edit.add(mut h, inner)
+    assert edit.add(mut h, arrow)
+
+    // Hollow interior of `outer` does not hit `outer`, so clicking `inner` hits index 1.
+    assert !edit.hit_mark(outer, 55, 45, 4)
+    assert edit.hit_mark(outer, 12, 45, 4)
+    assert edit.hit_top(h, 40, 45, 4) == .Some(1u64)
+    assert edit.hit_top(h, 12, 45, 4) == .Some(0u64)
+    assert edit.hit_top(h, 150, 22, 4) == .Some(2u64)
+    assert edit.hit_top(h, 250, 250, 4).is_none()
+
+    // Overlapping mark on top wins z-order.
+    let top: edit.Mark = edit.mark_rect(10, 10, 100, 80, 4u32, .Yellow)
+    assert edit.add(mut h, top)
+    assert edit.hit_top(h, 12, 45, 4) == .Some(3u64)
+}
+
+test "translate_mark clamps within bounds without changing size" {
+    let r: edit.Mark = edit.mark_rect(10, 20, 50, 40, 4u32, .Red)
+    let moved: edit.Mark = edit.translate_mark(r, -30, 100, 100, 80)
+    assert moved.x0 == 0 && moved.x1 == 40
+    assert moved.y0 == 60 && moved.y1 == 80
+
+    let a: edit.Mark = edit.mark_arrow(80, 60, 20, 10, 4u32, .Blue)
+    let amoved: edit.Mark = edit.translate_mark(a, 50, -30, 100, 80)
+    // Right edge 80 clamped to 100 (+20); top edge 10 clamped to 0 (-10).
+    assert amoved.x0 == 100 && amoved.x1 == 40
+    assert amoved.y0 == 50 && amoved.y1 == 0
+}
+
+test "handles and resize_mark support box corners, edges and arrow endpoints" {
+    let r: edit.Mark = edit.mark_rect(20, 30, 80, 90, 4u32, .Red)
+    assert edit.hit_handle(r, 20, 30, 6) == .Some(.TopLeft)
+    assert edit.hit_handle(r, 50, 30, 6) == .Some(.Top)
+    assert edit.hit_handle(r, 80, 90, 6) == .Some(.BottomRight)
+    assert edit.hit_handle(r, 50, 60, 6).is_none()
+
+    let .Some(resized) = edit.resize_mark(r, .TopLeft, 10, 15, 4, 200, 200) else { assert false; return }
+    assert resized.x0 == 10 && resized.y0 == 15 && resized.x1 == 80 && resized.y1 == 90
+
+    // Minimum dimension prevents edge inversion.
+    let .Some(clamped) = edit.resize_mark(r, .Left, 95, 50, 10, 200, 200) else { assert false; return }
+    assert clamped.x0 == 70 && clamped.x1 == 80
+
+    // Arrow supports Start/End endpoints and rejects collapse.
+    let a: edit.Mark = edit.mark_arrow(10, 20, 60, 20, 4u32, .Blue)
+    assert edit.hit_handle(a, 10, 20, 5) == .Some(.Start)
+    assert edit.hit_handle(a, 60, 20, 5) == .Some(.End)
+    let .Some(a2) = edit.resize_mark(a, .End, 90, 50, 4, 200, 200) else { assert false; return }
+    assert a2.x0 == 10 && a2.y0 == 20 && a2.x1 == 90 && a2.y1 == 50
+    assert edit.resize_mark(a, .End, 10, 20, 4, 200, 200).is_none()
+}
+
+test "update_at, delete_at and batch groups round-trip through undo and redo" {
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_rect(10, 10, 40, 40, 2u32, .Red))
+    assert edit.add(mut h, edit.mark_arrow(50, 50, 90, 50, 4u32, .Blue))
+    let .Some(id0) = edit.mark_id(h, 0u64) else { assert false; return }
+    let .Some(id1) = edit.mark_id(h, 1u64) else { assert false; return }
+    assert id0 != id1 && edit.find_id(h, id1) == .Some(1u64)
+
+    // No-op update returns false and creates no undo step.
+    assert !edit.update_at(mut h, 0u64, h.marks[0u64])
+
+    // Recolor and move index 0.
+    let edited: edit.Mark = edit.Mark { ink: .Green, x0: 20, x1: 50, ..h.marks[0u64] }
+    assert edit.update_at(mut h, 0u64, edited)
+    assert h.marks[0u64].ink == .Green && h.marks[0u64].x0 == 20
+
+    // Delete index 0; index 1 shifts down while keeping its stable ID.
+    assert edit.delete_at(mut h, 0u64)
+    assert h.marks.len() == 1u64
+    assert edit.find_id(h, id0).is_none()
+    assert edit.find_id(h, id1) == .Some(0u64)
+
+    // Undo delete restores index 0 with original stable ID and edited properties.
+    assert edit.undo(mut h)
+    assert h.marks.len() == 2u64
+    assert edit.find_id(h, id0) == .Some(0u64)
+    assert h.marks[0u64].ink == .Green && h.marks[0u64].x0 == 20
+
+    // Undo update restores Red at x0=10.
+    assert edit.undo(mut h)
+    assert h.marks[0u64].ink == .Red && h.marks[0u64].x0 == 10
+
+    // Redo update and redo delete.
+    assert edit.redo(mut h)
+    assert h.marks[0u64].ink == .Green && h.marks[0u64].x0 == 20
+    assert edit.redo(mut h)
+    assert h.marks.len() == 1u64
+
+    // Batch group undo/redo collapses consecutive same-group entries into one step.
+    let g: u32 = edit.next_group_id(mut h)
+    assert edit.add(mut h, edit.Mark { group: g, ..edit.mark_rect(1, 1, 5, 5, 1u32, .Red) })
+    assert edit.add(mut h, edit.Mark { group: g, ..edit.mark_rect(6, 6, 10, 10, 1u32, .Blue) })
+    assert h.marks.len() == 3u64
+    assert edit.undo(mut h)
+    assert h.marks.len() == 1u64
+    assert edit.redo(mut h)
+    assert h.marks.len() == 3u64
+}
+
+test "deleting or recoloring text marks keeps tiles valid across undo and redo" {
+    let h: edit.History = edit.history()
+    assert edit.add_text_ink(mut h, 4, 4, .Red, solid_tile(2u32, 2u32, 255u8, 0u8, 0u8, 255u8))
+    assert edit.update_text_tile(mut h, 0u64, .Blue, solid_tile(3u32, 2u32, 0u8, 0u8, 255u8, 255u8))
+    assert h.marks[0u64].ink == .Blue && h.marks[0u64].x1 == 7 && h.tiles.len() == 2u64
+
+    // Delete text mark, then add another shape (clears redo only; undo_stack still references tiles 0 and 1).
+    assert edit.delete_at(mut h, 0u64)
+    assert edit.add(mut h, edit.mark_rect(0, 0, 4, 4, 1u32, .Green))
+    assert h.tiles.len() == 2u64
+
+    // Undo shape, undo delete -> blue text restored; undo update -> red text restored.
+    assert edit.undo(mut h)
+    assert edit.undo(mut h)
+    assert h.marks.len() == 1u64 && h.marks[0u64].ink == .Blue && h.marks[0u64].tile == .Some(1u64)
+    assert edit.undo(mut h)
+    assert h.marks[0u64].ink == .Red && h.marks[0u64].tile == .Some(0u64)
+
+    // Adding a new shape now drops redo (tile 1), keeping tile 0.
+    assert edit.add(mut h, edit.mark_rect(0, 0, 3, 3, 1u32, .Yellow))
+    assert h.tiles.len() == 1u64
+}

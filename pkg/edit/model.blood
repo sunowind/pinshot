@@ -1,0 +1,223 @@
+/// Core annotation data types and pure geometry operations in original-image pixels.
+namespace edit
+
+/// Supported annotation kinds.
+@derive(Copy, Eq)
+pub enum Kind {
+    Rect
+    Arrow
+    Text
+    Line
+    Ellipse
+    Solid
+    Pixelate
+    Blur
+    Number
+    Pencil
+    Marker
+}
+
+/// A 2D point in original-image pixel coordinates.
+@derive(Copy, Eq)
+pub struct Point {
+    pub x: i64
+    pub y: i64
+}
+
+/// Normalized half-open bounding box `[x0, x1) × [y0, y1)` in original-image pixels.
+@derive(Copy, Eq)
+pub struct Bounds {
+    pub x0: i64
+    pub y0: i64
+    pub x1: i64
+    pub y1: i64
+}
+
+/// Interactive handle on a selected annotation.
+@derive(Copy, Eq)
+pub enum Handle {
+    TopLeft
+    Top
+    TopRight
+    Right
+    BottomRight
+    Bottom
+    BottomLeft
+    Left
+    Start
+    End
+}
+
+/// A positioned handle in original-image pixel coordinates.
+@derive(Copy, Eq)
+pub struct HandlePoint {
+    pub handle: Handle
+    pub x: i64
+    pub y: i64
+}
+
+/// Resolves the effective annotation kind, preserving legacy `arrow`/`tile` fields.
+pub fn mark_kind(m: Mark) -> Kind {
+    if m.tile.is_some() {
+        return .Text
+    }
+    if m.arrow {
+        return .Arrow
+    }
+    m.kind
+}
+
+/// Builds a normalized hollow rectangle mark.
+pub fn mark_rect(x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: thickness,
+        arrow: false,
+        ink: ink,
+        tile: .None,
+        kind: .Rect,
+    }
+}
+
+/// Builds a directional arrow mark.
+pub fn mark_arrow(x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) -> Mark {
+    Mark {
+        x0: x0,
+        y0: y0,
+        x1: x1,
+        y1: y1,
+        thickness: thickness,
+        arrow: true,
+        ink: ink,
+        tile: .None,
+        kind: .Arrow,
+    }
+}
+
+/// Returns the normalized bounding box of `m` in original-image pixels.
+pub fn mark_bounds(m: Mark) -> Bounds {
+    Bounds {
+        x0: std.num.min(m.x0, m.x1),
+        y0: std.num.min(m.y0, m.y1),
+        x1: std.num.max(m.x0, m.x1),
+        y1: std.num.max(m.y0, m.y1),
+    }
+}
+
+/// Translates `m` by `(dx, dy)` while clamping within `[0, max_w] × [0, max_h]`
+/// without changing its size. Pass `max_w <= 0` or `max_h <= 0` for `u32.MAX`.
+pub fn translate_mark(m: Mark, dx: i64, dy: i64, max_w: i64, max_h: i64) -> Mark {
+    let limit: i64 = std.u32.MAX.to_i64()
+    let bound_w: i64 = if max_w > 0i64 && max_w < limit { max_w } else { limit }
+    let bound_h: i64 = if max_h > 0i64 && max_h < limit { max_h } else { limit }
+    let b: Bounds = mark_bounds(m)
+    let lo_dx: i64 = -b.x0
+    let hi_dx: i64 = if bound_w >= b.x1 { bound_w - b.x1 } else { 0i64 }
+    let lo_dy: i64 = -b.y0
+    let hi_dy: i64 = if bound_h >= b.y1 { bound_h - b.y1 } else { 0i64 }
+    let cdx: i64 = if lo_dx <= hi_dx { std.num.clamp(dx, lo_dx, hi_dx) } else { 0i64 }
+    let cdy: i64 = if lo_dy <= hi_dy { std.num.clamp(dy, lo_dy, hi_dy) } else { 0i64 }
+    Mark {
+        x0: m.x0 + cdx,
+        y0: m.y0 + cdy,
+        x1: m.x1 + cdx,
+        y1: m.y1 + cdy,
+        ..m
+    }
+}
+
+/// Returns the interactive handles of `m` in original-image pixels.
+/// Corner handles appear before edge handles so corner hits win on small marks.
+pub fn mark_handles(m: Mark) -> Vec<HandlePoint> {
+    let out: Vec<HandlePoint> = Vec.new()
+    match mark_kind(m) {
+        .Arrow | .Line => {
+            out.push(HandlePoint { handle: .Start, x: m.x0, y: m.y0 })
+            out.push(HandlePoint { handle: .End, x: m.x1, y: m.y1 })
+        }
+        .Text | .Number | .Pencil | .Marker => {}
+        _ => {
+            let b: Bounds = mark_bounds(m)
+            let mx: i64 = (b.x0 + b.x1) / 2i64
+            let my: i64 = (b.y0 + b.y1) / 2i64
+            out.push(HandlePoint { handle: .TopLeft, x: b.x0, y: b.y0 })
+            out.push(HandlePoint { handle: .TopRight, x: b.x1, y: b.y0 })
+            out.push(HandlePoint { handle: .BottomRight, x: b.x1, y: b.y1 })
+            out.push(HandlePoint { handle: .BottomLeft, x: b.x0, y: b.y1 })
+            out.push(HandlePoint { handle: .Top, x: mx, y: b.y0 })
+            out.push(HandlePoint { handle: .Right, x: b.x1, y: my })
+            out.push(HandlePoint { handle: .Bottom, x: mx, y: b.y1 })
+            out.push(HandlePoint { handle: .Left, x: b.x0, y: my })
+        }
+    }
+    out
+}
+
+/// Resizes `m` by moving `handle` to `(x, y)` in original-image pixels.
+/// Returns `.None` when the mark kind does not support that handle or collapses.
+pub fn resize_mark(m: Mark, handle: Handle, x: i64, y: i64, min_size: i64, max_w: i64, max_h: i64) -> Option<Mark> {
+    let limit: i64 = std.u32.MAX.to_i64()
+    let bound_w: i64 = if max_w > 0i64 && max_w < limit { max_w } else { limit }
+    let bound_h: i64 = if max_h > 0i64 && max_h < limit { max_h } else { limit }
+    let cx: i64 = std.num.clamp(x, 0i64, bound_w)
+    let cy: i64 = std.num.clamp(y, 0i64, bound_h)
+    let kind: Kind = mark_kind(m)
+    match kind {
+        .Arrow | .Line => {
+            let nx0: i64 = if handle == .Start { cx } else { m.x0 }
+            let ny0: i64 = if handle == .Start { cy } else { m.y0 }
+            let nx1: i64 = if handle == .End { cx } else { m.x1 }
+            let ny1: i64 = if handle == .End { cy } else { m.y1 }
+            if handle != .Start && handle != .End {
+                return .None
+            }
+            if nx0 == nx1 && ny0 == ny1 {
+                return .None
+            }
+            return .Some(Mark { x0: nx0, y0: ny0, x1: nx1, y1: ny1, ..m })
+        }
+        .Text | .Number | .Pencil | .Marker => return .None
+        _ => {}
+    }
+
+    let min_dim: i64 = if min_size > 1i64 { min_size } else { 1i64 }
+    let b: Bounds = mark_bounds(m)
+    let x0: i64 = b.x0
+    let y0: i64 = b.y0
+    let x1: i64 = b.x1
+    let y1: i64 = b.y1
+    let move_left: bool = handle == .TopLeft || handle == .Left || handle == .BottomLeft
+    let move_right: bool = handle == .TopRight || handle == .Right || handle == .BottomRight
+    let move_top: bool = handle == .TopLeft || handle == .Top || handle == .TopRight
+    let move_bottom: bool = handle == .BottomLeft || handle == .Bottom || handle == .BottomRight
+    if !move_left && !move_right && !move_top && !move_bottom {
+        return .None
+    }
+    if move_left {
+        let hi: i64 = x1 - min_dim
+        if hi < 0i64 { return .None }
+        x0 = std.num.clamp(cx, 0i64, hi)
+    }
+    if move_right {
+        let lo: i64 = x0 + min_dim
+        if lo > bound_w { return .None }
+        x1 = std.num.clamp(cx, lo, bound_w)
+    }
+    if move_top {
+        let hi: i64 = y1 - min_dim
+        if hi < 0i64 { return .None }
+        y0 = std.num.clamp(cy, 0i64, hi)
+    }
+    if move_bottom {
+        let lo: i64 = y0 + min_dim
+        if lo > bound_h { return .None }
+        y1 = std.num.clamp(cy, lo, bound_h)
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return .None
+    }
+    .Some(Mark { x0: x0, y0: y0, x1: x1, y1: y1, ..m })
+}

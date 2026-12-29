@@ -32,10 +32,10 @@ test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
         w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, editor_draw, dispatch)
         assert s.history.marks.len() == 1
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        let key = ui.Id.root().child("editor").child("button-9").child("chip")
+        let key = ui.Id.root().child("editor").child("button-10").child("chip")
         let .Some(rect) = w.rect_of(key) else { assert false; return }
-        assert rect.x == 373.0 && rect.y == 248.0 && rect.w == 40.0 && rect.h == 34.0
-        drag_in(mut w, mut s, 390.0, 260.0, 390.0, 260.0)
+        assert rect.x == 384.0 && rect.y == 248.0 && rect.w == 37.0 && rect.h == 34.0
+        drag_in(mut w, mut s, 400.0, 260.0, 400.0, 260.0)
         assert s.output == .Some(.Pin)
         let result = finish(frame_for_test(), s, -800.0, 50.0)?
         let .Some(p) = move result else { assert false; return }
@@ -130,7 +130,7 @@ test "1x display preserves reverse horizontal arrows, undo and original pin posi
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
         drag_in(mut w, mut s, 300.0, 250.0, 790.0, 590.0)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        drag_in(mut w, mut s, 400.0, 220.0, 400.0, 220.0)
+        drag_in(mut w, mut s, 420.0, 220.0, 420.0, 220.0)
         assert s.tool == .Arrow
         drag_in(mut w, mut s, 700.0, 400.0, 400.0, 400.0)
         assert s.history.marks.len() == 1
@@ -179,7 +179,7 @@ test "Chinese preedit and commit stay in the text field until Return confirms th
         w.prefer(.Instant)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
         drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
-        drag_in(mut w, mut s, 116.0, 260.0, 116.0, 260.0)
+        drag_in(mut w, mut s, 130.0, 260.0, 130.0, 260.0)
         assert s.tool == .Text
         drag_in(mut w, mut s, 60.0, 70.0, 60.0, 70.0)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
@@ -259,7 +259,7 @@ test "cancel and failed save preserve annotations for a full resolution retry" {
         drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
         drag_in(mut w, mut s, 50.0, 60.0, 140.0, 120.0)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        drag_in(mut w, mut s, 350.0, 260.0, 350.0, 260.0)
+        drag_in(mut w, mut s, 360.0, 260.0, 360.0, 260.0)
         assert s.output == .Some(.Save)
         let frame = frame_for_test()
         assert !save_selection(frame, mut s)?
@@ -294,5 +294,123 @@ test "save targets the requested pin once at original resolution" {
         assert img.height.to_u64() == state.panels[1].px_h
         assert img.pixels == state.panels[1].rgba
         assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
+}
+
+
+test "select tool moves, resizes, restyles, nudges and deletes annotations with undo/redo" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
+        // Draw a red rectangle from (60, 70) to (140, 130) -> image px [120,280) x [140,260).
+        drag_in(mut w, mut s, 60.0, 70.0, 140.0, 130.0)
+        assert s.history.marks.len() == 1
+
+        // Switch to Select tool via 'v'.
+        w.input_with(mut s, .Key { key: .Char { ch: 118 } }, editor_draw, dispatch)
+        assert s.tool == .Select
+
+        // Clicking the hollow center does not select the rectangle.
+        drag_in(mut w, mut s, 100.0, 100.0, 100.0, 100.0)
+        assert s.selected.is_none()
+
+        // Clicking its left border selects and moves it by (+20, +10) logical pt.
+        drag_in(mut w, mut s, 60.0, 100.0, 80.0, 110.0)
+        assert s.selected.is_some()
+        assert s.history.marks[0].x0 == 160 && s.history.marks[0].y0 == 160
+        assert s.history.marks[0].x1 == 320 && s.history.marks[0].y1 == 280
+
+        // Resize bottom-right handle from (160, 140) to (190, 160).
+        drag_in(mut w, mut s, 160.0, 140.0, 190.0, 160.0)
+        assert s.history.marks[0].x1 == 380 && s.history.marks[0].y1 == 320
+
+        // Change color and thickness of selected mark without altering future style preset.
+        act(mut s, .Color)
+        act(mut s, .Size)
+        assert s.history.marks[0].ink == .Blue && s.history.marks[0].thickness == 10
+        assert s.style.ink == .Red && s.style.line == 0
+
+        // Shift+Right nudges by +10 pt (+20 px).
+        w.input_with(mut s, .Key { key: .Right, mods: ui.Mods { shift: true } }, editor_draw, dispatch)
+        assert s.history.marks[0].x0 == 180 && s.history.marks[0].x1 == 400
+
+        // Export RGBA8 matches the edited blue border at shifted position.
+        let .Some(out) = compose(frame_for_test(), s) else { assert false; return }
+        // Selection starts at (60, 80) px, mark starts at (180, 160) px -> local (120, 80).
+        let idx: u64 = (80 * 800 + 120) * 4
+        assert out.pixels[idx] == 0 && out.pixels[idx + 1] == 0 && out.pixels[idx + 2] == 255
+
+        // Delete selected mark, then undo delete to restore it.
+        w.input_with(mut s, .Key { key: .Backspace }, editor_draw, dispatch)
+        assert s.history.marks.is_empty() && s.selected.is_none()
+        act(mut s, .Undo)
+        assert s.history.marks.len() == 1 && s.history.marks[0].ink == .Blue
+
+        // Select again and press Escape: clears selection first instead of cancelling capture.
+        drag_in(mut w, mut s, 90.0, 100.0, 90.0, 100.0)
+        assert s.selected.is_some()
+        w.input_with(mut s, .Key { key: .Escape }, editor_draw, dispatch)
+        assert s.selected.is_none() && s.output.is_none()
+        w.input_with(mut s, .Key { key: .Escape }, editor_draw, dispatch)
+        assert s.output == .Some(.Cancel)
+    }
+}
+
+test "holding Space while drawing pans the draft shape within selection bounds" {
+    let s = editor()
+    s.area = .Some(capture.Box { x0: 30, y0: 40, x1: 230, y1: 180 })
+    change(mut s, .Down { x: 50, y: 60 })
+    change(mut s, .Move { x: 110, y: 100 })
+    assert s.draft == .Some(capture.Box { x0: 50, y0: 60, x1: 110, y1: 100 })
+    // Hold Space and shift by (+30, +20): size stays 60x40.
+    change(mut s, .Space { held: true })
+    change(mut s, .Move { x: 140, y: 120 })
+    assert s.draft == .Some(capture.Box { x0: 80, y0: 80, x1: 140, y1: 120 })
+    change(mut s, .Space { held: false })
+    change(mut s, .Up { x: 140, y: 120 })
+    assert s.history.marks.len() == 1
+    let m = s.history.marks[0]
+    assert m.x0 == 160 && m.y0 == 160 && m.x1 == 280 && m.y1 == 240
+}
+
+test "selected text mark can be moved and recolored with undo/redo" {
+    provide { AnnotationNative, ui.desktop.Host.Memory } {
+        let s = editor()
+        s.area = .Some(capture.Box { x0: 30, y0: 40, x1: 430, y1: 240 })
+        s.start_x = 60
+        s.start_y = 70
+        s.field.value = "Hi"
+        let .Some(img) = raster(s) else { assert false; return }
+        assert edit.add_text_ink(mut s.history, 120, 140, s.style.ink, move img)
+        s.texts.push(TextMeta { value: "Hi", font: s.style.font })
+        s.textures.push(TextTexture { id: ui.ImageId.none(), x: 60, y: 70 })
+
+        act(mut s, .Select)
+        change(mut s, .Down { x: 70, y: 80 })
+        change(mut s, .Up { x: 90, y: 95 })
+        assert s.selected.is_some()
+        assert s.history.marks[0].x0 == 160 && s.history.marks[0].y0 == 170
+
+        // Recolor selected text mark to Blue and rasterize via apply_restyle_data.
+        act(mut s, .Color)
+        assert s.restyle.is_some()
+        assert apply_restyle_data(mut s).is_some()
+        assert s.history.marks[0].ink == .Blue
+
+        let .Some(out) = compose(frame_for_test(), s) else { assert false; return }
+        let blue_px: u64 = 0
+        for i in 0u64..(out.width.to_u64() * out.height.to_u64()) {
+            let off = i * 4
+            if out.pixels[off + 2] == 255 && out.pixels[off] < 100 { blue_px += 1 }
+        }
+        assert blue_px > 20
+
+        // Undo recolor restores Red text.
+        act(mut s, .Undo)
+        assert s.history.marks[0].ink == .Red
     }
 }

@@ -35,7 +35,7 @@
 ### 首期启动（Phase 1）：`M1 → M2（优先批） → M3`
 
 #### M1：标注数据模型与交互架构升级（纯 Blood，零新增 FFI）
-- **状态**：进行中
+- **状态**：已完成
 - **目标**：把当前硬编码的矩形/箭头/文字升级为可扩展标注模型与工具分发架构，支持选中已有标注二次编辑。
 - **落位**：`pkg/edit/`（`model.blood`、`hit.blood`、`history.blood`）+ `pinshot/`（`editor.blood`、`editor_view.blood`、`annotation.blood`）。
 - **核心能力**：
@@ -45,7 +45,7 @@
 - **验收**：现有矩形/箭头/文字零回归；全部新增交互与“预览 == 导出 RGBA8”通过离线单测与 `scripts/verify.sh`。
 
 #### M2（优先批）：高频标注工具集（纯 Blood，零新增 FFI）
-- **状态**：待开始
+- **状态**：进行中
 - **目标**：补齐日常截图最高频的脱敏、序号、画笔、荧光笔与基础几何工具，并通过离屏选区合成纹理保证预览与导出完全一致。
 - **落位**：`pkg/edit/`（`censor.blood`、`number.blood`、`freeform.blood`、`shapes.blood`）+ `pinshot/` 紧凑工具栏接线。
 - **核心能力**：

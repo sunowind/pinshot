@@ -1,0 +1,150 @@
+/// Pure hit-testing for annotations and selection handles in original-image pixels.
+namespace edit
+
+priv fn dist_sq_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let vx: f64 = bx - ax
+    let vy: f64 = by - ay
+    let len_sq: f64 = vx * vx + vy * vy
+    if !(len_sq > 0.0) {
+        let dx: f64 = px - ax
+        let dy: f64 = py - ay
+        return dx * dx + dy * dy
+    }
+    let t_raw: f64 = ((px - ax) * vx + (py - ay) * vy) / len_sq
+    let t: f64 = if t_raw < 0.0 { 0.0 } else if t_raw > 1.0 { 1.0 } else { t_raw }
+    let cx: f64 = ax + t * vx
+    let cy: f64 = ay + t * vy
+    let dx: f64 = px - cx
+    let dy: f64 = py - cy
+    dx * dx + dy * dy
+}
+
+priv fn hit_rect_stroke(b: Bounds, thickness: u32, x: i64, y: i64, slop: i64) -> bool {
+    if b.x1 <= b.x0 || b.y1 <= b.y0 {
+        return false
+    }
+    if x < b.x0 - slop || x > b.x1 + slop || y < b.y0 - slop || y > b.y1 + slop {
+        return false
+    }
+    let t: i64 = thickness.to_i64()
+    let inner_x0: i64 = b.x0 + t + slop
+    let inner_x1: i64 = b.x1 - t - slop
+    let inner_y0: i64 = b.y0 + t + slop
+    let inner_y1: i64 = b.y1 - t - slop
+    if inner_x0 < inner_x1 && inner_y0 < inner_y1 {
+        if x > inner_x0 && x < inner_x1 && y > inner_y0 && y < inner_y1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn hit_ellipse_stroke(b: Bounds, thickness: u32, x: i64, y: i64, slop: i64) -> bool {
+    let w: f64 = (b.x1 - b.x0).to_f64()
+    let h: f64 = (b.y1 - b.y0).to_f64()
+    if !(w > 0.0) || !(h > 0.0) {
+        return false
+    }
+    let rx: f64 = w * 0.5
+    let ry: f64 = h * 0.5
+    let cx: f64 = b.x0.to_f64() + rx
+    let cy: f64 = b.y0.to_f64() + ry
+    let pad: f64 = thickness.to_f64() * 0.5 + slop.to_f64()
+    let outer_rx: f64 = rx + pad
+    let outer_ry: f64 = ry + pad
+    let dx: f64 = x.to_f64() - cx
+    let dy: f64 = y.to_f64() - cy
+    let out_d: f64 = (dx * dx) / (outer_rx * outer_rx) + (dy * dy) / (outer_ry * outer_ry)
+    if out_d > 1.0 {
+        return false
+    }
+    let inner_rx: f64 = rx - pad
+    let inner_ry: f64 = ry - pad
+    if inner_rx > 0.0 && inner_ry > 0.0 {
+        let in_d: f64 = (dx * dx) / (inner_rx * inner_rx) + (dy * dy) / (inner_ry * inner_ry)
+        if in_d < 1.0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Tests whether `(x, y)` in original-image pixels hits annotation `m` within `slop`.
+pub fn hit_mark(m: Mark, x: i64, y: i64, slop: i64) -> bool {
+    let pad: i64 = if slop > 0i64 { slop } else { 0i64 }
+    let b: Bounds = mark_bounds(m)
+    match mark_kind(m) {
+        .Rect => hit_rect_stroke(b, m.thickness, x, y, pad),
+        .Ellipse => hit_ellipse_stroke(b, m.thickness, x, y, pad),
+        .Arrow => {
+            let t: f64 = m.thickness.to_f64()
+            let r: f64 = (if pad.to_f64() > t { pad.to_f64() } else { t }) + 2.0
+            let d2: f64 = dist_sq_segment(
+                x.to_f64(), y.to_f64(),
+                m.x0.to_f64(), m.y0.to_f64(),
+                m.x1.to_f64(), m.y1.to_f64(),
+            )
+            if d2 <= r * r {
+                return true
+            }
+            // Check wider arrowhead region near the tip.
+            let tip_r: f64 = t * 2.5 + pad.to_f64()
+            let tdx: f64 = x.to_f64() - m.x1.to_f64()
+            let tdy: f64 = y.to_f64() - m.y1.to_f64()
+            tdx * tdx + tdy * tdy <= tip_r * tip_r
+        }
+        .Line => {
+            let half: f64 = m.thickness.to_f64() * 0.5
+            let r: f64 = (if pad.to_f64() > half { pad.to_f64() } else { half }) + 2.0
+            let d2: f64 = dist_sq_segment(
+                x.to_f64(), y.to_f64(),
+                m.x0.to_f64(), m.y0.to_f64(),
+                m.x1.to_f64(), m.y1.to_f64(),
+            )
+            d2 <= r * r
+        }
+        .Number => {
+            let r: f64 = (b.x1 - b.x0).to_f64() * 0.5 + pad.to_f64()
+            let cx: f64 = (b.x0 + b.x1).to_f64() * 0.5
+            let cy: f64 = (b.y0 + b.y1).to_f64() * 0.5
+            let dx: f64 = x.to_f64() - cx
+            let dy: f64 = y.to_f64() - cy
+            dx * dx + dy * dy <= r * r
+        }
+        _ => {
+            // Text, Solid, Pixelate, Blur, Pencil, Marker bounding hit.
+            b.x1 > b.x0 && b.y1 > b.y0
+                && x >= b.x0 - pad && x <= b.x1 + pad
+                && y >= b.y0 - pad && y <= b.y1 + pad
+        }
+    }
+}
+
+/// Tests whether `(x, y)` hits an interactive handle of `m` within `slop` pixels.
+pub fn hit_handle(m: Mark, x: i64, y: i64, slop: i64) -> Option<Handle> {
+    let pad: i64 = if slop > 0i64 { slop } else { 0i64 }
+    let handles: Vec<HandlePoint> = mark_handles(m)
+    let i: u64 = 0u64
+    while i < handles.len() {
+        let hp: HandlePoint = handles[i]
+        let dx: i64 = if x >= hp.x { x - hp.x } else { hp.x - x }
+        let dy: i64 = if y >= hp.y { y - hp.y } else { hp.y - y }
+        if dx <= pad && dy <= pad {
+            return .Some(hp.handle)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds the topmost (most recently added) annotation hit by `(x, y)` within `slop`.
+pub fn hit_top(h: History, x: i64, y: i64, slop: i64) -> Option<u64> {
+    let i: u64 = h.marks.len()
+    while i > 0u64 {
+        i -= 1u64
+        if hit_mark(h.marks[i], x, y, slop) {
+            return .Some(i)
+        }
+    }
+    .None
+}

@@ -1,7 +1,7 @@
 namespace pinshot
 
-const CELL: i64 = 41
-const BUTTONS: i64 = 11
+const CELL: i64 = 38
+const BUTTONS: i64 = 12
 const BAR_H: i64 = 34
 
 fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
@@ -19,16 +19,17 @@ fn button_at(s: Editor, x: i64, y: i64) -> Option<Action> {
     let (bx, by) = bar(s, b)
     if x < bx || x >= bx + CELL * BUTTONS || y < by || y >= by + BAR_H { return .None }
     match (x - bx) / CELL {
-        0 => .Some(.Rectangle)
-        1 => .Some(.Arrow)
-        2 => .Some(.Text)
-        3 => .Some(.Color)
-        4 => .Some(.Size)
-        5 => .Some(.Undo)
-        6 => .Some(.Redo)
-        7 => .Some(.Cancel)
-        8 => .Some(.Save)
-        9 => .Some(.Pin)
+        0 => .Some(.Select)
+        1 => .Some(.Rectangle)
+        2 => .Some(.Arrow)
+        3 => .Some(.Text)
+        4 => .Some(.Color)
+        5 => .Some(.Size)
+        6 => .Some(.Undo)
+        7 => .Some(.Redo)
+        8 => .Some(.Cancel)
+        9 => .Some(.Save)
+        10 => .Some(.Pin)
         _ => .Some(.Copy)
     }
 }
@@ -72,9 +73,32 @@ fn mask(s: Editor, mut c: ui.canvas.Ctx, b: capture.Box) {
     }
 }
 
+fn draw_selection_overlay(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64) {
+    let accent = ui.Color.srgb(59, 153, 252, 1.0)
+    let white = ui.Color.srgb(255, 255, 255, 1.0)
+    let kind = edit.mark_kind(m)
+    if kind != .Arrow && kind != .Line {
+        let mb = edit.mark_bounds(m)
+        let box_rect = capture.Box {
+            x0: mb.x0 / scale - 2,
+            y0: mb.y0 / scale - 2,
+            x1: mb.x1 / scale + 2,
+            y1: mb.y1 / scale + 2,
+        }
+        border(mut c, box_rect, 1, accent)
+    }
+    let handles = edit.mark_handles(m)
+    for hp in handles {
+        let x = hp.x / scale
+        let y = hp.y / scale
+        fill(mut c, x - 4, y - 4, x + 4, y + 4, accent)
+        fill(mut c, x - 3, y - 3, x + 3, y + 3, white)
+    }
+}
+
 fn chip(mut v: ui.View<Input>, key: str, label: str, x: i64, y: i64, w: i64, h: i64, bg: ui.Color) {
     let style = v.style(ui.Style { bg: .Some(bg), radius: 7.0 })
-    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), font: ui.Font { size_pt: 13.0 } })
+    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), font: ui.Font { size_pt: 12.5 } })
     v.stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
         v.row("chip", ui.Box { style, w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: h.to_f32() }, align: .Center, justify: .Center }) { mut v =>
             v.text("label", label, text)
@@ -96,7 +120,7 @@ fn hint_bar(mut v: ui.View<Input>, width: i64) {
 }
 
 fn draw_mark(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64, ink: ui.Color) {
-    if m.arrow {
+    if edit.mark_kind(m) == .Arrow {
         let k = scale.to_f64()
         let triangles = edit.arrow_triangles(m.x0, m.y0, m.x1, m.y1, m.thickness)
         for t in triangles {
@@ -115,6 +139,10 @@ fn color(ink: edit.Ink) -> ui.Color {
     ui.Color.srgb(r, g, b, 1.0)
 }
 
+fn color_label(ink: edit.Ink) -> str {
+    match ink { .Red => "红", .Blue => "蓝", .Green => "绿", .Yellow => "黄" }
+}
+
 fn text_entry(s: Editor, mut v: ui.View<Input>) {
     let x = std.num.min(s.start_x, s.width - 150)
     let y = std.num.min(s.start_y, s.height - 48)
@@ -130,13 +158,13 @@ fn text_entry(s: Editor, mut v: ui.View<Input>) {
     }
 }
 
-fn text_preview(s: Editor, mut v: ui.View<Input>, b: capture.Box, m: edit.Mark, index: u64) {
+fn text_preview(s: Editor, mut v: ui.View<Input>, b: capture.Box, m: edit.Mark, index: u64, live: bool) {
     if index >= s.textures.len() { return }
     let .Some(rect) = visible_text(m, b, s.scale) else { return }
     let texture = s.textures[index]
     let x = rect.x0
     let y = rect.y0
-    if texture.x != x || texture.y != y { return }
+    if !live && (texture.x != x || texture.y != y) { return }
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("tile-$index", ui.Box { h: .Fill, pad: ui.Insets { left: b.x0.to_f32(), top: b.y0.to_f32() } }) { mut v =>
         v.stack("clip", ui.Box { style: clip, w: .Fixed { pt: (b.x1 - b.x0).to_f32() }, h: .Fixed { pt: (b.y1 - b.y0).to_f32() },
@@ -153,13 +181,36 @@ fn shortcuts(mut v: ui.View<Input>) {
     v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Run { action: .Copy })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Run { action: .Undo })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Run { action: .Redo })
+    v.key(.Delete, ui.Mods {}, .DeleteSelected)
+    v.key(.Backspace, ui.Mods {}, .DeleteSelected)
+    v.key(.Left, ui.Mods {}, .Nudge { dx: -1, dy: 0 })
+    v.key(.Right, ui.Mods {}, .Nudge { dx: 1, dy: 0 })
+    v.key(.Up, ui.Mods {}, .Nudge { dx: 0, dy: -1 })
+    v.key(.Down, ui.Mods {}, .Nudge { dx: 0, dy: 1 })
+    v.key(.Left, ui.Mods { shift: true }, .Nudge { dx: -10, dy: 0 })
+    v.key(.Right, ui.Mods { shift: true }, .Nudge { dx: 10, dy: 0 })
+    v.key(.Up, ui.Mods { shift: true }, .Nudge { dx: 0, dy: -10 })
+    v.key(.Down, ui.Mods { shift: true }, .Nudge { dx: 0, dy: 10 })
+    v.key(.Char { ch: 118 }, ui.Mods {}, .Run { action: .Select })
+    v.key(.Char { ch: 114 }, ui.Mods {}, .Run { action: .Rectangle })
+    v.key(.Char { ch: 97 }, ui.Mods {}, .Run { action: .Arrow })
+    v.key(.Char { ch: 116 }, ui.Mods {}, .Run { action: .Text })
+}
+
+fn display_mark(s: Editor, i: u64) -> (edit.Mark, bool) {
+    if s.live_mark is .Some(live) {
+        if selected_index(s) == .Some(i) {
+            return (live, true)
+        }
+    }
+    (s.history.marks[i], false)
 }
 
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
     if s.typing {
         v.key(.Escape, ui.Mods {}, .Discard)
         v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
-    v.key(.Enter, ui.Mods {}, .Confirm)
+        v.key(.Enter, ui.Mods {}, .Confirm)
     } else { shortcuts(mut v) }
     let size = ui.Size { w: s.width.to_f32(), h: s.height.to_f32() }
     let dark = ui.Color.srgb(24, 30, 44, 0.96)
@@ -170,8 +221,9 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
             // Blood 0.0.26 allows 128 triangles per canvas, eight per rectangle.
             let start: u64 = 0
             while start < s.history.marks.len() {
-                if s.history.marks[start].tile is .Some(index) {
-                    text_preview(s, mut v, b, s.history.marks[start], index)
+                let (m0, live0) = display_mark(s, start)
+                if m0.tile is .Some(index) {
+                    text_preview(s, mut v, b, m0, index, live0)
                     start += 1
                     continue
                 }
@@ -182,11 +234,17 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
                 v.canvas_static("marks-$start", size) { mut c =>
                     c.set_clip(clip)
                     for i in start..end {
-                        let m = s.history.marks[i]
+                        let (m, _) = display_mark(s, i)
                         draw_mark(mut c, m, s.scale, color(m.ink))
                     }
                 }
                 start = end
+            }
+            if selected_mark(s) is .Some(sel) {
+                v.canvas_static("selected-mark", size) { mut c =>
+                    c.set_clip(clip)
+                    draw_selection_overlay(mut c, sel, s.scale)
+                }
             }
             v.canvas_static("selection", size) { mut c =>
                 if s.gesture == .Draw {
@@ -208,10 +266,22 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
             if s.typing {
                 chip(mut v, "confirm", "回车确认文字  ·  Esc 放弃文字", x, y, 200, BAR_H, dark)
                 text_entry(s, mut v)
-            } else if s.gesture == .Ignore {
-                let name = match s.style.ink { .Red => "红", .Blue => "蓝", .Green => "绿", .Yellow => "黄" }
-                let weight = if s.tool == .Text { "${font_size(s.style)}pt" } else { "${stroke(s.style)}pt" }
-                let labels: Vec<str> = ["矩形", "箭头", "文字", name, weight, "撤销", "重做", "取消", "保存", "置顶", "复制"]
+            } else if s.gesture == .Ignore && s.edit_mode == .None {
+                let (name, weight) = if selected_mark(s) is .Some(sel) {
+                    let w_str = if edit.mark_kind(sel) == .Text {
+                        let f_idx: u32 = if sel.tile is .Some(ti) {
+                            if ti < s.texts.len() { s.texts[ti].font } else { s.style.font }
+                        } else { s.style.font }
+                        "${font_size_for(f_idx)}pt"
+                    } else {
+                        "${sel.thickness.to_i64() / s.scale}pt"
+                    }
+                    (color_label(sel.ink), w_str)
+                } else {
+                    let w_str = if s.tool == .Text { "${font_size(s.style)}pt" } else { "${stroke(s.style)}pt" }
+                    (color_label(s.style.ink), w_str)
+                }
+                let labels: Vec<str> = ["选择", "矩形", "箭头", "文字", name, weight, "撤销", "重做", "取消", "保存", "置顶", "复制"]
                 for i in 0..labels.len() {
                     let left = x + i.to_i64() * CELL
                     let action = button_at(s, left, y)
@@ -231,7 +301,7 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
         let y = e.y.to_i64()
         match e.kind {
             .Down { button: .Left, .. } => .Send(.Down { x, y })
-            .Move => if s.gesture != .Ignore { .Send(.Move { x, y }) } else { .Pass }
+            .Move => if s.gesture != .Ignore || s.edit_mode != .None { .Send(.Move { x, y }) } else { .Pass }
             .Up { button: .Left } => .Send(.Up { x, y })
             .Cancel | .Blur => .Send(.Blur)
             .Key { key: .Space, .. } => .Send(.Space { held: true })

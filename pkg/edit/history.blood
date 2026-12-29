@@ -14,14 +14,31 @@ pub struct Mark {
     pub arrow: bool = false
     pub ink: Ink = .Red
     pub tile: Option<u64> = .None
+    pub kind: Kind = .Rect
+    pub group: u32 = 0u32
+    pub param: u16 = 0u16
+    pub path: u16 = 0u16
+}
+
+/// Command entry stored on the undo/redo stacks.
+@derive(Copy, Eq)
+priv enum UndoEntry {
+    Add { id: u64, mark: Mark }
+    Delete { index: u64, id: u64, mark: Mark }
+    Update { index: u64, before: Mark, after: Mark }
 }
 
 /// Annotation history. `marks` contains only currently visible annotations;
-/// undone marks wait on a private redo stack. `tiles` owns the straight RGBA8
-/// text images referenced by `Mark.tile`.
+/// command entries on `undo_stack`/`redo_stack` support add, delete, update and
+/// batch-grouped undo/redo. `tiles` owns the straight RGBA8 text images referenced
+/// by `Mark.tile`.
 pub struct History {
     pub marks: Vec<Mark>
-    priv redo: Vec<Mark>
+    priv ids: Vec<u64>
+    priv next_id: u64
+    priv next_group: u32
+    priv undo_stack: Vec<UndoEntry>
+    priv redo_stack: Vec<UndoEntry>
     pub tiles: Vec<pinclip.RgbaImage>
 }
 
@@ -34,8 +51,10 @@ priv fn valid_mark(mark: Mark) -> bool {
     if mark.thickness == 0u32 {
         return false
     }
-    if mark.tile is .Some(_) {
-        return valid_position(mark.x0, mark.y0)
+    let kind: Kind = mark_kind(mark)
+    if kind == .Text {
+        return mark.tile.is_some()
+            && valid_position(mark.x0, mark.y0)
             && mark.x1 > mark.x0
             && mark.y1 > mark.y0
     }
@@ -46,7 +65,9 @@ priv fn valid_mark(mark: Mark) -> bool {
     if mark.x0 > max || mark.y0 > max || mark.x1 > max || mark.y1 > max {
         return false
     }
-    if mark.arrow { return mark.x0 != mark.x1 || mark.y0 != mark.y1 }
+    if kind == .Arrow || kind == .Line {
+        return mark.x0 != mark.x1 || mark.y0 != mark.y1
+    }
     mark.x0 < mark.x1 && mark.y0 < mark.y1
 }
 
@@ -61,25 +82,45 @@ priv fn valid_image(image: pinclip.RgbaImage) -> bool {
     image.pixels.len() == count * 4u64
 }
 
-/// Drops undone marks and releases tiles that no visible mark references.
+priv fn entry_group(e: UndoEntry) -> u32 {
+    match e {
+        .Add { mark, .. } => mark.group,
+        .Delete { mark, .. } => mark.group,
+        .Update { after, .. } => after.group,
+    }
+}
+
+priv fn bump_tile_keep(keep: u64, tile: Option<u64>) -> u64 {
+    let .Some(index) = tile else { return keep }
+    if index < std.u64.MAX {
+        let end: u64 = index + 1u64
+        if end > keep { end } else { keep }
+    } else {
+        std.u64.MAX
+    }
+}
+
+/// Drops redo entries and releases trailing tiles that no visible mark or undo entry references.
 priv fn clear_redo(mut h: History) {
-    if h.redo.is_empty() { return }
-    h.redo.clear()
+    if h.redo_stack.is_empty() { return }
+    h.redo_stack.clear()
     let keep: u64 = 0u64
     let i: u64 = 0u64
     while i < h.marks.len() {
-        let mark: Mark = h.marks[i]
-        if mark.tile is .Some(index) {
-            if index < std.u64.MAX {
-                let end: u64 = index + 1u64
-                if end > keep {
-                    keep = end
-                }
-            } else {
-                keep = std.u64.MAX
+        keep = bump_tile_keep(keep, h.marks[i].tile)
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < h.undo_stack.len() {
+        match h.undo_stack[j] {
+            .Add { mark, .. } => keep = bump_tile_keep(keep, mark.tile),
+            .Delete { mark, .. } => keep = bump_tile_keep(keep, mark.tile),
+            .Update { before, after, .. } => {
+                keep = bump_tile_keep(keep, before.tile)
+                keep = bump_tile_keep(keep, after.tile)
             }
         }
-        i += 1u64
+        j += 1u64
     }
     while h.tiles.len() > keep {
         let _ = h.tiles.pop() catch {
@@ -90,7 +131,42 @@ priv fn clear_redo(mut h: History) {
 
 /// Creates an empty history.
 pub fn history() -> History {
-    History { marks: Vec.new(), redo: Vec.new(), tiles: Vec.new() }
+    History {
+        marks: Vec.new(),
+        ids: Vec.new(),
+        next_id: 1u64,
+        next_group: 1u32,
+        undo_stack: Vec.new(),
+        redo_stack: Vec.new(),
+        tiles: Vec.new(),
+    }
+}
+
+/// Allocates a non-zero batch group identifier for grouping multiple undo entries.
+pub fn next_group_id(mut h: History) -> u32 {
+    let g: u32 = h.next_group
+    h.next_group += 1u32
+    g
+}
+
+/// Returns the stable mark identifier at `index`, if in bounds.
+pub fn mark_id(h: History, index: u64) -> Option<u64> {
+    if index >= h.ids.len() {
+        return .None
+    }
+    .Some(h.ids[index])
+}
+
+/// Finds the current mark index for stable identifier `id`.
+pub fn find_id(h: History, id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < h.ids.len() {
+        if h.ids[i] == id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
 }
 
 /// Appends a valid mark and clears redo history. Invalid marks return `false`
@@ -104,16 +180,18 @@ pub fn add(mut h: History, mark: Mark) -> bool {
             return false
         }
     }
+    let id: u64 = h.next_id
+    h.next_id += 1u64
     h.marks.push(mark)
+    h.ids.push(id)
+    h.undo_stack.push(.Add { id: id, mark: mark })
     clear_redo(mut h)
     true
 }
 
 /// Adds a pre-colored straight RGBA8 text tile anchored at `(x, y)` in original
-/// image pixels and appends its mark. Invalid positions or images return `false`
-/// without changing marks, tiles or redo history. A successful add discards redo
-/// history and releases tiles owned only by the discarded redo marks.
-pub fn add_text(mut h: History, x: i64, y: i64, move image: pinclip.RgbaImage) -> bool {
+/// image pixels with explicit `ink` color metadata.
+pub fn add_text_ink(mut h: History, x: i64, y: i64, ink: Ink, move image: pinclip.RgbaImage) -> bool {
     if !valid_position(x, y) {
         return false
     }
@@ -125,36 +203,177 @@ pub fn add_text(mut h: History, x: i64, y: i64, move image: pinclip.RgbaImage) -
     clear_redo(mut h)
     let index: u64 = h.tiles.len()
     h.tiles.push(move image)
-    h.marks.push(Mark {
+    let mark: Mark = Mark {
         x0: x,
         y0: y,
         x1: x + width,
         y1: y + height,
         thickness: 1u32,
         arrow: false,
-        ink: .Red,
+        ink: ink,
         tile: .Some(index),
-    })
-    true
-}
-
-/// Moves the newest visible mark to the redo stack. Returns `false` when empty.
-pub fn undo(mut h: History) -> bool {
-    if h.marks.len() == 0u64 {
-        return false
+        kind: .Text,
     }
-    let mark: Mark = h.marks.pop() catch { std.NotFound {} => return false }
-    h.redo.push(mark)
-    true
-}
-
-/// Restores the newest undone mark. Returns `false` when there is nothing to redo.
-pub fn redo(mut h: History) -> bool {
-    if h.redo.len() == 0u64 {
-        return false
-    }
-    let mark: Mark = h.redo.pop() catch { std.NotFound {} => return false }
+    let id: u64 = h.next_id
+    h.next_id += 1u64
     h.marks.push(mark)
+    h.ids.push(id)
+    h.undo_stack.push(.Add { id: id, mark: mark })
+    true
+}
+
+/// Adds a pre-colored straight RGBA8 text tile anchored at `(x, y)` in original
+/// image pixels and appends its mark. Invalid positions or images return `false`
+/// without changing marks, tiles or redo history.
+pub fn add_text(mut h: History, x: i64, y: i64, move image: pinclip.RgbaImage) -> bool {
+    add_text_ink(mut h, x, y, .Red, move image)
+}
+
+/// Replaces the mark at `index` with `next` and records a single undoable update.
+/// Returns `false` if `index` is out of range, `next` is invalid, or unchanged.
+pub fn update_at(mut h: History, index: u64, next: Mark) -> bool {
+    if index >= h.marks.len() {
+        return false
+    }
+    if !valid_mark(next) {
+        return false
+    }
+    if next.tile is .Some(tile_index) {
+        if tile_index >= h.tiles.len() {
+            return false
+        }
+    }
+    let before: Mark = h.marks[index]
+    if before == next {
+        return false
+    }
+    h.marks[index] = next
+    h.undo_stack.push(.Update { index: index, before: before, after: next })
+    clear_redo(mut h)
+    true
+}
+
+/// Replaces a text mark at `index` with a newly rasterized tile and style metadata.
+pub fn update_text_tile(mut h: History, index: u64, ink: Ink, move image: pinclip.RgbaImage) -> bool {
+    if index >= h.marks.len() {
+        return false
+    }
+    let before: Mark = h.marks[index]
+    if mark_kind(before) != .Text {
+        return false
+    }
+    if !valid_image(image) {
+        return false
+    }
+    let width: i64 = image.width.to_i64()
+    let height: i64 = image.height.to_i64()
+    clear_redo(mut h)
+    let tile_index: u64 = h.tiles.len()
+    h.tiles.push(move image)
+    let after: Mark = Mark {
+        x1: before.x0 + width,
+        y1: before.y0 + height,
+        ink: ink,
+        tile: .Some(tile_index),
+        kind: .Text,
+        ..before
+    }
+    h.marks[index] = after
+    h.undo_stack.push(.Update { index: index, before: before, after: after })
+    true
+}
+
+/// Removes the mark at `index` and records an undoable delete.
+pub fn delete_at(mut h: History, index: u64) -> bool {
+    if index >= h.marks.len() {
+        return false
+    }
+    let mark: Mark = h.marks.remove_copy(index) catch { std.NotFound {} => return false }
+    let id: u64 = h.ids.remove_copy(index) catch { std.NotFound {} => return false }
+    h.undo_stack.push(.Delete { index: index, id: id, mark: mark })
+    clear_redo(mut h)
+    true
+}
+
+priv fn apply_undo_entry(mut h: History, entry: UndoEntry) {
+    match entry {
+        .Add { .. } => {
+            let _ = h.marks.pop() catch { std.NotFound {} => return }
+            let _ = h.ids.pop() catch { std.NotFound {} => return }
+        }
+        .Delete { index, id, mark } => {
+            let _ = h.marks.insert_copy(index, mark) catch { std.NotFound {} => return }
+            let _ = h.ids.insert_copy(index, id) catch { std.NotFound {} => return }
+        }
+        .Update { index, before, .. } => {
+            if index < h.marks.len() {
+                h.marks[index] = before
+            }
+        }
+    }
+}
+
+priv fn apply_redo_entry(mut h: History, entry: UndoEntry) {
+    match entry {
+        .Add { id, mark } => {
+            h.marks.push(mark)
+            h.ids.push(id)
+        }
+        .Delete { index, .. } => {
+            let _ = h.marks.remove_copy(index) catch { std.NotFound {} => return }
+            let _ = h.ids.remove_copy(index) catch { std.NotFound {} => return }
+        }
+        .Update { index, after, .. } => {
+            if index < h.marks.len() {
+                h.marks[index] = after
+            }
+        }
+    }
+}
+
+/// Undoes the newest action (or consecutive batch with the same non-zero group).
+pub fn undo(mut h: History) -> bool {
+    if h.undo_stack.is_empty() {
+        return false
+    }
+    let first: UndoEntry = h.undo_stack.pop() catch { std.NotFound {} => return false }
+    let group: u32 = entry_group(first)
+    apply_undo_entry(mut h, first)
+    h.redo_stack.push(first)
+    if group != 0u32 {
+        while !h.undo_stack.is_empty() {
+            let top_ix: u64 = h.undo_stack.len() - 1u64
+            if entry_group(h.undo_stack[top_ix]) != group {
+                break
+            }
+            let next: UndoEntry = h.undo_stack.pop() catch { std.NotFound {} => break }
+            apply_undo_entry(mut h, next)
+            h.redo_stack.push(next)
+        }
+    }
+    true
+}
+
+/// Redoes the newest undone action (or consecutive batch with the same non-zero group).
+pub fn redo(mut h: History) -> bool {
+    if h.redo_stack.is_empty() {
+        return false
+    }
+    let first: UndoEntry = h.redo_stack.pop() catch { std.NotFound {} => return false }
+    let group: u32 = entry_group(first)
+    apply_redo_entry(mut h, first)
+    h.undo_stack.push(first)
+    if group != 0u32 {
+        while !h.redo_stack.is_empty() {
+            let top_ix: u64 = h.redo_stack.len() - 1u64
+            if entry_group(h.redo_stack[top_ix]) != group {
+                break
+            }
+            let next: UndoEntry = h.redo_stack.pop() catch { std.NotFound {} => break }
+            apply_redo_entry(mut h, next)
+            h.undo_stack.push(next)
+        }
+    }
     true
 }
 
@@ -244,6 +463,31 @@ priv fn composite_tile(mut dst: pinclip.RgbaImage, tile: pinclip.RgbaImage, dest
     }
 }
 
+/// Renders a single mark onto `dst` with crop offset `(offset_x, offset_y)`.
+pub fn render_mark(h: History, mark: Mark, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
+    let x0 = shift(mark.x0, offset_x)
+    let y0 = shift(mark.y0, offset_y)
+    match mark_kind(mark) {
+        .Text => {
+            if mark.tile is .Some(tile_index) {
+                if tile_index < h.tiles.len() {
+                    composite_tile(mut dst, h.tiles[tile_index], x0, y0)
+                }
+            }
+        }
+        .Arrow => {
+            let x1 = shift(mark.x1, offset_x)
+            let y1 = shift(mark.y1, offset_y)
+            let _ = arrow_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
+        }
+        _ => {
+            let x1 = shift(mark.x1, offset_x)
+            let y1 = shift(mark.y1, offset_y)
+            let _ = outline_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
+        }
+    }
+}
+
 /// Renders all visible marks in order onto an already cropped destination image.
 /// `offset_x` and `offset_y` are the selection's top-left original-image pixel
 /// coordinates, so marks stay anchored to the original image and clip naturally at
@@ -251,22 +495,7 @@ priv fn composite_tile(mut dst: pinclip.RgbaImage, tile: pinclip.RgbaImage, dest
 pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
     let i: u64 = 0u64
     while i < h.marks.len() {
-        let mark: Mark = h.marks[i]
-        let x0 = shift(mark.x0, offset_x)
-        let y0 = shift(mark.y0, offset_y)
-        if mark.tile is .Some(tile_index) {
-            if tile_index < h.tiles.len() {
-                composite_tile(mut dst, h.tiles[tile_index], x0, y0)
-            }
-        } else if mark.arrow {
-            let x1 = shift(mark.x1, offset_x)
-            let y1 = shift(mark.y1, offset_y)
-            let _ = arrow_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
-        } else {
-            let x1 = shift(mark.x1, offset_x)
-            let y1 = shift(mark.y1, offset_y)
-            let _ = outline_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
-        }
+        render_mark(h, h.marks[i], mut dst, offset_x, offset_y)
         i += 1u64
     }
 }
