@@ -3,6 +3,28 @@
 /// No UI, pin content or native callbacks are represented here.
 namespace launch
 
+/// Cross-process launch channel used by the native window event loop. Provide at the
+/// application root; no call starts windows or touches screen/clipboard content.
+pub extern service Native {
+    /// `dir` empty uses the private per-user launch directory; otherwise it is an isolated
+    /// probe directory. `command`: 0 server only, 1 Capture, 2 PinClipboard, 3 Standalone,
+    /// 4 Command, or two distinct uppercase ASCII keys packed as (capture * 256 + clipboard).
+    /// Returns 1 when this process owns the server, 0 when an existing verified
+    /// server acknowledged the request, and a negative code on failure. A request is never
+    /// reported delivered without a matching receipt and is not replayed after sending.
+    fn start(dir: [u8], command: i32) -> i32 = "pinshot_launch_start"
+    /// Non-blocking event-loop pump. Returns 0, a queued command, or 0 while a surfaced
+    /// command is still waiting for `reply`. Keeps accepting after the last window closes.
+    fn poll() -> i32 = "pinshot_launch_poll"
+    /// Answers the currently surfaced command: 1 accepts, 0 rejects. No-op when idle.
+    fn reply(accepted: i32) = "pinshot_launch_reply"
+    /// Returns zero while another process is still delivering a command.
+    fn stop_idle() -> i32 = "pinshot_launch_stop_idle"
+    /// Idempotently closes connections, removes only the socket this process created and
+    /// releases the owner lock. Unanswered clients fail rather than receive a fake success.
+    fn stop() = "pinshot_launch_stop"
+}
+
 /// Maximum number of waiting requests behind the active request.
 pub const MAX_QUEUE: u64 = 8u64
 

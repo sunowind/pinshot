@@ -1,0 +1,47 @@
+namespace pinshot
+
+extern service ModeNative {
+    fn load() -> i32 = "pinshot_mode_load"
+    fn save(value: i32) = "pinshot_mode_save"
+}
+
+// Each pair is two ASCII virtual-key labels. The sign of the preference
+// remembers whether to reactivate the shortcuts on the next launch.
+fn valid_pair(pair: i32) -> bool {
+    let a = pair / 256
+    let b = pair % 256
+    a >= 65 && a <= 90 && b >= 65 && b <= 90 && a != b
+}
+
+fn saved_pair(value: i32) -> i32 {
+    if valid_pair(value) { return value }
+    if value >= -23130 && value < 0 && valid_pair(0 - value) { return 0 - value }
+    88 * 256 + 86 // X, V
+}
+
+fn letter(arg: str) -> i32 {
+    if arg.len() != 1 { return 0 }
+    let ch = arg.byte(0).to_i32()
+    if ch >= 97 && ch <= 122 { return ch - 32 }
+    ch
+}
+
+fn switch_mode(mut q: launch.State, code: i32) -> bool
+    needs { ModeNative, hotkey.Native, std.sys.Stdio } {
+    let saved = saved_pair(ModeNative.load())
+    if code == 4 {
+        hotkey.Native.disable()
+        q.mode = .Command
+        ModeNative.save(0 - saved)
+        return true
+    }
+    let pair = if code == 3 { saved } else { code }
+    if !valid_pair(pair) { return false }
+    if hotkey.Native.enable(pair / 256, pair % 256) != 0 {
+        std.sys.Stdio.eprintln("Pinshot: shortcut registration failed. Choose two available keys with --standalone X V.")
+        return false
+    }
+    q.mode = .Standalone
+    ModeNative.save(pair)
+    true
+}

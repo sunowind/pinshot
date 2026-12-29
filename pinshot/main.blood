@@ -15,21 +15,36 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
     for host in hosts { pin.Native.panel_visible(host, visible) }
 }
 
-fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, pin.Native, capture.ScreenNative, AnnotationNative } {
-    state.pending_capture = false
+fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q: launch.State) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, AnnotationNative } {
     let hosts: Vec<u64> = []
     for p in state.panels {
         let _ = r.with_window(p.id, |mut sh| { hosts.push(sh.host_handle()) })
     }
     show_pins(hosts, 0)
     defer { show_pins(hosts, 1) }
-    let .Some(screen) = capture.screen() else { return }
-    let result = edit_screen(screen)
+    let .Some(screen) = capture.screen() else { return 7u8 }
+    let result = edit_screen(screen, mut q)
     if move result is .Some(p) {
         let _ = pin.append_panel(mut state, move p)
         r.wake_now()
     }
+    0u8
+}
+
+fn append_clipboard(mut state: pin.State, mut center: Option<u64>) -> u8 needs { ui.desktop.Host, std.sys.Stdio } {
+    let source = pin.read_panel() catch {
+        _ => {
+            std.sys.Stdio.eprintln("Pinshot: could not read the clipboard image.")
+            return 3u8
+        }
+    }
+    let .Some(p) = move source else {
+        std.sys.Stdio.eprintln("Pinshot: no image on the clipboard.")
+        return 4u8
+    }
+    center = .Some(pin.append_panel(mut state, move p))
+    0u8
 }
 
 fn flush_save(mut state: pin.State) needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
@@ -44,13 +59,21 @@ fn flush_save(mut state: pin.State) needs { ui.desktop.Host, std.sys.Fs } fails 
 }
 
 @derive(Copy, Eq)
-enum Startup { Demo, Edit, Sample, Capture, Clipboard, Help, Invalid }
+enum Startup { Demo, Edit, Sample, Capture, Clipboard, Standalone { keys: i32 }, Command, Help, Invalid }
 
 // Validate the entire invocation before opening windows or accessing the desktop.
 fn startup() -> Startup needs { std.sys.Env } {
-    if std.sys.Env.arg(1).is_some() { return .Invalid }
     let .Some(arg) = std.sys.Env.arg(0) else { return .Demo }
+    if arg == "--standalone" {
+        let .Some(a) = std.sys.Env.arg(1) else { return .Standalone { keys: 3 } }
+        let .Some(b) = std.sys.Env.arg(2) else { return .Invalid }
+        let pair = letter(a) * 256 + letter(b)
+        if std.sys.Env.arg(3).is_some() || !valid_pair(pair) { return .Invalid }
+        return .Standalone { keys: pair }
+    }
+    if std.sys.Env.arg(1).is_some() { return .Invalid }
     match arg {
+        "--command" => .Command
         "--edit" => .Edit
         "--sample" => .Sample
         "--capture" => .Capture
@@ -60,30 +83,38 @@ fn startup() -> Startup needs { std.sys.Env } {
     }
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, pin.Native, capture.ScreenNative, AnnotationNative } {
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, AnnotationNative } {
     let mode = startup()
     if mode == .Invalid || mode == .Help {
-        std.sys.Stdio.eprintln("Usage: Pinshot [--edit | --sample | --capture | --clipboard | --help]")
+        std.sys.Stdio.eprintln("Usage: Pinshot [--edit | --sample | --capture | --clipboard | --standalone [X V] | --command | --help]")
         return if mode == .Help { 0u8 } else { 64u8 }
     }
-    let from_clipboard = mode == .Clipboard
-    let state = if from_clipboard {
-        let source = pin.read_panel() catch {
-            _ => {
-                std.sys.Stdio.eprintln("Pinshot: could not read the clipboard image.")
-                return 3u8
-            }
+    let q = launch.new(.Command)
+    let saved = ModeNative.load()
+    let code: i32 = match mode {
+        .Capture => 1
+        .Clipboard => 2
+        .Standalone { keys } => keys
+        .Command => 4
+        .Demo if valid_pair(saved) => 3
+        _ => 0
+    }
+    let connected = code != 0
+    if connected {
+        let role = launch.Native.start("", code)
+        if role == 0 { return 0u8 }
+        if role != 1 {
+            if role == -3 && code >= 3 {
+                std.sys.Stdio.eprintln("Pinshot: mode change rejected. Check shortcut conflicts.")
+            } else { std.sys.Stdio.eprintln("Pinshot: command delivery failed ($role).") }
+            return 8u8
         }
-        let .Some(p) = move source else {
-            std.sys.Stdio.eprintln("Pinshot: no image on the clipboard.")
-            return 4u8
-        }
-        pin.State { panels: [move p], pending_copy: .None }
-    } else if mode == .Edit || mode == .Capture {
-        let result = if mode == .Capture {
-            let .Some(screen) = capture.screen() else { return 7u8 }
-            edit_screen(screen)
-        } else { run_editor() }
+    }
+    defer launch.Native.stop()
+    let state = if connected {
+        pin.State { panels: [], pending_copy: .None }
+    } else if mode == .Edit {
+        let result = run_editor(mut q)
         let .Some(p) = move result else { return 0u8 }
         pin.State { panels: [move p], pending_copy: .None }
     } else if mode == .Sample {
@@ -96,37 +127,59 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     } else { pin.initial_state() }
     let r = ui.app.Runner.open<u64, pin.Msg>()
     defer { r.close() }
-    r.set_quit_policy(.LastWindowClosed)
-    r.set_idle_wait_ms(250u64)
-    // First turn opens the FloatingPanel windows; wake immediately so we can upload before waiting on input.
-    r.wake_now()
-    let alive = r.next(mut state, pin.shell, pin.draw, { mut s, move msg, mut cmds =>
-        pin.update(mut s, move msg, mut cmds)
-    })
-    if !alive { return 0u8 }
-    if r.open_count() == 0u64 { return 2u8 }
-    if from_clipboard {
-        let _ = r.with_window(pin.PANEL_1_ID, |mut sh| {
-            if sh.display_at_pointer() is .Some(screen) {
-                pin.center_image(mut state.panels[0], screen.visible_rect(), screen.scale)
-            }
-        })
-    }
-    pin.upload_images(mut r, mut state)
-    for p in state.panels {
-        if !p.uploaded { return 5u8 }
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(50)
+    defer hotkey.Native.disable()
+    if connected {
+        // Consume the local launch request before accepting other processes.
+        let first = launch.Native.poll()
+        if first != code { return 8u8 }
+        launch.Native.reply(1)
+        if code >= 3 {
+            if !switch_mode(mut q, code) { return 9u8 }
+        } else {
+            if valid_pair(saved) { let _ = switch_mode(mut q, 3) }
+            let _ = admit(mut q, code)
+        }
     }
     pin.Native.pinch_install()
-    sync_pinch(mut r, state)
-    r.invalidate_all()
-    while r.next(mut state, pin.shell, pin.draw, { mut s, move msg, mut cmds =>
-        pin.update(mut s, move msg, mut cmds)
-    }) {
+    let status: u8 = 0
+    let center: Option<u64> = .None
+    r.wake_now()
+    loop {
+        let _ = receive(mut q)
+        q.pins = state.panels.len()
+        if launch.should_exit(q) && launch.Native.stop_idle() != 0 { return status }
+        if q.active is .Some(request) {
+            let result = if request.kind == .Capture {
+                capture_again(mut r, mut state, mut q)
+            } else { append_clipboard(mut state, mut center) }
+            if request.id == 1 { status = result }
+            let _ = launch.complete(mut q, request.id)
+            r.wake_now()
+        }
+        let alive = r.next(mut state, pin.shell, pin.draw, { mut s, move msg, mut cmds =>
+            pin.update(mut s, move msg, mut cmds)
+        })
+        if !alive { return status }
+        if center is .Some(id) {
+            center = .None
+            let _ = r.with_window(id, |mut sh| {
+                if sh.display_at_pointer() is .Some(screen) {
+                    for i in 0..state.panels.len() {
+                        if state.panels[i].id == id {
+                            pin.center_image(mut state.panels[i], screen.visible_rect(), screen.scale)
+                        }
+                    }
+                }
+            })
+        }
         if !state.panels.is_empty() && !state.panels[state.panels.len() - 1].uploaded {
             pin.upload_images(mut r, mut state)
-            if !state.panels[state.panels.len() - 1].uploaded {
+            while !state.panels.is_empty() && !state.panels[state.panels.len() - 1].uploaded {
                 std.sys.Stdio.eprintln("Pinshot: could not upload the new pin.")
                 let _ = state.panels.pop() catch { std.NotFound {} => return 5u8 }
+                status = 5
             }
             r.invalidate_all()
         }
@@ -142,11 +195,13 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         if (try flush_save(mut state)) is .Err(_) {
             std.sys.Stdio.eprintln("Pinshot: save failed. The panel is still open.")
         }
-        if state.pending_capture { capture_again(mut r, mut state) }
+        if state.pending_capture {
+            state.pending_capture = false
+            let _ = launch.submit(mut q, .Capture)
+        }
     }
-    0u8
 }
 
 pub fn main() -> u8 {
-    provide { AnnotationNative, capture.ScreenNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+    provide { launch.Native, hotkey.Native, pinshot.ModeNative, AnnotationNative, capture.ScreenNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

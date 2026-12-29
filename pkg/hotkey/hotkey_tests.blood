@@ -1,0 +1,204 @@
+/// Offline tests for `pkg/hotkey`: pure validation/mapping plus the `hotkey.Stub` state
+/// machine. No test provides or calls `hotkey.Native`, so Carbon hotkeys are never registered.
+namespace hotkey.tests
+
+priv const A: i32 = 65i32
+priv const B: i32 = 66i32
+priv const C: i32 = 67i32
+priv const D: i32 = 68i32
+
+test "is_letter accepts only uppercase ASCII A to Z" {
+    assert !hotkey.is_letter(64i32)
+    assert hotkey.is_letter(A)
+    assert hotkey.is_letter(90i32)
+    assert !hotkey.is_letter(91i32)
+    assert !hotkey.is_letter(97i32)
+    assert !hotkey.is_letter(0i32)
+    assert !hotkey.is_letter(-1i32)
+}
+
+test "validate classifies invalid and duplicate pairs" {
+    assert hotkey.validate(A, B) == hotkey.OK
+    assert hotkey.validate(65i32 + 25i32, 90i32 - 25i32) == hotkey.OK
+    assert hotkey.validate(97i32, B) == hotkey.ERR_INVALID
+    assert hotkey.validate(A, 66i32 + 32i32) == hotkey.ERR_INVALID
+    assert hotkey.validate(A, A) == hotkey.ERR_DUPLICATE
+    assert hotkey.validate(0i32, 0i32) == hotkey.ERR_INVALID
+}
+
+test "action_from_poll maps only 1 and 2" {
+    assert hotkey.action_from_poll(hotkey.NONE) is .None
+    assert hotkey.action_from_poll(hotkey.CAPTURE) is .Some(.Capture)
+    assert hotkey.action_from_poll(hotkey.CLIPBOARD) is .Some(.Clipboard)
+    assert hotkey.action_from_poll(3i32) is .None
+    assert hotkey.action_from_poll(-1i32) is .None
+}
+
+test "stub rejects invalid input before touching state" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, 97i32) == hotkey.ERR_INVALID
+    assert s.enable(A, A) == hotkey.ERR_DUPLICATE
+    assert s.enable_calls() == 0u64
+    assert s.active_capture() is .None
+    assert s.poll() == hotkey.NONE
+
+    // A one-shot setup error is preserved until a valid enable consumes it.
+    s.set_next_enable_error(hotkey.ERR_SETUP)
+    assert s.enable(A, A) == hotkey.ERR_DUPLICATE
+    assert s.enable(A, B) == hotkey.ERR_SETUP
+    assert s.active_capture() is .None
+    assert s.enable(A, B) == hotkey.OK
+    assert s.active_capture() is .Some(A)
+    assert s.active_clipboard() is .Some(B)
+}
+
+test "stub enable is idempotent and preserves queued presses" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, B) == hotkey.OK
+    assert s.enable_calls() == 1u64 && s.change_calls() == 1u64
+
+    s.press_capture()
+    assert s.queued() == 1u64
+    assert s.enable(A, B) == hotkey.OK
+    assert s.enable_calls() == 2u64 && s.change_calls() == 1u64
+    assert s.queued() == 1u64
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.NONE
+}
+
+test "stub suppresses key repeat until release" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, B) == hotkey.OK
+
+    s.press_capture()
+    s.press_capture()
+    s.press_capture()
+    assert s.queued() == 1u64
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.NONE
+
+    s.release_capture()
+    s.press_capture()
+    assert s.poll() == hotkey.CAPTURE
+
+    s.press_clipboard()
+    s.press_clipboard()
+    assert s.queued() == 1u64
+    assert s.poll() == hotkey.CLIPBOARD
+    assert s.poll() == hotkey.NONE
+    s.release_clipboard()
+    s.press_clipboard()
+    assert s.poll() == hotkey.CLIPBOARD
+}
+
+test "stub polls queued presses in FIFO order and bounds the queue" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, B) == hotkey.OK
+
+    s.press_capture()
+    s.release_capture()
+    s.press_clipboard()
+    s.release_clipboard()
+    s.press_capture()
+    s.release_capture()
+    assert s.queued() == 3u64
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.CLIPBOARD
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.NONE
+
+    let i: u64 = 0u64
+    while i < hotkey.MAX_QUEUE + 5u64 {
+        s.press_capture()
+        s.release_capture()
+        i += 1u64
+    }
+    assert s.queued() == hotkey.MAX_QUEUE
+}
+
+test "stub disable releases configuration and clears the queue" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, B) == hotkey.OK
+    s.press_capture()
+    s.release_capture()
+    s.press_clipboard()
+    s.release_clipboard()
+    assert s.queued() == 2u64
+
+    s.disable()
+    assert s.disable_calls() == 1u64
+    assert s.active_capture() is .None
+    assert s.active_clipboard() is .None
+    assert s.queued() == 0u64
+    assert s.poll() == hotkey.NONE
+    s.press_capture()
+    assert s.poll() == hotkey.NONE
+
+    // Disabled again is harmless, and re-enabling starts with a clean queue.
+    s.disable()
+    assert s.disable_calls() == 2u64
+    assert s.enable(A, B) == hotkey.OK
+    s.press_clipboard()
+    assert s.poll() == hotkey.CLIPBOARD
+}
+
+test "stub conflict keeps the old pair and its queued presses" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, B) == hotkey.OK
+    s.press_capture()
+    s.release_capture()
+
+    s.conflict(D)
+    assert s.enable(C, D) == hotkey.ERR_CONFLICT
+    assert s.active_capture() is .Some(A)
+    assert s.active_clipboard() is .Some(B)
+    assert s.change_calls() == 1u64
+    assert s.queued() == 1u64
+    assert s.poll() == hotkey.CAPTURE
+
+    // Old hotkeys still work after a failed change.
+    s.press_clipboard()
+    assert s.poll() == hotkey.CLIPBOARD
+
+    s.clear_conflicts()
+    assert s.enable(C, D) == hotkey.OK
+    assert s.active_capture() is .Some(C)
+    assert s.active_clipboard() is .Some(D)
+    assert s.change_calls() == 2u64
+}
+
+test "stub reconfiguration reuses overlaps, swaps roles and rejects new conflicts" {
+    let s = hotkey.Stub.new()
+    assert s.enable(A, B) == hotkey.OK
+    s.press_capture()
+    s.release_capture()
+    s.conflict(C)
+
+    // One retained key plus one conflicting new key still keeps A/B.
+    assert s.enable(A, C) == hotkey.ERR_CONFLICT
+    assert s.active_capture() is .Some(A)
+    assert s.active_clipboard() is .Some(B)
+    assert s.queued() == 1u64
+
+    // Successful change clears presses queued under the old pair.
+    assert s.enable(A, D) == hotkey.OK
+    assert s.active_capture() is .Some(A)
+    assert s.active_clipboard() is .Some(D)
+    assert s.queued() == 0u64
+
+    // Swapping roles keeps both letters active and maps new presses accordingly.
+    assert s.enable(D, A) == hotkey.OK
+    assert s.active_capture() is .Some(D)
+    assert s.active_clipboard() is .Some(A)
+    s.press_capture()
+    s.release_capture()
+    s.press_clipboard()
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.CLIPBOARD
+
+    // An injected setup failure also keeps the active pair.
+    s.set_next_enable_error(hotkey.ERR_SETUP)
+    assert s.enable(A, B) == hotkey.ERR_SETUP
+    assert s.active_capture() is .Some(D)
+    assert s.active_clipboard() is .Some(A)
+}

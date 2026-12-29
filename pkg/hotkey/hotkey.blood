@@ -1,0 +1,98 @@
+/// Releasable macOS global hotkeys fixed to Command+Shift plus an uppercase ASCII letter.
+///
+/// The bridge uses Carbon `RegisterEventHotKey` and an application event handler, so it needs
+/// no keyboard event tap and no Accessibility permission. Calls are for the main UI thread.
+namespace hotkey
+
+/// Carbon-backed global hotkey service. Provide at the application root, or use the pure
+/// `Native.Memory` layer in offline tests.
+pub extern service Native {
+    /// Registers Command+Shift+`capture` and Command+Shift+`clipboard` (`A`..`Z`, ASCII
+    /// uppercase). Returns 0 on success. Nonzero codes are `ERR_INVALID`, `ERR_DUPLICATE`,
+    /// `ERR_CONFLICT` or `ERR_SETUP`. Re-enabling the active pair is idempotent and keeps
+    /// queued presses. A failed change keeps the previous pair and its registrations. A
+    /// successful change clears presses queued under the old pair.
+    fn enable(capture: i32, clipboard: i32) -> i32 = "pinshot_hotkey_enable"
+    /// Unregisters both hotkeys, removes the event handler and clears queued presses.
+    fn disable() = "pinshot_hotkey_disable"
+    /// Non-blocking dequeue. Returns 0 none, 1 capture, 2 clipboard. Key-repeat presses
+    /// while the key is still held are ignored until its release event.
+    fn poll() -> i32 = "pinshot_hotkey_poll"
+}
+
+/// `Native.enable` succeeded.
+pub const OK: i32 = 0i32
+/// A letter argument was not ASCII `A`..`Z`.
+pub const ERR_INVALID: i32 = 1i32
+/// Capture and clipboard were assigned the same letter.
+pub const ERR_DUPLICATE: i32 = 2i32
+/// Another application already owns at least one requested Command+Shift+letter hotkey.
+pub const ERR_CONFLICT: i32 = 3i32
+/// The Carbon event handler or hotkey registration could not be installed.
+pub const ERR_SETUP: i32 = 4i32
+
+/// `Native.poll` found no pending press.
+pub const NONE: i32 = 0i32
+/// `Native.poll` returned a capture press.
+pub const CAPTURE: i32 = 1i32
+/// `Native.poll` returned a clipboard press.
+pub const CLIPBOARD: i32 = 2i32
+
+/// Maximum pending presses retained before new presses are dropped. Keep in sync with
+/// `PINSHOT_HOTKEY_QUEUE_CAP` in `native.m` and `STUB_QUEUE_CAPACITY` in `stub.blood`.
+pub const MAX_QUEUE: u64 = 32u64
+
+/// Action triggered by a global hotkey.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Capture
+    Clipboard
+}
+
+/// True for ASCII bytes `'A'`..`'Z'` interpreted as `0`..`255` code points.
+pub fn is_letter(code: i32) -> bool {
+    code >= 65i32 && code <= 90i32
+}
+
+/// Validates a letter pair before touching the native bridge.
+/// Returns `OK`, `ERR_INVALID` or `ERR_DUPLICATE`.
+pub fn validate(capture: i32, clipboard: i32) -> i32 {
+    if !is_letter(capture) || !is_letter(clipboard) {
+        ERR_INVALID
+    } else if capture == clipboard {
+        ERR_DUPLICATE
+    } else {
+        OK
+    }
+}
+
+/// Decodes a `Native.poll` code into an action. Unknown codes defensively yield `.None`.
+pub fn action_from_poll(code: i32) -> Option<Action> {
+    if code == CAPTURE {
+        .Some(.Capture)
+    } else if code == CLIPBOARD {
+        .Some(.Clipboard)
+    } else {
+        .None
+    }
+}
+
+/// Validated enable wrapper. Invalid or duplicate pairs are rejected without calling
+/// `Native.enable`, preserving any active hotkeys.
+pub fn enable(capture: i32, clipboard: i32) -> i32 needs { Native } {
+    let check = validate(capture, clipboard)
+    if check != OK {
+        return check
+    }
+    Native.enable(capture, clipboard)
+}
+
+/// Releases the global hotkeys and clears queued presses.
+pub fn disable() needs { Native } {
+    Native.disable()
+}
+
+/// Non-blocking poll returning the decoded action.
+pub fn poll() -> Option<Action> needs { Native } {
+    action_from_poll(Native.poll())
+}

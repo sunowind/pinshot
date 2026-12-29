@@ -1,4 +1,4 @@
-/// Native experiment built separately from pinshot.main. Commands are injected
+/// Native experiment built separately from pinshot.main. Commands arrive from other processes
 /// between Runner turns. Only generated images and an in-memory clipboard exist.
 namespace pinshot.probe
 
@@ -12,7 +12,7 @@ fn tick(mut r: ui.app.Runner<u64, pin.Msg>, mut pins: pin.State) needs { ui.Wind
     for panel in pins.panels { assert panel.uploaded }
 }
 
-fn exercise() needs { ui.WindowHost, ui.desktop.Host } fails { pinclip.Error } {
+fn exercise() needs { ui.WindowHost, ui.desktop.Host, launch.Native, hotkey.Native, pinshot.ModeNative, std.sys.Stdio } fails { pinclip.Error, std.sys.IoError } {
     let q = launch.new(.Command)
     let pins = pin.State { panels: [], pending_copy: .None }
     let r = ui.app.Runner.open<u64, pin.Msg>()
@@ -23,8 +23,15 @@ fn exercise() needs { ui.WindowHost, ui.desktop.Host } fails { pinclip.Error } {
     tick(mut r, mut pins)
     let pixels = pin.test_image(96, 64, 42)
     pinclip.copy_rgba_png(pixels, 96, 64)?
-    let start = launch.submit(mut q, .Capture)
-    let .Started { request } = start else { assert false; return }
+    r.set_idle_wait_ms(50)
+    std.sys.Stdio.write_out("READY\n")?
+    while q.active.is_none() {
+        let alive = r.next(mut pins, pin.shell, pin.draw, { mut _s, move _msg, mut _cmds => () })
+        assert alive
+        let _ = pinshot.receive(mut q)
+    }
+    let .Some(request) = q.active else { assert false; return }
+    assert request.kind == .Capture
     {
         let e = pinshot.editor()
         let edit = ui.app.Runner.open<u64, pinshot.Input>()
@@ -40,14 +47,27 @@ fn exercise() needs { ui.WindowHost, ui.desktop.Host } fails { pinclip.Error } {
         pinshot.change(mut e, .Down { x: 40, y: 40 })
         pinshot.change(mut e, .Up { x: 240, y: 160 })
         let area = e.area
-        let again = launch.submit(mut q, .Capture)
-        assert again == .Reused { id: request.id }
-        let queued = launch.submit(mut q, .PinClipboard)
-        assert queued is .Queued { .. }
+        edit.set_idle_wait_ms(50)
+        std.sys.Stdio.write_out("EDITOR\n")?
+        loop {
+            let editing = edit.next(mut e, pinshot.editor_shell,
+                { _id, state, mut v => pinshot.editor_draw(state, mut v) }, pinshot.editor_update)
+            assert editing
+            if pinshot.receive(mut q) > 0 { break }
+        }
+        assert q.active == .Some(request) && q.queue.is_empty()
         pin.update_state(mut pins, .Close { id: old }, 0.0, 0.0)
         let closed = launch.close_pin(mut q)
         tick(mut r, mut pins)
         assert closed && pins.panels.is_empty() && !launch.should_exit(q)
+        std.sys.Stdio.write_out("CLOSED\n")?
+        while q.queue.is_empty() {
+            let alive_edit = edit.next(mut e, pinshot.editor_shell,
+                { _id, state, mut v => pinshot.editor_draw(state, mut v) }, pinshot.editor_update)
+            assert alive_edit
+            let _ = pinshot.receive(mut q)
+        }
+        assert q.queue.len() == 1 && q.active == .Some(request)
         edit.invalidate_all()
         edit.wake_now()
         let still_open = edit.next(mut e, pinshot.editor_shell,
@@ -68,6 +88,7 @@ fn exercise() needs { ui.WindowHost, ui.desktop.Host } fails { pinclip.Error } {
     tick(mut r, mut pins)
     assert done == .Idle && !launch.should_exit(q)
     assert fresh != old && pins.panels[0].rgba == pixels
+    std.sys.Stdio.write_out("PIN\n")?
     pin.update_state(mut pins, .Close { id: fresh }, 0.0, 0.0)
     let closed = launch.close_pin(mut q)
     tick(mut r, mut pins)
@@ -77,8 +98,20 @@ fn exercise() needs { ui.WindowHost, ui.desktop.Host } fails { pinclip.Error } {
     assert !alive
 }
 
-pub fn main() -> u8 fails { pinclip.Error } {
-    provide { ui.WindowHost, ui.desktop.Host.Memory } {
+pub fn main() -> u8 fails { pinclip.Error, std.sys.IoError } {
+    provide { std.sys.Host, launch.Native, hotkey.Native, pinshot.ModeNative, ui.WindowHost, ui.desktop.Host.Memory } {
+        let .Some(dir) = std.sys.Env.var("PINSHOT_PROBE_DIR") else { return 64u8 }
+        if !dir.starts_with("/") { return 64u8 }
+        let code: i32 = match std.sys.Env.arg(0) {
+            .None => 0
+            .Some("--capture") => 1
+            .Some("--clipboard") => 2
+            _ => return 64u8
+        }
+        let role = launch.Native.start(dir, code)
+        if role != 1 { return if role == 0 && code != 0 { 0u8 } else { 1u8 } }
+        defer launch.Native.stop()
+        if code != 0 { return 2u8 }
         exercise()?
         assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
         0u8

@@ -7,5 +7,5 @@ export PATH="$PWD/.local-tools:$PATH"
 mkdir -p build
 blood pkg fetch
 blood --frozen build pinshot.probe.main --dev -o build/SessionProbe
-build/SessionProbe
+bash spikes/launch/native-session.sh
 echo 'ok: editor survived last pin close, queued memory image opened after cancel, idle runner exited'

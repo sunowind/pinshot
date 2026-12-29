@@ -1,0 +1,14 @@
+/// Releasable global hotkeys via Carbon RegisterEventHotKey (Command+Shift+letter).
+Package {
+    name: "hotkey"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["pinshot_hotkey_enable", "pinshot_hotkey_disable", "pinshot_hotkey_poll"]
+        macos: Link {
+            c_sources: ["native.m"]
+            frameworks: ["Carbon"]
+            c_flags: ["-fobjc-arc"]
+        }
+    }
+}

@@ -10,3 +10,17 @@ uint32_t pinshot_style_load(void) {
 void pinshot_style_save(uint32_t style) {
     [NSUserDefaults.standardUserDefaults setInteger:style forKey:key];
 }
+
+// Keep CLI and Launch Services in the same preference domain.
+static NSString *const modeKey = @"PinshotLaunchKeysV1";
+static NSUserDefaults *modeDefaults(void) {
+    return [[NSUserDefaults alloc] initWithSuiteName:@"local.pinshot"];
+}
+
+int32_t pinshot_mode_load(void) {
+    return (int32_t)[modeDefaults() integerForKey:modeKey];
+}
+
+void pinshot_mode_save(int32_t value) {
+    [modeDefaults() setInteger:value forKey:modeKey];
+}

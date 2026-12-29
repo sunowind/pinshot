@@ -1,0 +1,178 @@
+/// Pure offline model of the global hotkey contract (`hotkey.Stub`). It never calls Carbon or
+/// any native symbol, so tests can safely exercise conflicts, queueing and repeat suppression.
+namespace hotkey
+
+priv const STUB_QUEUE_CAPACITY: u64 = MAX_QUEUE
+
+/// In-memory state machine mirroring `Native` semantics for offline tests.
+pub struct Stub {
+    priv active: bool = false
+    priv capture: i32 = 0i32
+    priv clipboard: i32 = 0i32
+    priv queue: Vec<i32> = []
+    priv capture_pressed: bool = false
+    priv clipboard_pressed: bool = false
+    priv conflicts: Vec<i32> = []
+    priv next_enable_error: Option<i32> = .None
+    priv enable_calls: u64 = 0u64
+    priv change_calls: u64 = 0u64
+    priv disable_calls: u64 = 0u64
+}
+
+/// Creates a disabled stub with no queued presses or injected conflicts.
+pub fn Stub.new() -> Stub {
+    Stub {}
+}
+
+priv fn stub_has(codes: Vec<i32>, code: i32) -> bool {
+    for item in codes {
+        if item == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn stub_letter_blocked(conflicts: Vec<i32>, letter: i32, old_capture: i32, old_clipboard: i32) -> bool {
+    if letter == old_capture || letter == old_clipboard {
+        return false
+    }
+    stub_has(conflicts, letter)
+}
+
+/// Marks an uppercase letter as owned by another application until cleared.
+pub fn Stub.conflict(mut s: Stub, code: i32) {
+    if !is_letter(code) {
+        return
+    }
+    if !stub_has(s.conflicts, code) {
+        s.conflicts.push(code)
+    }
+}
+
+/// Clears any injected external conflicts.
+pub fn Stub.clear_conflicts(mut s: Stub) {
+    s.conflicts.clear()
+}
+
+/// Sets a one-shot failure for the next valid enable call; `OK` clears it.
+pub fn Stub.set_next_enable_error(mut s: Stub, code: i32) {
+    if code == OK {
+        s.next_enable_error = .None
+    } else {
+        s.next_enable_error = .Some(code)
+    }
+}
+
+/// Mirrors `Native.enable`: validates, applies atomically and keeps the old pair on failure.
+pub fn Stub.enable(mut s: Stub, capture: i32, clipboard: i32) -> i32 {
+    let invalid = validate(capture, clipboard)
+    if invalid != OK {
+        return invalid
+    }
+    s.enable_calls += 1u64
+    if s.next_enable_error is .Some(err) {
+        s.next_enable_error = .None
+        if err != OK {
+            return err
+        }
+    }
+    if s.active && s.capture == capture && s.clipboard == clipboard {
+        return OK
+    }
+    let old_capture = if s.active { s.capture } else { 0i32 }
+    let old_clipboard = if s.active { s.clipboard } else { 0i32 }
+    if stub_letter_blocked(s.conflicts, capture, old_capture, old_clipboard)
+        || stub_letter_blocked(s.conflicts, clipboard, old_capture, old_clipboard) {
+        return ERR_CONFLICT
+    }
+    s.active = true
+    s.capture = capture
+    s.clipboard = clipboard
+    s.queue.clear()
+    s.capture_pressed = false
+    s.clipboard_pressed = false
+    s.change_calls += 1u64
+    OK
+}
+
+/// Mirrors `Native.disable`: releases configuration and clears queued presses.
+pub fn Stub.disable(mut s: Stub) {
+    s.disable_calls += 1u64
+    s.active = false
+    s.capture = 0i32
+    s.clipboard = 0i32
+    s.queue.clear()
+    s.capture_pressed = false
+    s.clipboard_pressed = false
+}
+
+/// Mirrors `Native.poll`: non-blocking FIFO dequeue of 0/1/2.
+pub fn Stub.poll(mut s: Stub) -> i32 {
+    if s.queue.is_empty() {
+        return NONE
+    }
+    s.queue.try_remove(0) ?? NONE
+}
+
+/// Simulates a capture hotkey press. Repeated calls while held are key repeats and ignored.
+pub fn Stub.press_capture(mut s: Stub) {
+    if !s.active || s.capture_pressed {
+        return
+    }
+    s.capture_pressed = true
+    if s.queue.len() < STUB_QUEUE_CAPACITY {
+        s.queue.push(CAPTURE)
+    }
+}
+
+/// Simulates release of the capture hotkey so a later press enqueues again.
+pub fn Stub.release_capture(mut s: Stub) {
+    s.capture_pressed = false
+}
+
+/// Simulates a clipboard hotkey press. Repeated calls while held are key repeats and ignored.
+pub fn Stub.press_clipboard(mut s: Stub) {
+    if !s.active || s.clipboard_pressed {
+        return
+    }
+    s.clipboard_pressed = true
+    if s.queue.len() < STUB_QUEUE_CAPACITY {
+        s.queue.push(CLIPBOARD)
+    }
+}
+
+/// Simulates release of the clipboard hotkey so a later press enqueues again.
+pub fn Stub.release_clipboard(mut s: Stub) {
+    s.clipboard_pressed = false
+}
+
+/// Active capture letter, or `.None` while disabled.
+pub fn Stub.active_capture(s: Stub) -> Option<i32> {
+    if s.active { .Some(s.capture) } else { .None }
+}
+
+/// Active clipboard letter, or `.None` while disabled.
+pub fn Stub.active_clipboard(s: Stub) -> Option<i32> {
+    if s.active { .Some(s.clipboard) } else { .None }
+}
+
+/// Number of queued poll results.
+pub fn Stub.queued(s: Stub) -> u64 {
+    s.queue.len()
+}
+
+/// Number of valid enable attempts.
+pub fn Stub.enable_calls(s: Stub) -> u64 {
+    s.enable_calls
+}
+
+/// Number of configuration changes applied.
+pub fn Stub.change_calls(s: Stub) -> u64 {
+    s.change_calls
+}
+
+/// Number of disable calls.
+pub fn Stub.disable_calls(s: Stub) -> u64 {
+    s.disable_calls
+}

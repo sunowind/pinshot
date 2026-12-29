@@ -5,7 +5,7 @@ Package {
     entry: "pinshot.main"
     caps: [.Env, .Stdio, .Fs]
     ffi: Ffi {
-        symbols: ["pinshot_text_draw", "pinshot_style_load", "pinshot_style_save"]
+        symbols: ["pinshot_text_draw", "pinshot_style_load", "pinshot_style_save", "pinshot_mode_load", "pinshot_mode_save"]
         macos: Link {
             c_sources: ["text.m", "styles.m"]
             frameworks: ["Foundation", "CoreText", "CoreGraphics"]
@@ -15,7 +15,8 @@ Package {
     deps: [
         Dep { name: "capture", caps: [.Stdio], allow_ffi: true },
         Dep { name: "edit" },
-        Dep { name: "launch" },
+        Dep { name: "hotkey", allow_ffi: true },
+        Dep { name: "launch", allow_ffi: true },
         Dep { name: "pinclip" },
         Dep { name: "pin", allow_ffi: true },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },

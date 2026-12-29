@@ -4,4 +4,11 @@ Package {
     version: "0.1.0"
     src: "."
     caps: []
+    ffi: Ffi {
+        symbols: [
+            "pinshot_launch_start", "pinshot_launch_poll",
+            "pinshot_launch_reply", "pinshot_launch_stop", "pinshot_launch_stop_idle",
+        ]
+        macos: Link { c_sources: ["launch_native.c"] }
+    }
 }

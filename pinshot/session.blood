@@ -1,0 +1,31 @@
+namespace pinshot
+
+fn admit(mut q: launch.State, code: i32) -> bool {
+    let command: launch.Command = match code {
+        1 => .Capture
+        2 => .PinClipboard
+        _ => return false
+    }
+    launch.submit(mut q, command) != .RejectedQueueFull
+}
+
+// Both native runners service the same queue on the UI thread. A reply
+// acknowledges admission only. Bound each turn so input cannot starve drawing.
+pub fn receive(mut q: launch.State) -> u64 needs { launch.Native, hotkey.Native, pinshot.ModeNative, std.sys.Stdio } {
+    let count: u64 = 0
+    for _ in 0..16 {
+        let code = launch.Native.poll()
+        if code == 0 { break }
+        let accepted = if code >= 3 { switch_mode(mut q, code) } else { admit(mut q, code) }
+        launch.Native.reply(if accepted { 1 } else { 0 })
+        if accepted { count += 1 }
+    }
+    if q.mode == .Standalone {
+        for _ in 0..16 {
+            let code = hotkey.Native.poll()
+            if code == 0 { break }
+            if !admit(mut q, code) { std.sys.Stdio.eprintln("Pinshot: command queue is full.") }
+        }
+    }
+    count
+}

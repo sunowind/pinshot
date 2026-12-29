@@ -120,3 +120,14 @@
 - 产品的再次截图路径已改用单调递增的贴图 ID。离线测试覆盖关闭后延迟到达的复制、保存、缩放、拖动和关闭事件。`scripts/verify.sh` 通过 97 项 Blood 测试（41 项执行，56 项缓存），lint 无告警，原生离线检查、打包和临时签名验证通过。
 
 产品仍使用独立进程。下一步需在生成图环境把跨进程输入接到两个 Runner，验证退出和接收请求之间的竞态，再决定真实桌面操作的调用方校验策略。
+
+## 跨进程命令、全局快捷键、模式切换与 Tinycast（2026-12-29）
+
+- `scripts/verify.sh` 通过 111 项 Blood 测试（45 项执行，66 项缓存），`check`、`lint`（0 项告警）、`check-screen`、`check-text`、`spikes/launch/self-test.sh`、`scripts/check-launch.sh`、`pkg/hotkey/check-native-stub.sh`、应用构建、plist、临时签名以及打包后 `--help`/未知参数检查。`integrations/tinycast/verify.sh` 单独运行；它依赖相邻只读仓库 `../tinycast-extensions`，不纳入默认门禁。
+- `scripts/check-launch.sh` 用真实 socket 编译并运行两段检查：`check-handoff` 验证客户端已连接但只发送半条命令时，服务端 `stop_idle` 不会让事件循环退出；`launch_selftest` 覆盖固定命令送达、拒绝未知命令和另一路径的同 UID 副本、超时不重放、崩溃接管、并发冷启动、路径占用与对端校验。所有连接均使用隔离临时目录，未启动原生窗口或访问通用剪贴板。
+- 在 macOS 桌面运行 `scripts/check-session.sh`：由 `pinshot.probe.main` 编译的探针在独立目录启动一个原生窗口进程，三个新进程依次发出截图、重复截图和剪贴板贴图请求。输出确认 `READY -> capture -> EDITOR -> repeat -> CLOSED -> clipboard -> PIN`，主进程退出码为 0；另一路径的副本被拒绝。探针使用生成图和内存剪贴板，编辑器在最后一张旧贴图关闭后仍接收排队命令，取消后按内存图像重新开窗并核对像素。关闭与取消由代码驱动，未验证实体按键和真实屏幕捕获。
+- 运行 `scripts/check-hotkeys.sh` 通过真实 Carbon 注册探针：短暂注册 ⌘⇧G/H 和 ⌘⇧K 冲突占用，直接向本进程投递事件验证长按重复抑制、冲突回退保留旧配置、角色互换后映射更新以及 `disable` 释放。最终输出 `ok: Carbon hotkeys, repeat suppression, conflict rollback, swap and release`。探针不发送系统键盘事件；`pkg/hotkey/check-native-stub.sh` 另用假 Carbon 头文件离线编译真实 `native.m` 验证状态机。
+- 在隔离临时副本中替换产品入口的 launch 目录和模式偏好 suite 后运行模式切换：以 `--standalone G H` 启动的进程注册真实快捷键并保存 `18248`，随后另一进程执行 `--command`，保存变为 `-18248`，主进程释放快捷键并以状态 0 退出；再以 `--standalone K L` 保存 `19276`，`--command` 后保存 `-19276` 并退出。此实验覆盖 `pinshot.main` 的真实 Carbon 启用/释放、跨进程模式切换、偏好符号持久化与命令模式空闲退出，未验证系统层全局按键触发。
+- `integrations/tinycast/verify.sh` 通过：4 项 Swift 单元测试、bundle/manifest/图标/绑定路径检查，以及伪 `open` 下的协议与命令检查（固定 argv、额外参数不透传、stdio 隔离、失败 toast、缺少绑定路径和未知命令）。`integrations/tinycast/build.sh` 生成 `build/pinshot.tcext`，绑定路径资源指向 `/Users/jianxiao/Project/personal/tools/pinshot/build/Pinshot.app`。未安装到 Tinycast 宿主，未在真实宿主内测协议握手和冷启动延迟，也不读取系统剪贴板或启动真实截图。
+
+仍需人工或系统授权验收：系统级实体快捷键触发、真实屏幕录制授权与画面、真实通用剪贴板、Tinycast 宿主安装与加载、签名重建后的授权状态，以及独立模式长时间空闲的 CPU/内存。`scripts/check-session.sh` 和 `scripts/check-hotkeys.sh` 为显式桌面探针，默认门禁只运行离线检查。

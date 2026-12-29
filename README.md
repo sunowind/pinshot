@@ -10,7 +10,9 @@
 | `pkg/capture/`、`pkg/edit/` | 单屏捕获、选区手势、裁剪、矩形、箭头与文字合成、撤销重做 |
 | `pkg/pin/` | 贴图窗口、交互状态、纹理上传与复制意图 |
 | `pkg/pinclip/` | 剪贴板 PNG 读写、RGBA8 编解码与 PNG 另存为 |
-| `pkg/launch/`、`spikes/launch/` | 请求排队与退出策略、跨进程命令离线探针，尚未接入应用 |
+| `pkg/launch/`、`spikes/launch/` | 跨进程命令、请求排队与退出策略，以及独立联调探针 |
+| `pkg/hotkey/` | Carbon 全局快捷键注册、冲突回退、按键队列与离线模型 |
+| `integrations/tinycast/` | Tinycast 薄适配扩展、固定命令打包与离线验证 |
 | `spikes/focus/` | 原生焦点和内存探针，仅用于验证，不进入 Pinshot.app |
 | `docs/` | 产品、交互、架构与验证记录 |
 | `scripts/`、`packaging/` | 工具链引导、门禁、构建与打包模板 |
@@ -27,11 +29,11 @@ scripts/build.sh       # 只构建 build/Pinshot.app
 open -g -n build/Pinshot.app
 ```
 
-首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`，并将内置官方 Blood skill 链接到 `.agents/skills/blood/` 供 coding agent 使用。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，仅使用本地临时签名。应用默认打开两张生成的测试图。可尝试拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
+首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`，并将内置官方 Blood skill 链接到 `.agents/skills/blood/` 供 coding agent 使用。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，仅使用本地临时签名。未保存独立模式时，应用默认打开两张生成的测试图。可尝试拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
 
 右键贴图可复制、另存为 PNG、恢复初始显示尺寸或关闭。恢复尺寸以当前贴图中心为准，保留 Retina 或剪贴板图片首次显示时的比例。
 
-用 `build/Pinshot.app/Contents/MacOS/Pinshot --help` 查看入口。每次最多指定一个选项，未知或多余参数返回退出码 64，不打开窗口、截图或读取剪贴板。
+用 `build/Pinshot.app/Contents/MacOS/Pinshot --help` 查看入口。每次最多指定一个入口选项（`--standalone` 后跟两个字母），未知或多余参数返回退出码 64，不打开窗口、截图或读取剪贴板。
 
 ### 试用交互编辑器
 
@@ -56,7 +58,7 @@ open -g -n build/Pinshot.app --args --capture
 
 此命令会请求 macOS 屏幕录制权限，获取鼠标所在显示器的一帧，再进入同一编辑器。除主动保存外，截图仅在内存中处理。当前支持 1× 和 2× 单屏，无法跨屏框选。尚未实机验收授权和真实画面。需要查看错误提示时，可直接运行 `build/Pinshot.app/Contents/MacOS/Pinshot --capture`。
 
-已有贴图时，让贴图获得焦点并按 **⌘N** 再次截图。同一进程内的旧贴图会暂时隐藏，置顶、复制、取消或捕获失败后恢复。另开进程不会联动隐藏其他进程的贴图。⌘N 仅在贴图窗口生效。
+已有贴图时，让贴图获得焦点并按 **⌘N** 再次截图。同一进程内的旧贴图会暂时隐藏，置顶、复制、取消或捕获失败后恢复。通过同一路径运行的 `--capture`、`--clipboard`、`--standalone` 和 `--command` 共用一个主进程。`--edit` 与 `--sample` 独立运行；未保存独立模式时，无参演示也独立运行。⌘N 仅在贴图窗口生效。
 
 ### 其他入口
 
@@ -66,15 +68,40 @@ open -g -n build/Pinshot.app --args --capture
 open -g -n build/Pinshot.app --args --sample
 ```
 
-单独试用剪贴板贴图时，先复制一张图片，再运行以下命令。该入口主动读取一次系统剪贴板，无图时在终端提示并退出。当前每次启动都是独立进程。
+单独试用剪贴板贴图时，先复制一张图片，再运行以下命令。该入口主动读取一次系统剪贴板，无图时在终端提示并退出。编辑时再次截图会保留当前选区，贴图请求排队，轮到它时才读取剪贴板。最多等待 8 个请求。
 
 ```sh
 build/Pinshot.app/Contents/MacOS/Pinshot --clipboard
 ```
 
+后续进程返回 0 表示主进程已接收命令，实际操作结果由主进程报告。投递失败、队列已满或回执超时返回 8。超时后请先确认窗口状态，避免重复贴图。
+
+### 独立快捷键与模式切换
+
+```sh
+open -g -n build/Pinshot.app --args --standalone G H
+```
+
+`--standalone [X V]` 启用独立模式并注册 ⌘⇧X 截图、⌘⇧V 贴图，同时记入偏好；省略字母时使用上次保存的组合，首次为 X、V。`--command` 切回命令模式，释放快捷键监听并记住已停用；命令模式在没有贴图、进行中请求和排队请求时退出。之后以 `--standalone` 启动会恢复上次记录的组合。偏好写入 `local.pinshot` 域的 `PinshotLaunchKeysV1`，由 CLI 与 Launch Services 共用。快捷键冲突或注册失败时提示并保留原配置。
+
+无参启动在未保存独立组合时打开演示贴图，在保存了独立组合时进入独立模式。
+
+运行 `scripts/check-hotkeys.sh` 可在 macOS 桌面验证真实 Carbon 注册、长按抑制、冲突回退、换键与释放；它短暂注册 ⌘⇧G、⌘⇧H 并向本进程直接投递事件，不发送系统按键，需这两个组合未被其他程序占用。`pkg/hotkey/check-native-stub.sh` 使用假 Carbon 头文件编译真实 `native.m` 验证状态机，不链接 Carbon；常规门禁运行后者，前者为显式桌面探针。
+
+## Tinycast 适配
+
+`integrations/tinycast/` 提供 `capture` 与 `pin-clipboard` 两个 Tinycast `no-view` 命令。扩展只按固定参数调用 `/usr/bin/open -g -n <绑定的 Pinshot.app> --args --capture|--clipboard`，不透传命令参数，stdin/stdout/stderr 隔离到空设备，不读取剪贴板也不持有窗口。
+
+```sh
+integrations/tinycast/build.sh   # 生成 build/pinshot.tcext，绑定 build/Pinshot.app
+integrations/tinycast/verify.sh
+```
+
+构建复用相邻只读仓库 `../tinycast-extensions`，不会安装到 Tinycast 宿主或创建宿主符号链接。说明见 [integrations/tinycast/README.md](integrations/tinycast/README.md)。
+
 运行 `scripts/check-focus.sh` 可单独验证窗口焦点和纹理回收。默认后台启动，使用 `scripts/check-focus.sh foreground` 可对照前台启动。它通过 `scripts/build.sh focus` 构建 `FocusProbe.app`，短暂打开多个空面板并自动退出，不读取剪贴板或申请屏幕录制权限。
 
-运行 `scripts/check-session.sh` 可在 macOS 桌面单独验证编辑期间关闭末张贴图和取消后处理排队命令。它短暂打开生成图窗口，使用内存剪贴板，自动退出。常规门禁只运行无窗口的跨进程探针。
+运行 `scripts/check-session.sh` 可在 macOS 桌面单独验证编辑期间关闭末张贴图和取消后处理排队命令。它在独立临时目录启动一个原生窗口进程，由三个新进程依次请求截图、重复截图和剪贴板贴图。测试使用生成图和内存剪贴板，自动退出。常规门禁只运行无窗口的跨进程探针。
 
 ## 项目资料
 

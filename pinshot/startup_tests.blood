@@ -33,3 +33,59 @@ test "startup rejects ambiguous commands before any desktop operation" {
         assert startup() == .Invalid
     }
 }
+
+test "native admission rejects unknown and full commands without losing the editing request" {
+    let q = launch.new(.Command)
+    assert !admit(mut q, 99)
+    assert launch.should_exit(q)
+    assert admit(mut q, 1)
+    let active = q.active
+    for _ in 0..launch.MAX_QUEUE { assert admit(mut q, 2) }
+    assert !admit(mut q, 2)
+    assert admit(mut q, 1)
+    assert q.active == active && q.queue.len() == launch.MAX_QUEUE
+}
+
+test "clipboard command appends and centers only the new pin and preserves clipboard" {
+    provide { ui.desktop.Host.Memory, std.sys.Host } {
+        let pins = pin.initial_state()
+        let center: Option<u64> = .None
+        let pixels = pin.test_image(48, 32, 7)
+        pinclip.copy_rgba_png(pixels, 48, 32)?
+        let status = append_clipboard(mut pins, mut center)
+        assert status == 0 && pins.panels.len() == 3
+        assert center == .Some(pins.panels[2].id)
+        assert pins.panels[2].rgba == pixels
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
+    }
+}
+
+test "standalone parses distinct physical letters and rejects partial or extra input" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.push_arg("--command")
+        assert startup() == .Command
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--standalone")
+        assert startup() == .Standalone { keys: 3 }
+        std.sys.Env.Test.push_arg("x")
+        assert startup() == .Invalid
+        std.sys.Env.Test.push_arg("V")
+        assert startup() == .Standalone { keys: 88 * 256 + 86 }
+        std.sys.Env.Test.push_arg("--capture")
+        assert startup() == .Invalid
+        for invalid in ["A", "1", "", "截图", "--help"] {
+            std.sys.Env.Test.clear_args()
+            std.sys.Env.Test.push_arg("--standalone")
+            std.sys.Env.Test.push_arg("a")
+            std.sys.Env.Test.push_arg(invalid)
+            assert startup() == .Invalid
+        }
+    }
+}
+
+test "saved shortcuts survive command mode and malformed preferences use defaults" {
+    let keys: i32 = 65 * 256 + 66
+    assert saved_pair(keys) == keys && saved_pair(0 - keys) == keys
+    assert !valid_pair(65 * 256 + 65)
+    assert saved_pair(0) == saved_pair(-2147483648i32)
+}
