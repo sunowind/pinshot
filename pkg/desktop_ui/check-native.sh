@@ -30,6 +30,7 @@ symbols=(
     pinshot_ui_relaunch
     pinshot_ui_open_save_dir
     pinshot_ui_quick_save_png
+    pinshot_ui_copy_text
     pinshot_ui_post_wakeup
 )
 nm -gU "$tmp/native.o" > "$tmp/symbols.txt"
@@ -40,3 +41,12 @@ for sym in "${symbols[@]}"; do
     fi
 done
 echo "ok: pkg/desktop_ui/native.m compiled cleanly with ${#symbols[@]} exported symbols"
+
+xcrun clang -fobjc-arc -Wall -Wextra -Werror \
+    "$root/pkg/desktop_ui/check_native_tests.m" \
+    -framework AppKit \
+    -framework CoreGraphics \
+    -framework Foundation \
+    -framework ServiceManagement \
+    -o "$tmp/check_native_tests"
+"$tmp/check_native_tests"

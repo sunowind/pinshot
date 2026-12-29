@@ -81,6 +81,10 @@ pub const TOAST_DELAY_3: i32 = 11i32
 pub const TOAST_DELAY_5: i32 = 12i32
 /// Toast: preferences saved.
 pub const TOAST_PREFS_SAVED: i32 = 13i32
+/// Toast: color code copied to the clipboard.
+pub const TOAST_COLOR_COPIED: i32 = 14i32
+/// Toast: app version information copied to the clipboard.
+pub const TOAST_VERSION_COPIED: i32 = 15i32
 
 /// Bitfield marker indicating persisted preferences have been initialized.
 pub const PREFS_VALID: i32 = 0x40000000i32
@@ -129,7 +133,7 @@ pub fn encode_prefs(p: Prefs) -> i32 {
     if p.show_size_badge { bits = bits | PREF_SHOW_SIZE }
     if p.quick_save { bits = bits | PREF_QUICK_SAVE }
     let fs = if p.fullscreen_action >= 0 && p.fullscreen_action <= 2 { p.fullscreen_action } else { FULLSCREEN_COPY }
-    let tool = if p.default_tool >= 0 && p.default_tool <= 8 { p.default_tool } else { 0i32 }
+    let tool = if p.default_tool >= 0 && p.default_tool <= 10 { p.default_tool } else { 0i32 }
     let cmode = if p.default_censor_mode >= 0 && p.default_censor_mode <= 2 { p.default_censor_mode } else { 0i32 }
     let clevel = if p.default_censor_level >= 0 && p.default_censor_level <= 2 { p.default_censor_level } else { 1i32 }
     let ink = if p.default_ink >= 0 && p.default_ink <= 3 { p.default_ink } else { 0i32 }
@@ -163,7 +167,7 @@ pub fn decode_prefs(bits: i32) -> Prefs {
         show_size_badge: (bits & PREF_SHOW_SIZE) != 0i32,
         quick_save: (bits & PREF_QUICK_SAVE) != 0i32,
         fullscreen_action: if fs <= 2i32 { fs } else { FULLSCREEN_COPY },
-        default_tool: if tool <= 8i32 { tool } else { 0i32 },
+        default_tool: if tool <= 10i32 { tool } else { 0i32 },
         default_censor_mode: if cmode <= 2i32 { cmode } else { 0i32 },
         default_censor_level: if clevel <= 2i32 { clevel } else { 1i32 },
         default_ink: ink,
@@ -230,6 +234,9 @@ pub service Native default Native.Live {
     /// Writes encoded PNG bytes atomically into the configured default save directory.
     /// Returns 1 on success and 0 on failure.
     fn quick_save_png(png: [u8]) -> i32
+    /// Copies validated UTF-8 text to the clipboard. Returns 1 on success and 0 on
+    /// empty, null or invalid UTF-8 input.
+    fn copy_text(text: [u8]) -> i32
 }
 
 /// Low-level AppKit/CoreGraphics/ServiceManagement C ABI backing `Native.Live`.
@@ -254,6 +261,7 @@ pub extern service NativeSys {
     fn relaunch() = "pinshot_ui_relaunch"
     fn open_save_dir() = "pinshot_ui_open_save_dir"
     fn quick_save_png(png: [u8]) -> i32 = "pinshot_ui_quick_save_png"
+    fn copy_text(text: [u8]) -> i32 = "pinshot_ui_copy_text"
 }
 
 /// Production macOS layer forwarding to the native Objective-C bridge.
@@ -333,6 +341,10 @@ pub layer Native.Live: Native needs { NativeSys } {
     fn quick_save_png(png: [u8]) -> i32 {
         NativeSys.quick_save_png(png)
     }
+
+    fn copy_text(text: [u8]) -> i32 {
+        NativeSys.copy_text(text)
+    }
 }
 
 priv struct MemoryState {
@@ -361,6 +373,8 @@ priv struct MemoryState {
     priv open_save_dir_count: u64,
     priv quick_save_count: u64,
     priv quick_save_ok: bool,
+    priv last_copied: str,
+    priv copy_text_count: u64,
 }
 
 priv fn empty_memory_state() -> MemoryState {
@@ -390,6 +404,8 @@ priv fn empty_memory_state() -> MemoryState {
         open_save_dir_count: 0u64,
         quick_save_count: 0u64,
         quick_save_ok: true,
+        last_copied: "",
+        copy_text_count: 0u64,
     }
 }
 
@@ -398,7 +414,7 @@ priv fn valid_event(code: i32) -> bool {
 }
 
 priv fn valid_toast(kind: i32) -> bool {
-    kind >= TOAST_NO_CLIPBOARD_IMAGE && kind <= TOAST_PREFS_SAVED
+    kind >= TOAST_NO_CLIPBOARD_IMAGE && kind <= TOAST_VERSION_COPIED
 }
 
 /// Inspection and event-injection control paired with `Native.Memory`.
@@ -459,6 +475,10 @@ pub service MemoryCtrl {
     fn quick_save_count() -> u64
     /// Controls whether `quick_save_png` succeeds in memory tests.
     fn set_quick_save_ok(ok: bool)
+    /// Last text copied successfully via `copy_text`.
+    fn last_copied_text() -> str
+    /// Number of successful `copy_text` calls.
+    fn copy_text_count() -> u64
 }
 
 /// Pure in-memory `Native` layer for offline tests. Never touches AppKit, the
@@ -595,6 +615,23 @@ pub layer Native.Memory: Native, MemoryCtrl {
         }
     }
 
+    fn copy_text(text: [u8]) -> i32 {
+        if text.is_empty() {
+            return 0i32
+        }
+        let decoded = std.text.from_utf8_slice(text) catch {
+            std.Malformed { .. } => return 0i32
+        }
+        if decoded.is_empty() {
+            return 0i32
+        }
+        state.with_mutex { mut st =>
+            st.last_copied = decoded
+            st.copy_text_count += 1u64
+        }
+        1i32
+    }
+
     fn push_event(code: i32) {
         if !valid_event(code) {
             return
@@ -711,5 +748,13 @@ pub layer Native.Memory: Native, MemoryCtrl {
 
     fn set_quick_save_ok(ok: bool) {
         state.with_mutex { mut st => st.quick_save_ok = ok }
+    }
+
+    fn last_copied_text() -> str {
+        state.with_mutex { st => st.last_copied.clone() }
+    }
+
+    fn copy_text_count() -> u64 {
+        state.with_mutex { st => st.copy_text_count }
     }
 }

@@ -28,6 +28,30 @@ test "event and toast constants match the contract" {
     assert desktop_ui.EVENT_APPLY_HOTKEYS == 5i32
     assert desktop_ui.EVENT_SWITCH_COMMAND == 6i32
     assert desktop_ui.EVENT_SWITCH_STANDALONE == 7i32
+    assert desktop_ui.EVENT_CAPTURE_FULLSCREEN == 8i32
+    assert desktop_ui.EVENT_CAPTURE_DELAY_3 == 9i32
+    assert desktop_ui.EVENT_CAPTURE_DELAY_5 == 10i32
+    assert desktop_ui.EVENT_TOGGLE_WINDOW_SNAP == 11i32
+    assert desktop_ui.EVENT_TOGGLE_EDGE_SNAP == 12i32
+    assert desktop_ui.EVENT_TOGGLE_SHOW_SIZE == 13i32
+    assert desktop_ui.EVENT_PREFS_CHANGED == 14i32
+    assert desktop_ui.EVENT_RELAUNCH == 15i32
+    assert desktop_ui.EVENT_OPEN_ABOUT == 16i32
+
+    assert desktop_ui.SETTINGS_ERR_NONE == 0i32
+    assert desktop_ui.SETTINGS_ERR_INVALID == 1i32
+    assert desktop_ui.SETTINGS_ERR_DUPLICATE == 2i32
+    assert desktop_ui.SETTINGS_ERR_CONFLICT == 3i32
+    assert desktop_ui.SETTINGS_ERR_SETUP == 4i32
+
+    assert desktop_ui.PREFS_VALID == 0x40000000i32
+    assert desktop_ui.PREF_WINDOW_SNAP == 1i32
+    assert desktop_ui.PREF_EDGE_SNAP == 2i32
+    assert desktop_ui.PREF_SHOW_SIZE == 4i32
+    assert desktop_ui.PREF_QUICK_SAVE == 8i32
+    assert desktop_ui.FULLSCREEN_COPY == 0i32
+    assert desktop_ui.FULLSCREEN_EDIT == 1i32
+    assert desktop_ui.FULLSCREEN_SAVE == 2i32
 
     assert desktop_ui.TOAST_NO_CLIPBOARD_IMAGE == 1i32
     assert desktop_ui.TOAST_COPIED == 2i32
@@ -39,6 +63,11 @@ test "event and toast constants match the contract" {
     assert desktop_ui.TOAST_CLIPBOARD_ERROR == 8i32
     assert desktop_ui.TOAST_COPY_FAILED == 9i32
     assert desktop_ui.TOAST_SAVE_FAILED == 10i32
+    assert desktop_ui.TOAST_DELAY_3 == 11i32
+    assert desktop_ui.TOAST_DELAY_5 == 12i32
+    assert desktop_ui.TOAST_PREFS_SAVED == 13i32
+    assert desktop_ui.TOAST_COLOR_COPIED == 14i32
+    assert desktop_ui.TOAST_VERSION_COPIED == 15i32
 }
 
 test "memory tray sync updates state and hide removes the item" {
@@ -170,20 +199,22 @@ test "memory toasts record only supported kinds" {
             desktop_ui.TOAST_DELAY_3,
             desktop_ui.TOAST_DELAY_5,
             desktop_ui.TOAST_PREFS_SAVED,
+            desktop_ui.TOAST_COLOR_COPIED,
+            desktop_ui.TOAST_VERSION_COPIED,
         ]
         for kind in kinds {
             desktop_ui.Native.toast(kind)
         }
         let history = desktop_ui.MemoryCtrl.toast_history()
-        assert history.len() == 13u64
+        assert history.len() == 15u64
         for i in 0..kinds.len() {
             assert history[i] == kinds[i]
         }
 
         desktop_ui.Native.toast(0i32)
-        desktop_ui.Native.toast(14i32)
+        desktop_ui.Native.toast(16i32)
         desktop_ui.Native.toast(-1i32)
-        assert desktop_ui.MemoryCtrl.toast_history().len() == 13u64
+        assert desktop_ui.MemoryCtrl.toast_history().len() == 15u64
     }
 }
 
@@ -213,6 +244,9 @@ test "memory reset clears queues counters and settings" {
         desktop_ui.Native.settings_open(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
         desktop_ui.Native.settings_set_error(desktop_ui.SETTINGS_ERR_DUPLICATE)
         desktop_ui.Native.prompt_screen_permission()
+        desktop_ui.Native.about_open()
+        let sample = std.bytes.of_str("reset-me")
+        assert desktop_ui.Native.copy_text(sample.view_of()) == 1i32
         desktop_ui.MemoryCtrl.set_screen_permission(0i32)
 
         desktop_ui.MemoryCtrl.reset()
@@ -226,10 +260,14 @@ test "memory reset clears queues counters and settings" {
         assert desktop_ui.MemoryCtrl.events().is_empty()
         assert desktop_ui.MemoryCtrl.toast_history().is_empty()
         assert !desktop_ui.MemoryCtrl.settings_visible()
+        assert !desktop_ui.MemoryCtrl.about_visible()
         assert desktop_ui.MemoryCtrl.settings_open_count() == 0u64
         assert desktop_ui.MemoryCtrl.settings_close_count() == 0u64
         assert desktop_ui.MemoryCtrl.settings_error() == 0i32
+        assert desktop_ui.MemoryCtrl.about_open_count() == 0u64
         assert desktop_ui.MemoryCtrl.permission_prompt_count() == 0u64
+        assert desktop_ui.MemoryCtrl.last_copied_text() == ""
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 0u64
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
         assert desktop_ui.Native.pending_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
         assert desktop_ui.Native.pending_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
@@ -342,6 +380,172 @@ test "memory prefs relaunch and quick save actions stay pure" {
         assert desktop_ui.Native.settings_is_open() == 1i32
         desktop_ui.Native.settings_close()
         assert !desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.Native.settings_is_open() == 0i32
+    }
+}
+
+test "memory copy_text validates UTF-8 and records copied text" {
+    provide { desktop_ui.Native.Memory } {
+        assert desktop_ui.MemoryCtrl.last_copied_text() == ""
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 0u64
+
+        let empty: Vec<u8> = []
+        assert desktop_ui.Native.copy_text(empty.view_of()) == 0i32
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 0u64
+
+        let invalid: Vec<u8> = [0xFFu8, 0xFEu8]
+        assert desktop_ui.Native.copy_text(invalid.view_of()) == 0i32
+        let truncated: Vec<u8> = [0xE4u8, 0xB8u8]
+        assert desktop_ui.Native.copy_text(truncated.view_of()) == 0i32
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 0u64
+        assert desktop_ui.MemoryCtrl.last_copied_text() == ""
+
+        let color = std.bytes.of_str("#3A86FF")
+        assert desktop_ui.Native.copy_text(color.view_of()) == 1i32
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 1u64
+        assert desktop_ui.MemoryCtrl.last_copied_text() == "#3A86FF"
+
+        let version = std.bytes.of_str("Pinshot v0.1.1 · Build 2")
+        assert desktop_ui.Native.copy_text(version.view_of()) == 1i32
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 2u64
+        assert desktop_ui.MemoryCtrl.last_copied_text() == "Pinshot v0.1.1 · Build 2"
+
+        // A failed copy after a successful one keeps the previous text and counter.
+        let trailing = std.bytes.of_str("ok")
+        assert desktop_ui.Native.copy_text(trailing.view_of()) == 1i32
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 3u64
+        assert desktop_ui.Native.copy_text(invalid.view_of()) == 0i32
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 3u64
+        assert desktop_ui.MemoryCtrl.last_copied_text() == "ok"
+    }
+}
+
+test "prefs default_tool supports 0 through 10 and clamps unknown values" {
+    let tool: i32 = 0i32
+    while tool <= 10i32 {
+        let prefs = desktop_ui.Prefs {
+            default_tool: tool,
+            default_ink: 2i32,
+            default_line: 1i32,
+            default_font: 2i32,
+        }
+        let bits = desktop_ui.encode_prefs(prefs)
+        assert ((bits >> 8i32) & 15i32) == tool
+        assert desktop_ui.decode_prefs(bits) == prefs
+        tool += 1i32
+    }
+
+    let overflow = desktop_ui.Prefs { default_tool: 11i32 }
+    let overflow_bits = desktop_ui.encode_prefs(overflow)
+    assert ((overflow_bits >> 8i32) & 15i32) == 0i32
+    assert desktop_ui.decode_prefs(overflow_bits) == desktop_ui.default_prefs()
+
+    let raw_bad = desktop_ui.PREFS_VALID | (15i32 << 8i32)
+    assert desktop_ui.decode_prefs(raw_bad).default_tool == 0i32
+    let raw_spotlight = desktop_ui.PREFS_VALID | (9i32 << 8i32)
+    assert desktop_ui.decode_prefs(raw_spotlight).default_tool == 9i32
+    let raw_loupe = desktop_ui.PREFS_VALID | (10i32 << 8i32)
+    assert desktop_ui.decode_prefs(raw_loupe).default_tool == 10i32
+}
+
+test "prefs bitfield round-trips every field and normalizes invalid values" {
+    let defaults = desktop_ui.default_prefs()
+    assert desktop_ui.encode_prefs(defaults) == (desktop_ui.PREFS_VALID
+        | desktop_ui.PREF_WINDOW_SNAP
+        | desktop_ui.PREF_EDGE_SNAP
+        | desktop_ui.PREF_SHOW_SIZE
+        | (1i32 << 14i32))
+
+    let cases: Vec<desktop_ui.Prefs> = [
+        desktop_ui.Prefs {
+            window_snap: false,
+            edge_snap: false,
+            show_size_badge: false,
+            quick_save: true,
+            fullscreen_action: desktop_ui.FULLSCREEN_SAVE,
+            default_tool: 10i32,
+            default_censor_mode: 2i32,
+            default_censor_level: 0i32,
+            default_ink: 3i32,
+            default_line: 2i32,
+            default_font: 2i32,
+        },
+        desktop_ui.Prefs {
+            window_snap: true,
+            edge_snap: false,
+            show_size_badge: true,
+            quick_save: true,
+            fullscreen_action: desktop_ui.FULLSCREEN_EDIT,
+            default_tool: 9i32,
+            default_censor_mode: 1i32,
+            default_censor_level: 2i32,
+            default_ink: 1i32,
+            default_line: 1i32,
+            default_font: 1i32,
+        },
+    ]
+    for prefs in cases {
+        let bits = desktop_ui.encode_prefs(prefs)
+        assert (bits & desktop_ui.PREFS_VALID) != 0i32
+        assert desktop_ui.decode_prefs(bits) == prefs
+        assert ((bits >> 4i32) & 3i32) == prefs.fullscreen_action
+        assert ((bits >> 8i32) & 15i32) == prefs.default_tool
+        assert ((bits >> 12i32) & 3i32) == prefs.default_censor_mode
+        assert ((bits >> 14i32) & 3i32) == prefs.default_censor_level
+        assert ((bits >> 16i32) & 3i32) == prefs.default_ink
+        assert ((bits >> 18i32) & 3i32) == prefs.default_line
+        assert ((bits >> 20i32) & 3i32) == prefs.default_font
+    }
+
+    let invalid = desktop_ui.Prefs {
+        window_snap: true,
+        edge_snap: true,
+        show_size_badge: true,
+        quick_save: false,
+        fullscreen_action: 3i32,
+        default_tool: 12i32,
+        default_censor_mode: 3i32,
+        default_censor_level: 3i32,
+        default_ink: 4i32,
+        default_line: 3i32,
+        default_font: 3i32,
+    }
+    assert desktop_ui.decode_prefs(desktop_ui.encode_prefs(invalid)) == defaults
+}
+
+test "memory about and settings visibility transitions stay independent" {
+    provide { desktop_ui.Native.Memory } {
+        desktop_ui.Native.settings_open(
+            desktop_ui.DEFAULT_CAPTURE_SPEC,
+            desktop_ui.DEFAULT_CLIPBOARD_SPEC,
+            1i32,
+            0i32,
+        )
+        assert desktop_ui.MemoryCtrl.settings_visible()
+        assert !desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.Native.settings_is_open() == 1i32
+
+        desktop_ui.Native.about_open()
+        assert desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.MemoryCtrl.about_open_count() == 1u64
+        assert desktop_ui.MemoryCtrl.settings_visible()
+        assert desktop_ui.Native.settings_is_open() == 1i32
+
+        desktop_ui.Native.tray_hide()
+        assert desktop_ui.Native.settings_is_open() == 1i32
+
+        desktop_ui.Native.settings_close()
+        assert !desktop_ui.MemoryCtrl.settings_visible()
+        assert !desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.Native.settings_is_open() == 0i32
+        assert desktop_ui.MemoryCtrl.settings_close_count() == 1u64
+
+        desktop_ui.Native.about_open()
+        assert desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.Native.settings_is_open() == 1i32
+        desktop_ui.Native.tray_hide()
+        assert desktop_ui.Native.settings_is_open() == 1i32
+        desktop_ui.Native.settings_close()
         assert desktop_ui.Native.settings_is_open() == 0i32
     }
 }
