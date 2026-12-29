@@ -4,9 +4,12 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 #include <dispatch/dispatch.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 
 #include <unistd.h>
 
@@ -32,6 +35,11 @@ enum {
 
 #define PINSHOT_MAX_WINDOWS (128u)
 
+// Must match pkg/capture/snap.blood constants.
+#define PINSHOT_SNAP_MIN_MEAN_DIFF (28.0)
+#define PINSHOT_SNAP_MIN_SUPPORT_FRAC (0.55)
+#define PINSHOT_SNAP_MAX_EDGE_SAMPLES (128)
+
 typedef struct PinshotWindowRect {
     int64_t x0;
     int64_t y0;
@@ -42,6 +50,8 @@ typedef struct PinshotWindowRect {
 
 typedef struct PinshotScreenResult {
     CGImageRef image;
+    uint8_t *pixels;
+    size_t mapped_len;
     uint32_t width;
     uint32_t height;
     int64_t x;
@@ -86,6 +96,96 @@ typedef struct PinshotScreenResult {
 
 static PinshotScreenResult *result_of(uint64_t handle) {
     return (PinshotScreenResult *)(uintptr_t)handle;
+}
+
+// Rasterizes `image` directly into an anonymous mmap region held by `res`, releasing the
+// CGImage immediately so no full-screen malloc-backed Blood buffer or CGImage stays live.
+static int32_t pinshot_screen_rasterize_image(PinshotScreenResult *res, CGImageRef image) {
+    if (!res) {
+        return PINSHOT_SCREEN_ERR_FAILED;
+    }
+    if (!image) {
+        res->status = PINSHOT_SCREEN_ERR_CONVERT;
+        return res->status;
+    }
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    if (width == 0u || height == 0u
+        || width > (size_t)UINT32_MAX || height > (size_t)UINT32_MAX) {
+        res->status = PINSHOT_SCREEN_ERR_CONVERT;
+        return res->status;
+    }
+    if (width > (size_t)PINSHOT_MAX_PIXELS / height) {
+        res->status = PINSHOT_SCREEN_ERR_SIZE;
+        return res->status;
+    }
+    if (width > SIZE_MAX / 4u / height) {
+        res->status = PINSHOT_SCREEN_ERR_CONVERT;
+        return res->status;
+    }
+    size_t byte_len = width * height * 4u;
+    if (byte_len == 0u) {
+        res->status = PINSHOT_SCREEN_ERR_CONVERT;
+        return res->status;
+    }
+    void *mapped = mmap(NULL, byte_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mapped == MAP_FAILED) {
+        res->status = PINSHOT_SCREEN_ERR_ALLOC;
+        return res->status;
+    }
+    uint8_t *pixels = (uint8_t *)mapped;
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!colorSpace) {
+        munmap(mapped, byte_len);
+        res->status = PINSHOT_SCREEN_ERR_CONVERT;
+        return res->status;
+    }
+    CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8u, width * 4u,
+        colorSpace, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(colorSpace);
+    if (!context) {
+        munmap(mapped, byte_len);
+        res->status = PINSHOT_SCREEN_ERR_CONVERT;
+        return res->status;
+    }
+    CGContextSetBlendMode(context, kCGBlendModeCopy);
+    CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+    CGContextDrawImage(context, CGRectMake(0.0, 0.0, (CGFloat)width, (CGFloat)height), image);
+    CGContextRelease(context);
+
+    // CoreGraphics rendered premultiplied RGBA8; expose tightly packed straight RGBA8.
+    size_t count = width * height;
+    for (size_t i = 0u; i < count; i++) {
+        uint8_t *px = pixels + i * 4u;
+        uint32_t alpha = px[3];
+        if (alpha == 0u) {
+            px[0] = 0u;
+            px[1] = 0u;
+            px[2] = 0u;
+        } else if (alpha != 255u) {
+            uint32_t r = ((uint32_t)px[0] * 255u + alpha / 2u) / alpha;
+            uint32_t g = ((uint32_t)px[1] * 255u + alpha / 2u) / alpha;
+            uint32_t b = ((uint32_t)px[2] * 255u + alpha / 2u) / alpha;
+            px[0] = (uint8_t)(r > 255u ? 255u : r);
+            px[1] = (uint8_t)(g > 255u ? 255u : g);
+            px[2] = (uint8_t)(b > 255u ? 255u : b);
+        }
+    }
+
+    if (res->pixels && res->mapped_len > 0u) {
+        munmap(res->pixels, res->mapped_len);
+    }
+    res->pixels = pixels;
+    res->mapped_len = byte_len;
+    res->width = (uint32_t)width;
+    res->height = (uint32_t)height;
+    if (res->image) {
+        CGImageRelease(res->image);
+        res->image = NULL;
+    }
+    res->status = PINSHOT_SCREEN_OK;
+    return PINSHOT_SCREEN_OK;
 }
 
 static int32_t screen_failure_status(NSError *error) {
@@ -355,13 +455,11 @@ static void capture_into_result(PinshotScreenResult *res) {
         res->status = PINSHOT_SCREEN_ERR_CONVERT;
         return;
     }
-    res->image = CGImageRetain(shotBox.image);
-    if (!res->image) {
-        res->status = PINSHOT_SCREEN_ERR_ALLOC;
+    int32_t raster = pinshot_screen_rasterize_image(res, shotBox.image);
+    if (raster != PINSHOT_SCREEN_OK) {
+        res->status = raster;
         return;
     }
-    res->width = (uint32_t)width;
-    res->height = (uint32_t)height;
     collect_screen_windows(res);
     res->status = PINSHOT_SCREEN_OK;
 }
@@ -382,6 +480,11 @@ void pinshot_screen_free(uint64_t handle) {
     PinshotScreenResult *res = result_of(handle);
     if (!res) {
         return;
+    }
+    if (res->pixels && res->mapped_len > 0u) {
+        munmap(res->pixels, res->mapped_len);
+        res->pixels = NULL;
+        res->mapped_len = 0u;
     }
     if (res->image) {
         CGImageRelease(res->image);
@@ -472,15 +575,23 @@ int32_t pinshot_screen_copy_pixels(uint64_t handle, uint8_t *out, size_t out_len
         return res->status;
     }
     @autoreleasepool {
-        if (!res->image) {
+        size_t width = (size_t)res->width;
+        size_t height = (size_t)res->height;
+        if (width == 0u || height == 0u || width > SIZE_MAX / 4u / height) {
             res->status = PINSHOT_SCREEN_ERR_CONVERT;
             return res->status;
         }
-        size_t width = (size_t)res->width;
-        size_t height = (size_t)res->height;
         size_t expected = width * height * 4u;
         if (!out || out_len != expected) {
             return PINSHOT_SCREEN_ERR_CONVERT;
+        }
+        if (res->pixels) {
+            memcpy(out, res->pixels, expected);
+            return PINSHOT_SCREEN_OK;
+        }
+        if (!res->image) {
+            res->status = PINSHOT_SCREEN_ERR_CONVERT;
+            return res->status;
         }
 
         CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -521,4 +632,242 @@ int32_t pinshot_screen_copy_pixels(uint64_t handle, uint8_t *out, size_t out_len
         }
         return PINSHOT_SCREEN_OK;
     }
+}
+
+extern uint64_t blood_ui_upload_external_pixels(uint64_t host, uint64_t slot,
+    const uint8_t *pixels, uint64_t pixels_len, uint64_t w, uint64_t h,
+    uint64_t row_bytes, uint64_t order) __attribute__((weak));
+
+// Offline tests and check-screen link without the Blood UI runtime; a strong definition
+// from pkg/ui's macOS shell overrides this weak fallback in the packaged app.
+__attribute__((weak)) uint64_t blood_ui_upload_external_pixels(uint64_t host, uint64_t slot,
+    const uint8_t *pixels, uint64_t pixels_len, uint64_t w, uint64_t h,
+    uint64_t row_bytes, uint64_t order) {
+    (void)host;
+    (void)slot;
+    (void)pixels;
+    (void)pixels_len;
+    (void)w;
+    (void)h;
+    (void)row_bytes;
+    (void)order;
+    return 0u;
+}
+
+int32_t pinshot_screen_upload_external(uint64_t handle, uint64_t host, uint64_t slot) {
+    PinshotScreenResult *res = result_of(handle);
+    if (!blood_ui_upload_external_pixels || !res
+        || res->status != PINSHOT_SCREEN_OK || !res->pixels
+        || host == 0u || slot == 0u) {
+        return 0;
+    }
+    uint64_t w = (uint64_t)res->width;
+    uint64_t h = (uint64_t)res->height;
+    uint64_t pixels_len = w * h * 4u;
+    uint64_t row_bytes = w * 4u;
+    uint64_t uploaded = blood_ui_upload_external_pixels(host, slot, res->pixels,
+        pixels_len, w, h, row_bytes, 0u);
+    return uploaded != 0u ? 1 : 0;
+}
+
+int32_t pinshot_screen_crop_rgba(uint64_t handle, uint32_t px_x, uint32_t px_y,
+    uint32_t px_w, uint32_t px_h, uint8_t *out, size_t out_len) {
+    PinshotScreenResult *res = result_of(handle);
+    if (!res) {
+        return PINSHOT_SCREEN_ERR_FAILED;
+    }
+    if (res->status != PINSHOT_SCREEN_OK) {
+        return res->status;
+    }
+    if (!res->pixels || !out || px_w == 0u || px_h == 0u) {
+        return PINSHOT_SCREEN_ERR_CONVERT;
+    }
+    if ((uint64_t)px_x > (uint64_t)res->width
+        || (uint64_t)px_w > (uint64_t)res->width - (uint64_t)px_x
+        || (uint64_t)px_y > (uint64_t)res->height
+        || (uint64_t)px_h > (uint64_t)res->height - (uint64_t)px_y) {
+        return PINSHOT_SCREEN_ERR_CONVERT;
+    }
+    uint64_t row_bytes64 = (uint64_t)px_w * 4u;
+    if (row_bytes64 == 0u || (uint64_t)px_h > (uint64_t)SIZE_MAX / row_bytes64) {
+        return PINSHOT_SCREEN_ERR_CONVERT;
+    }
+    size_t total = (size_t)(row_bytes64 * (uint64_t)px_h);
+    if (out_len != total) {
+        return PINSHOT_SCREEN_ERR_CONVERT;
+    }
+    size_t row_bytes = (size_t)row_bytes64;
+    for (uint32_t row = 0u; row < px_h; row++) {
+        size_t src_off = (((size_t)px_y + (size_t)row) * (size_t)res->width
+            + (size_t)px_x) * 4u;
+        memcpy(out + (size_t)row * row_bytes, res->pixels + src_off, row_bytes);
+    }
+    return PINSHOT_SCREEN_OK;
+}
+
+static int64_t pinshot_clamp_i64(int64_t value, int64_t lo, int64_t hi) {
+    if (value < lo) return lo;
+    if (value > hi) return hi;
+    return value;
+}
+
+static int64_t pinshot_round_i64(double value) {
+    if (isnan(value)) return 0;
+    if (value >= 9000000000000000000.0) return INT64_MAX;
+    if (value <= -9000000000000000000.0) return INT64_MIN;
+    return (int64_t)llround(value);
+}
+
+static double pinshot_rgb_diff(const uint8_t *pixels, uint64_t off_a, uint64_t off_b) {
+    double dr = (double)pixels[off_a] - (double)pixels[off_b];
+    double dg = (double)pixels[off_a + 1u] - (double)pixels[off_b + 1u];
+    double db = (double)pixels[off_a + 2u] - (double)pixels[off_b + 2u];
+    return hypot(hypot(dr, dg), db);
+}
+
+static int64_t pinshot_snap_vertical_pixels(const PinshotScreenResult *res,
+    int64_t logical_w, int64_t logical_h, int64_t edge_x, int64_t y0, int64_t y1,
+    int64_t radius_pt) {
+    int64_t fw = (int64_t)res->width;
+    int64_t fh = (int64_t)res->height;
+    double sx = (double)fw / (double)logical_w;
+    double sy = (double)fh / (double)logical_h;
+
+    int64_t min_y = y0 < y1 ? y0 : y1;
+    int64_t max_y = y0 < y1 ? y1 : y0;
+    int64_t py0 = pinshot_clamp_i64(pinshot_round_i64((double)min_y * sy), 0, fh);
+    int64_t py1 = pinshot_clamp_i64(pinshot_round_i64((double)max_y * sy), 0, fh);
+    int64_t span = py1 - py0;
+    if (span < 4) {
+        return -1;
+    }
+
+    int64_t center_b = pinshot_clamp_i64(pinshot_round_i64((double)edge_x * sx), 1, fw - 1);
+    int64_t rad_px = pinshot_round_i64((double)radius_pt * sx);
+    if (rad_px < 1) rad_px = 1;
+    if (rad_px > fw) rad_px = fw;
+    int64_t lo_b = center_b - rad_px;
+    if (lo_b < 1) lo_b = 1;
+    int64_t hi_b = center_b + rad_px;
+    if (hi_b > fw - 1) hi_b = fw - 1;
+    int64_t step_y = span > PINSHOT_SNAP_MAX_EDGE_SAMPLES ? span / PINSHOT_SNAP_MAX_EDGE_SAMPLES : 1;
+    uint64_t stride = (uint64_t)res->width;
+    const uint8_t *pixels = res->pixels;
+
+    int64_t best_b = -1;
+    int64_t best_dist = rad_px + 1;
+    double best_mean = 0.0;
+    for (int64_t b = lo_b; b <= hi_b; b++) {
+        double sum = 0.0;
+        int64_t support = 0;
+        int64_t samples = 0;
+        for (int64_t py = py0; py < py1; py += step_y) {
+            uint64_t row = (uint64_t)py * stride;
+            uint64_t off_l = (row + (uint64_t)(b - 1)) * 4u;
+            uint64_t off_r = (row + (uint64_t)b) * 4u;
+            double d = pinshot_rgb_diff(pixels, off_l, off_r);
+            sum += d;
+            if (d >= PINSHOT_SNAP_MIN_MEAN_DIFF) support += 1;
+            samples += 1;
+        }
+        if (samples > 0) {
+            double mean = sum / (double)samples;
+            double frac = (double)support / (double)samples;
+            if (mean >= PINSHOT_SNAP_MIN_MEAN_DIFF && frac >= PINSHOT_SNAP_MIN_SUPPORT_FRAC) {
+                int64_t dist = b >= center_b ? b - center_b : center_b - b;
+                if (dist < best_dist || (dist == best_dist && mean > best_mean)) {
+                    best_b = b;
+                    best_dist = dist;
+                    best_mean = mean;
+                }
+            }
+        }
+    }
+    if (best_b < 0) {
+        return -1;
+    }
+    return pinshot_clamp_i64(pinshot_round_i64((double)best_b / sx), 0, logical_w);
+}
+
+static int64_t pinshot_snap_horizontal_pixels(const PinshotScreenResult *res,
+    int64_t logical_w, int64_t logical_h, int64_t edge_y, int64_t x0, int64_t x1,
+    int64_t radius_pt) {
+    int64_t fw = (int64_t)res->width;
+    int64_t fh = (int64_t)res->height;
+    double sx = (double)fw / (double)logical_w;
+    double sy = (double)fh / (double)logical_h;
+
+    int64_t min_x = x0 < x1 ? x0 : x1;
+    int64_t max_x = x0 < x1 ? x1 : x0;
+    int64_t px0 = pinshot_clamp_i64(pinshot_round_i64((double)min_x * sx), 0, fw);
+    int64_t px1 = pinshot_clamp_i64(pinshot_round_i64((double)max_x * sx), 0, fw);
+    int64_t span = px1 - px0;
+    if (span < 4) {
+        return -1;
+    }
+
+    int64_t center_b = pinshot_clamp_i64(pinshot_round_i64((double)edge_y * sy), 1, fh - 1);
+    int64_t rad_px = pinshot_round_i64((double)radius_pt * sy);
+    if (rad_px < 1) rad_px = 1;
+    if (rad_px > fh) rad_px = fh;
+    int64_t lo_b = center_b - rad_px;
+    if (lo_b < 1) lo_b = 1;
+    int64_t hi_b = center_b + rad_px;
+    if (hi_b > fh - 1) hi_b = fh - 1;
+    int64_t step_x = span > PINSHOT_SNAP_MAX_EDGE_SAMPLES ? span / PINSHOT_SNAP_MAX_EDGE_SAMPLES : 1;
+    uint64_t stride = (uint64_t)res->width;
+    const uint8_t *pixels = res->pixels;
+
+    int64_t best_b = -1;
+    int64_t best_dist = rad_px + 1;
+    double best_mean = 0.0;
+    for (int64_t b = lo_b; b <= hi_b; b++) {
+        double sum = 0.0;
+        int64_t support = 0;
+        int64_t samples = 0;
+        uint64_t row_t = (uint64_t)(b - 1) * stride;
+        uint64_t row_b = (uint64_t)b * stride;
+        for (int64_t px = px0; px < px1; px += step_x) {
+            uint64_t off_t = (row_t + (uint64_t)px) * 4u;
+            uint64_t off_b = (row_b + (uint64_t)px) * 4u;
+            double d = pinshot_rgb_diff(pixels, off_t, off_b);
+            sum += d;
+            if (d >= PINSHOT_SNAP_MIN_MEAN_DIFF) support += 1;
+            samples += 1;
+        }
+        if (samples > 0) {
+            double mean = sum / (double)samples;
+            double frac = (double)support / (double)samples;
+            if (mean >= PINSHOT_SNAP_MIN_MEAN_DIFF && frac >= PINSHOT_SNAP_MIN_SUPPORT_FRAC) {
+                int64_t dist = b >= center_b ? b - center_b : center_b - b;
+                if (dist < best_dist || (dist == best_dist && mean > best_mean)) {
+                    best_b = b;
+                    best_dist = dist;
+                    best_mean = mean;
+                }
+            }
+        }
+    }
+    if (best_b < 0) {
+        return -1;
+    }
+    return pinshot_clamp_i64(pinshot_round_i64((double)best_b / sy), 0, logical_h);
+}
+
+int64_t pinshot_screen_snap_edge(uint64_t handle, int32_t vertical, int64_t logical_w,
+    int64_t logical_h, int64_t edge, int64_t span0, int64_t span1, int64_t radius_pt) {
+    PinshotScreenResult *res = result_of(handle);
+    if (!res || res->status != PINSHOT_SCREEN_OK || !res->pixels) {
+        return -1;
+    }
+    if (logical_w <= 0 || logical_h <= 0 || radius_pt <= 0) {
+        return -1;
+    }
+    if (res->width < 2u || res->height < 2u) {
+        return -1;
+    }
+    if (vertical != 0) {
+        return pinshot_snap_vertical_pixels(res, logical_w, logical_h, edge, span0, span1, radius_pt);
+    }
+    return pinshot_snap_horizontal_pixels(res, logical_w, logical_h, edge, span0, span1, radius_pt);
 }

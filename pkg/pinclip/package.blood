@@ -3,6 +3,19 @@ Package {
     name: "pinclip"
     src: "."
     caps: []
+    ffi: Ffi {
+        symbols: [
+            "pinshot_png_encode_rgba",
+            "pinshot_png_len",
+            "pinshot_png_copy",
+            "pinshot_png_free",
+        ]
+        macos: Link {
+            c_sources: ["png_native.m"]
+            frameworks: ["Foundation", "CoreGraphics", "ImageIO"]
+            c_flags: ["-fobjc-arc"]
+        }
+    }
     deps: [
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
         Dep { name: "image", source: .Blood },

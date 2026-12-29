@@ -1,14 +1,26 @@
 /// Pinshot entry point: argument handling, runner lifecycle and process exit status.
 namespace pinshot
 
-fn sync_pinch(mut r: ui.app.Runner<u64, pin.Msg>, s: pin.State) needs { pin.Native } {
+fn sync_pinch(mut r: ui.app.Runner<u64, pin.Msg>, s: pin.State, mut prev: Vec<u64>) needs { pin.Native } {
+    if s.panels.is_empty() && prev.is_empty() { return }
     let hosts: Vec<u64> = []
     for p in s.panels {
         let _ = r.with_window(p.id, |mut sh| {
             hosts.push(sh.host_handle())
         })
     }
+    let same = hosts.len() == prev.len()
+    if same {
+        for i in 0..hosts.len() {
+            if hosts[i] != prev[i] {
+                same = false
+                break
+            }
+        }
+    }
+    if same { return }
     pin.Native.pinch_sync(hosts.view_of())
+    prev = move hosts
 }
 
 fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
@@ -16,7 +28,7 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
 }
 
 fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q: launch.State, mut shell: ShellState) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
     let fullscreen = shell.fullscreen_capture
     shell.fullscreen_capture = false
     let hosts: Vec<u64> = []
@@ -25,7 +37,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
     }
     show_pins(hosts, 0)
     defer { show_pins(hosts, 1) }
-    let .Some(screen) = capture.screen() else {
+    let .Some(screen) = capture.capture_native() else {
         let perm = desktop_ui.Native.has_screen_permission()
         sync_tray(q, mut shell)
         if perm == 0i32 {
@@ -35,8 +47,16 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         }
         return 7u8
     }
+    let handle = screen.handle
+    defer capture.release_native(handle)
     if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_COPY {
-        let copied = (try pinclip.copy_rgba_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height)).is_ok()
+        let .Some(img) = capture.crop_native(handle, screen.pixel_width, screen.pixel_height,
+            screen.width.to_f64(), screen.height.to_f64(),
+            0.0, 0.0, screen.width.to_f64(), screen.height.to_f64()) else {
+            desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED)
+            return 7u8
+        }
+        let copied = (try pinclip.copy_rgba_png_native(img.pixels.view_of(), img.width, img.height)).is_ok()
         if copied {
             desktop_ui.Native.toast(desktop_ui.TOAST_COPIED)
             return 0u8
@@ -45,8 +65,14 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         return 7u8
     }
     if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_SAVE {
+        let .Some(img) = capture.crop_native(handle, screen.pixel_width, screen.pixel_height,
+            screen.width.to_f64(), screen.height.to_f64(),
+            0.0, 0.0, screen.width.to_f64(), screen.height.to_f64()) else {
+            desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
+            return 7u8
+        }
         let saved_ok = if shell.prefs.quick_save {
-            let png = pinclip.encode_rgba_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height) catch {
+            let png = pinclip.encode_rgba_png_native(img.pixels.view_of(), img.width, img.height) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: fullscreen encode failed.")
                     desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
@@ -55,7 +81,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
             }
             desktop_ui.Native.quick_save_png(png.view_of()) == 1i32
         } else {
-            pinclip.save_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height) catch {
+            pinclip.save_png_native(img.pixels.view_of(), img.width, img.height) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: fullscreen save failed.")
                     false
@@ -69,7 +95,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
         return 7u8
     }
-    let result = edit_screen_with_mode(move screen, fullscreen, mut q, mut shell)
+    let result = edit_screen_native_with_mode(move screen, fullscreen, mut q, mut shell)
     if move result is .Some(p) {
         let _ = pin.append_panel(mut state, move p)
         r.wake_now()
@@ -94,12 +120,12 @@ fn append_clipboard(mut state: pin.State, mut center: Option<u64>) -> u8 needs {
     0u8
 }
 
-fn flush_save(mut state: pin.State) -> bool needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
+fn flush_save(mut state: pin.State) -> bool needs { ui.desktop.Host, std.sys.Fs, pinclip.PngNative } fails { pinclip.Error } {
     let .Some(id) = state.pending_save else { return false }
     state.pending_save = .None
     for p in state.panels {
         if p.id == id {
-            return pinclip.save_png(p.rgba.view_of(), p.px_w.to_u32(), p.px_h.to_u32())?
+            return pinclip.save_png_native(p.rgba.view_of(), p.px_w.to_u32(), p.px_h.to_u32())?
         }
     }
     false
@@ -131,7 +157,7 @@ fn startup() -> Startup needs { std.sys.Env } {
     }
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
     let mode = startup()
     if mode == .Invalid || mode == .Help {
         std.sys.Stdio.eprintln("Usage: Pinshot [--demo | --edit | --sample | --capture | --clipboard | --standalone [X V] | --command | --help]")
@@ -176,7 +202,8 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     let r = ui.app.Runner.open<u64, pin.Msg>()
     defer { r.close() }
     r.set_quit_policy(.Explicit)
-    r.set_idle_wait_ms(50)
+    let idle_wait_ms: u64 = 2000u64
+    r.set_idle_wait_ms(idle_wait_ms)
     defer hotkey.Native.disable()
     defer desktop_ui.Native.settings_close()
     defer desktop_ui.Native.tray_hide()
@@ -227,6 +254,7 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         }
     }
     pin.Native.pinch_install()
+    let pinch_hosts: Vec<u64> = []
     let status: u8 = 0
     let center: Option<u64> = .None
     r.wake_now()
@@ -237,6 +265,11 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
                 desktop_ui.Native.relaunch()
             }
             return status
+        }
+        let target_idle_ms: u64 = if shell.delay_deadline_ns != 0 { 50u64 } else { 2000u64 }
+        if target_idle_ms != idle_wait_ms {
+            idle_wait_ms = target_idle_ms
+            r.set_idle_wait_ms(idle_wait_ms)
         }
         if shell.delay_deadline_ns != 0 && std.sys.Clock.now() >= shell.delay_deadline_ns {
             shell.delay_deadline_ns = 0
@@ -278,14 +311,14 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             }
             r.invalidate_all()
         }
-        sync_pinch(mut r, state)
+        sync_pinch(mut r, state, mut pinch_hosts)
         if state.pending_menu.is_some() {
             pin.choose_menu(mut state, pin.Native.context_menu())
             r.invalidate_all()
             r.wake_now()
         }
         let copying = state.pending_copy.is_some()
-        if (try pin.flush_copy(mut state)) is .Err(_) {
+        if (try pin.flush_copy_native(mut state)) is .Err(_) {
             std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
             desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED)
         } else if copying {
@@ -309,5 +342,5 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.NativeSys, desktop_ui.Native.Live, AnnotationNative, capture.ScreenNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+    provide { launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.NativeSys, desktop_ui.Native.Live, AnnotationNative, capture.ScreenNative, pinclip.PngNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

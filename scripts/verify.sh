@@ -15,6 +15,9 @@ build/check-screen
 xcrun clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
     -framework CoreText scripts/check-text.m -o build/check-text
 build/check-text
+xcrun clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
+    -framework ImageIO scripts/check-png.m -o build/check-png
+build/check-png
 spikes/launch/self-test.sh
 scripts/check-launch.sh
 scripts/check-mode-prefs.sh

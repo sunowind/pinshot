@@ -5,6 +5,15 @@ namespace pinclip
 /// Maximum PNG payload accepted by `ui.desktop` clipboard writes.
 pub const MAX_PNG_BYTES: u64 = ui.desktop.MAX_CLIPBOARD_PNG_BYTES
 
+/// Native macOS ImageIO PNG encoder. The returned handle owns an mmap-backed
+/// encoded PNG buffer until `release` is called.
+pub extern service PngNative {
+    fn encode_rgba(pixels: [u8], width: u32, height: u32, max_bytes: u64) -> u64 = "pinshot_png_encode_rgba"
+    fn len(handle: u64) -> u64 = "pinshot_png_len"
+    fn copy(handle: u64, mut out: [u8]) -> i32 = "pinshot_png_copy"
+    fn release(handle: u64) = "pinshot_png_free"
+}
+
 /// Failure returned by clipboard image operations. Missing clipboard images are
 /// represented by `.None` from `read_png`/`read_image`, not by an error variant.
 @derive(Eq, Show)
@@ -74,13 +83,7 @@ priv fn has_png_signature(bytes: [u8]) -> bool {
         && bytes[7u64] == 0x0au8
 }
 
-/// Encodes tightly packed straight RGBA8 pixels as PNG bytes. Opaque images are
-/// stored as RGB8 by `image.png_encode`, otherwise RGBA8 is stored.
-pub fn encode_rgba_png(pixels: [u8], width: u32, height: u32) -> Vec<u8> fails { Error } {
-    let _ = validate_rgba(pixels, width, height)?
-    let owned: Vec<u8> = Vec.with_capacity_u8(pixels.len())
-    owned.push_bytes(pixels)
-    let source: image.Image = image.Image { w: width, h: height, pixels: move owned }
+priv fn encode_png_source(source: image.Image) -> Vec<u8> fails { Error } {
     let png: Vec<u8> = image.png_encode(source) catch {
         image.Error.Malformed => fail .InvalidInput { message: "RGBA8 pixel buffer is invalid" },
         image.Error.Unsupported => fail .InvalidInput { message: "image dimensions are unsupported" },
@@ -88,6 +91,46 @@ pub fn encode_rgba_png(pixels: [u8], width: u32, height: u32) -> Vec<u8> fails {
     }
     if png.len() > MAX_PNG_BYTES {
         fail .InvalidInput { message: "encoded PNG exceeds clipboard maximum length" }
+    }
+    png
+}
+
+/// Encodes tightly packed straight RGBA8 pixels as PNG bytes. Opaque images are
+/// stored as RGB8 by `image.png_encode`, otherwise RGBA8 is stored.
+pub fn encode_rgba_png(pixels: [u8], width: u32, height: u32) -> Vec<u8> fails { Error } {
+    let _ = validate_rgba(pixels, width, height)?
+    let owned: Vec<u8> = Vec.with_capacity_u8(pixels.len())
+    owned.push_bytes(pixels)
+    let source: image.Image = image.Image { w: width, h: height, pixels: move owned }
+    encode_png_source(source)?
+}
+
+/// Encodes an owned straight RGBA8 image as PNG bytes without copying its pixel buffer.
+pub fn encode_image_png(move img: RgbaImage) -> Vec<u8> fails { Error } {
+    let _ = validate_rgba(img.pixels.view_of(), img.width, img.height)?
+    let source: image.Image = image.Image { w: img.width, h: img.height, pixels: move img.pixels }
+    encode_png_source(source)?
+}
+
+/// Encodes straight RGBA8 pixels as PNG through the native macOS ImageIO encoder.
+pub fn encode_rgba_png_native(pixels: [u8], width: u32, height: u32) -> Vec<u8> needs { PngNative } fails { Error } {
+    let _ = validate_rgba(pixels, width, height)?
+    let handle: u64 = PngNative.encode_rgba(pixels, width, height, MAX_PNG_BYTES)
+    if handle == 0u64 {
+        fail .InvalidInput { message: "native PNG encoder failed" }
+    }
+    defer PngNative.release(handle)
+    let len: u64 = PngNative.len(handle)
+    if len == 0u64 || len > MAX_PNG_BYTES {
+        fail .InvalidInput { message: "native PNG encoder returned an invalid length" }
+    }
+    let png: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let ok: i32 = {
+        let dst = png.slice_mut(0u64, len)
+        PngNative.copy(handle, mut dst)
+    }
+    if ok != 1i32 {
+        fail .InvalidInput { message: "failed to copy native PNG bytes" }
     }
     png
 }
@@ -137,5 +180,11 @@ pub fn read_image() -> Option<RgbaImage> needs { ui.desktop.Host } fails { Error
 /// Encodes RGBA8 pixels as PNG and writes them to the clipboard in one call.
 pub fn copy_rgba_png(pixels: [u8], width: u32, height: u32) needs { ui.desktop.Host } fails { Error } {
     let png: Vec<u8> = encode_rgba_png(pixels, width, height)?
+    write_png(png)?
+}
+
+/// Encodes RGBA8 pixels with the native ImageIO encoder and writes them to the clipboard.
+pub fn copy_rgba_png_native(pixels: [u8], width: u32, height: u32) needs { ui.desktop.Host, PngNative } fails { Error } {
+    let png: Vec<u8> = encode_rgba_png_native(pixels, width, height)?
     write_png(png)?
 }

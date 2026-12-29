@@ -10,10 +10,12 @@ Package {
             "pinshot_screen_y", "pinshot_screen_point_width", "pinshot_screen_point_height",
             "pinshot_screen_byte_len", "pinshot_screen_copy_pixels",
             "pinshot_screen_window_count", "pinshot_screen_window_get",
+            "pinshot_screen_upload_external", "pinshot_screen_crop_rgba",
+            "pinshot_screen_snap_edge",
         ]
         macos: Link { c_sources: ["screen.m"], frameworks: ["AppKit", "CoreGraphics", "ScreenCaptureKit"], c_flags: ["-fobjc-arc"] }
     }
     deps: [
-        Dep { name: "pinclip" },
+        Dep { name: "pinclip", allow_ffi: true },
     ]
 }

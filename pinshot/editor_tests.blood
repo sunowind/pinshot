@@ -135,7 +135,7 @@ test "1x display preserves reverse horizontal arrows, undo and original pin posi
             frame: pinclip.RgbaImage { width: 800, height: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 85) }
             x: -800, y: -100, width: 800, height: 600
         }
-        let .Some(s) = screen_editor(screen) else { assert false; return }
+        let .Some(s) = screen_editor_dims(screen.frame.width, screen.frame.height, screen.x, screen.y, screen.width, screen.height, screen.windows.view_of()) else { assert false; return }
         assert s.scale == 1 && s.width == 800 && s.height == 600
         let w = ui.Scene.open<Input>(128, 800.0, 600.0)
         let sh = ui.FakeShell {}
@@ -170,7 +170,7 @@ test "1x display preserves reverse horizontal arrows, undo and original pin posi
 
 test "screen geometry rejects mismatched backing and arrow drafts stop at the selection" {
     let screen = capture.Screen { frame: frame_for_test(), width: 720, height: 430, x: 0, y: 0 }
-    assert screen_editor(screen).is_none()
+    assert screen_editor_dims(screen.frame.width, screen.frame.height, screen.x, screen.y, screen.width, screen.height, screen.windows.view_of()).is_none()
     let s = editor()
     s.area = .Some(capture.Box { x0: 40, y0: 40, x1: 280, y1: 200 })
     act(mut s, .Arrow)
@@ -263,7 +263,7 @@ test "style presets round trip, change only future annotations and Escape discar
 }
 
 test "cancel and failed save preserve annotations for a full resolution retry" {
-    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, std.sys.MemFs() } {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, pinclip.PngNative, std.sys.MemFs() } {
         let s = editor()
         let w = ui.Scene.open<Input>(128, 720.0, 440.0)
         let sh = ui.FakeShell {}
@@ -293,7 +293,7 @@ test "cancel and failed save preserve annotations for a full resolution retry" {
 }
 
 test "save targets the requested pin once at original resolution" {
-    provide { ui.desktop.Host.Memory, std.sys.MemFs() } {
+    provide { ui.desktop.Host.Memory, pinclip.PngNative, std.sys.MemFs() } {
         let state = pin.initial_state()
         state.panels[1].scale = 0.25
         state.pending_save = .Some(pin.PANEL_2_ID)

@@ -139,7 +139,7 @@ test "shell events open settings, trigger capture/clipboard and quit cleanly" {
 }
 
 test "apply_prefs configures editor defaults and quick save bypasses dialog" {
-    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, std.sys.MemFs() } {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, pinclip.PngNative, std.sys.MemFs() } {
         let prefs = desktop_ui.Prefs {
             window_snap: false,
             edge_snap: false,

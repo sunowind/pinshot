@@ -88,3 +88,31 @@ test "no image, invalid input, invalid image, and read/write failures stay disti
         assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history()[0u64] == png
     }
 }
+
+test "encode_image_png round-trips opaque and translucent images without extra pixel copy" {
+    let opaque: Vec<u8> = [
+        10u8, 20u8, 30u8, 255u8,
+        40u8, 50u8, 60u8, 255u8,
+        70u8, 80u8, 90u8, 255u8,
+        100u8, 110u8, 120u8, 255u8,
+    ]
+    let expected_opaque: Vec<u8> = opaque.clone()
+    let opaque_img = pinclip.RgbaImage { width: 2u32, height: 2u32, pixels: opaque }
+    let opaque_png: Vec<u8> = pinclip.encode_image_png(move opaque_img)?
+    let opaque_decoded: pinclip.RgbaImage = pinclip.decode_png(opaque_png)?
+    assert opaque_decoded.width == 2u32 && opaque_decoded.height == 2u32
+    assert opaque_decoded.pixels == expected_opaque
+
+    let semi: Vec<u8> = rgba_fixture()
+    let expected_semi: Vec<u8> = semi.clone()
+    let semi_img = pinclip.RgbaImage { width: 2u32, height: 2u32, pixels: semi }
+    let semi_png: Vec<u8> = pinclip.encode_image_png(move semi_img)?
+    let semi_decoded: pinclip.RgbaImage = pinclip.decode_png(semi_png)?
+    assert semi_decoded.width == 2u32 && semi_decoded.height == 2u32
+    assert semi_decoded.pixels == expected_semi
+
+    let bad_zero = pinclip.RgbaImage { width: 0u32, height: 1u32, pixels: [1u8, 2u8, 3u8, 4u8] }
+    assert (try pinclip.encode_image_png(move bad_zero)) is .Err(.InvalidInput { .. })
+    let bad_len = pinclip.RgbaImage { width: 2u32, height: 1u32, pixels: [1u8, 2u8, 3u8, 4u8] }
+    assert (try pinclip.encode_image_png(move bad_len)) is .Err(.InvalidInput { .. })
+}

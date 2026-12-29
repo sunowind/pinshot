@@ -95,6 +95,29 @@ static int32_t g_events[PINSHOT_UI_EVENT_CAPACITY];
 static size_t g_event_head = 0u;
 static size_t g_event_count = 0u;
 
+// Posted by hotkey, tray/UI and launch IPC sources to wake a waiting UI loop
+// without polling. Safe from background GCD queues: posts a sentinel event to
+// the application event queue, which blood_ui_wait treats as an immediate wakeup.
+void pinshot_ui_post_wakeup(void) {
+    @autoreleasepool {
+        if (!NSApp) {
+            return;
+        }
+        NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:0
+                                     windowNumber:0
+                                          context:nil
+                                          subtype:0
+                                            data1:0
+                                            data2:0];
+        if (ev) {
+            [NSApp postEvent:ev atStart:NO];
+        }
+    }
+}
+
 static void pinshot_ui_event_push(int32_t code) {
     if (code < PINSHOT_UI_EVENT_CAPTURE || code > PINSHOT_UI_EVENT_RELAUNCH) {
         return;
@@ -106,6 +129,7 @@ static void pinshot_ui_event_push(int32_t code) {
     size_t tail = (g_event_head + g_event_count) % PINSHOT_UI_EVENT_CAPACITY;
     g_events[tail] = code;
     g_event_count += 1u;
+    pinshot_ui_post_wakeup();
 }
 
 static int32_t pinshot_ui_ensure_prefs_loaded(void) {

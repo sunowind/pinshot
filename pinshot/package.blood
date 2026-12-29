@@ -28,7 +28,7 @@ Package {
         Dep { name: "edit" },
         Dep { name: "hotkey", allow_ffi: true },
         Dep { name: "launch", allow_ffi: true },
-        Dep { name: "pinclip" },
+        Dep { name: "pinclip", allow_ffi: true },
         Dep { name: "pin", allow_ffi: true },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },

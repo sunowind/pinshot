@@ -3,6 +3,10 @@
 #include <stdint.h>
 #include <string.h>
 
+// Weak fallback so standalone Carbon stub builds link with zero AppKit/Foundation
+// dependency; in the app binary the strong definition in pkg/desktop_ui wins.
+__attribute__((weak)) void pinshot_ui_post_wakeup(void) {}
+
 // Releasable macOS global hotkeys for Pinshot.
 //
 // A 32-bit KeySpec packs a validity marker, Carbon modifier bits and a macOS virtual key code.
@@ -274,6 +278,7 @@ static OSStatus pinshot_hotkey_handler(EventHandlerCallRef call_ref, EventRef ev
     if (reg->pressed) return noErr;
     reg->pressed = 1;
     pinshot_queue_push(action);
+    pinshot_ui_post_wakeup();
     return noErr;
 }
 

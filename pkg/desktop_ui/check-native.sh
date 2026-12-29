@@ -27,6 +27,7 @@ symbols=(
     pinshot_ui_relaunch
     pinshot_ui_open_save_dir
     pinshot_ui_quick_save_png
+    pinshot_ui_post_wakeup
 )
 nm -gU "$tmp/native.o" > "$tmp/symbols.txt"
 for sym in "${symbols[@]}"; do

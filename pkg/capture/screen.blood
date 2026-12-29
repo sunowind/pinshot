@@ -36,6 +36,9 @@ pub extern service ScreenNative {
     fn copy_pixels(handle: u64, mut out: [u8]) -> i32 = "pinshot_screen_copy_pixels"
     fn window_count(handle: u64) -> u32 = "pinshot_screen_window_count"
     fn window_get(handle: u64, index: u32, mut out: [i64]) -> i32 = "pinshot_screen_window_get"
+    fn upload_external(handle: u64, host: u64, slot: u64) -> i32 = "pinshot_screen_upload_external"
+    fn crop_rgba(handle: u64, px_x: u32, px_y: u32, px_w: u32, px_h: u32, mut out: [u8]) -> i32 = "pinshot_screen_crop_rgba"
+    fn snap_edge(handle: u64, vertical: i32, logical_w: i64, logical_h: i64, edge: i64, span0: i64, span1: i64, radius_pt: i64) -> i64 = "pinshot_screen_snap_edge"
 }
 
 priv const SCREEN_OK: i32 = 0i32
@@ -62,6 +65,19 @@ priv fn status_hint(code: i32) -> str {
 
 priv fn report_failure(message: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("pinshot: screen capture failed: $message")
+}
+
+/// Zero-copy native frame handle: pixels stay in an mmap region owned by the native result
+/// until `release_native(handle)`. Keeps logical geometry and visible windows alongside.
+pub struct NativeScreen {
+    pub handle: u64
+    pub pixel_width: u32
+    pub pixel_height: u32
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+    pub windows: Vec<WindowRect> = []
 }
 
 /// Captures one still frame of the display containing the mouse pointer, excluding all windows
@@ -137,4 +153,261 @@ pub fn screen() -> Option<Screen> needs { std.sys.Stdio, ScreenNative } {
         height: ScreenNative.point_height(handle)
         windows: move windows
     })
+}
+
+priv fn read_windows(handle: u64) -> Vec<WindowRect> needs { ScreenNative } {
+    let win_count: u32 = ScreenNative.window_count(handle)
+    let windows: Vec<WindowRect> = Vec.with_capacity(win_count.to_u64())
+    let row: Vec<i64> = Vec.filled<i64>(5u64, 0i64)
+    let wi: u32 = 0u32
+    while wi < win_count {
+        let ok: i32 = {
+            let dst = row.slice_mut(0u64, 5u64)
+            ScreenNative.window_get(handle, wi, mut dst)
+        }
+        if ok == 1i32 && row[2u64] > row[0u64] && row[3u64] > row[1u64] {
+            windows.push(WindowRect {
+                area: Box { x0: row[0u64], y0: row[1u64], x1: row[2u64], y1: row[3u64] },
+                layer: row[4u64].to_i32(),
+            })
+        }
+        wi += 1u32
+    }
+    windows
+}
+
+/// Captures one frame and returns its native handle without copying the full-screen pixels.
+/// The caller owns the mmap-backed frame and must call `release_native(handle)` when done.
+pub fn capture_native() -> Option<NativeScreen> needs { std.sys.Stdio, ScreenNative } {
+    let handle = ScreenNative.capture()
+    if handle == 0u64 {
+        report_failure("could not allocate native screen capture state; retry or restart Pinshot")
+        return .None
+    }
+    let code = ScreenNative.status(handle)
+    if code != SCREEN_OK {
+        ScreenNative.release(handle)
+        report_failure(status_hint(code))
+        return .None
+    }
+    let pixel_width = ScreenNative.pixel_width(handle)
+    let pixel_height = ScreenNative.pixel_height(handle)
+    let byte_len = ScreenNative.byte_len(handle)
+    if pixel_width == 0u32 || pixel_height == 0u32 {
+        ScreenNative.release(handle)
+        report_failure("native screen capture returned an empty image")
+        return .None
+    }
+    let count = pixel_width.to_u64() * pixel_height.to_u64()
+    if count > 67108864u64 || count * 4u64 != byte_len {
+        ScreenNative.release(handle)
+        report_failure("native screen capture returned inconsistent image dimensions and byte count")
+        return .None
+    }
+    let windows = read_windows(handle)
+    .Some(NativeScreen {
+        handle: handle
+        pixel_width: pixel_width
+        pixel_height: pixel_height
+        x: ScreenNative.x(handle)
+        y: ScreenNative.y(handle)
+        width: ScreenNative.point_width(handle)
+        height: ScreenNative.point_height(handle)
+        windows: move windows
+    })
+}
+
+/// Releases a native frame captured by `capture_native`. No-op for handle 0.
+pub fn release_native(handle: u64) needs { ScreenNative } {
+    if handle != 0u64 {
+        ScreenNative.release(handle)
+    }
+}
+
+/// Uploads the mmap-backed frame directly as an external window texture, avoiding a copy.
+pub fn upload_native_external(handle: u64, host: u64, slot: u64) -> bool needs { ScreenNative } {
+    if handle == 0u64 || host == 0u64 || slot == 0u64 {
+        return false
+    }
+    ScreenNative.upload_external(handle, host, slot) != 0i32
+}
+
+/// Pixel-space crop rectangle computed from a logical drag rectangle.
+@derive(Copy, Eq)
+pub struct CropRect {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+}
+
+/// Computes the clipped pixel crop rectangle with the exact same bounds as `crop()`.
+pub fn crop_rect(px_w: u32, px_h: u32, logical_width: f64, logical_height: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<CropRect> {
+    if px_w == 0u32 || px_h == 0u32 {
+        return .None
+    }
+    let count = px_w.to_u64() * px_h.to_u64()
+    if count > std.u64.MAX / 4u64 {
+        return .None
+    }
+    if !std.f64.is_finite(logical_width) || !std.f64.is_finite(logical_height) {
+        return .None
+    }
+    if logical_width <= 0.0 || logical_height <= 0.0 {
+        return .None
+    }
+    if !std.f64.is_finite(x0) || !std.f64.is_finite(y0)
+        || !std.f64.is_finite(x1) || !std.f64.is_finite(y1) {
+        return .None
+    }
+    let lo_x = if x0 < x1 { x0 } else { x1 }
+    let hi_x = if x0 < x1 { x1 } else { x0 }
+    let lo_y = if y0 < y1 { y0 } else { y1 }
+    let hi_y = if y0 < y1 { y1 } else { y0 }
+    if lo_x == hi_x || lo_y == hi_y {
+        return .None
+    }
+    let src_w = px_w.to_u64()
+    let src_h = px_h.to_u64()
+    let left = pixel_edge(lo_x, logical_width, src_w, false)
+    let right = pixel_edge(hi_x, logical_width, src_w, true)
+    let top = pixel_edge(lo_y, logical_height, src_h, false)
+    let bottom = pixel_edge(hi_y, logical_height, src_h, true)
+    if left >= right || top >= bottom {
+        return .None
+    }
+    let out_w = right - left
+    let out_h = bottom - top
+    .Some(CropRect {
+        x: left.to_u32()
+        y: top.to_u32()
+        width: out_w.to_u32()
+        height: out_h.to_u32()
+    })
+}
+
+/// Crops the native mmap-backed frame with the exact same logical-to-pixel bounds as `crop()`,
+/// allocating only the cropped RGBA8 buffer.
+pub fn crop_native(handle: u64, px_w: u32, px_h: u32, logical_width: f64, logical_height: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<pinclip.RgbaImage> needs { ScreenNative } {
+    if handle == 0u64 {
+        return .None
+    }
+    let .Some(rect) = crop_rect(px_w, px_h, logical_width, logical_height, x0, y0, x1, y1) else {
+        return .None
+    }
+    let out_w = rect.width.to_u64()
+    let out_h = rect.height.to_u64()
+    let row_bytes = out_w * 4u64
+    if out_h > std.u64.MAX / row_bytes {
+        return .None
+    }
+    let byte_len = row_bytes * out_h
+    let pixels: Vec<u8> = Vec.filled<u8>(byte_len, 0u8)
+    let code = {
+        let dst = pixels.slice_mut(0u64, byte_len)
+        ScreenNative.crop_rgba(handle, rect.x, rect.y, rect.width, rect.height, mut dst)
+    }
+    if code != SCREEN_OK {
+        return .None
+    }
+    .Some(pinclip.RgbaImage {
+        width: rect.width
+        height: rect.height
+        pixels: move pixels
+    })
+}
+
+priv fn snap_vertical_native(handle: u64, logical_w: i64, logical_h: i64, edge_x: i64, y0: i64, y1: i64, radius_pt: i64) -> Option<i64> needs { ScreenNative } {
+    if handle == 0u64 || logical_w <= 0i64 || logical_h <= 0i64 || radius_pt <= 0i64 {
+        return .None
+    }
+    let v = ScreenNative.snap_edge(handle, 1i32, logical_w, logical_h, edge_x, y0, y1, radius_pt)
+    if v < 0i64 {
+        return .None
+    }
+    .Some(v)
+}
+
+priv fn snap_horizontal_native(handle: u64, logical_w: i64, logical_h: i64, edge_y: i64, x0: i64, x1: i64, radius_pt: i64) -> Option<i64> needs { ScreenNative } {
+    if handle == 0u64 || logical_w <= 0i64 || logical_h <= 0i64 || radius_pt <= 0i64 {
+        return .None
+    }
+    let v = ScreenNative.snap_edge(handle, 0i32, logical_w, logical_h, edge_y, x0, x1, radius_pt)
+    if v < 0i64 {
+        return .None
+    }
+    .Some(v)
+}
+
+/// Native-handle equivalent of `snap_select_box`: identical selection geometry and snapping.
+pub fn snap_select_native(handle: u64, logical_w: i64, logical_h: i64, start_x: i64, start_y: i64, x: i64, y: i64, mods: SnapMods) -> Option<Box> needs { ScreenNative } {
+    if logical_w <= 0i64 || logical_h <= 0i64 {
+        return .None
+    }
+    let ex: i64 = std.num.clamp(x, 0i64, logical_w)
+    let ey: i64 = std.num.clamp(y, 0i64, logical_h)
+    if mods.shift {
+        let dx: i64 = ex - start_x
+        let dy: i64 = ey - start_y
+        let adx: i64 = if dx < 0i64 { -dx } else { dx }
+        let ady: i64 = if dy < 0i64 { -dy } else { dy }
+        let side: i64 = std.num.min(adx, ady)
+        if side <= 0i64 {
+            return .None
+        }
+        let sx: i64 = if dx < 0i64 { start_x - side } else { start_x + side }
+        let sy: i64 = if dy < 0i64 { start_y - side } else { start_y + side }
+        return drag(.None, .Select, start_x, start_y, sx, sy, logical_w, logical_h)
+    }
+    let raw_opt: Option<Box> = drag(.None, .Select, start_x, start_y, ex, ey, logical_w, logical_h)
+    let .Some(raw) = raw_opt else { return .None }
+    if mods.opt || (raw.x1 - raw.x0) < 8i64 || (raw.y1 - raw.y0) < 8i64 {
+        return .Some(raw)
+    }
+    let snapped_x: i64 = match snap_vertical_native(handle, logical_w, logical_h, ex, raw.y0, raw.y1, BOUNDARY_SNAP_RADIUS) {
+        .Some(v) => v,
+        .None => ex,
+    }
+    let snapped_y: i64 = match snap_horizontal_native(handle, logical_w, logical_h, ey, raw.x0, raw.x1, BOUNDARY_SNAP_RADIUS) {
+        .Some(v) => v,
+        .None => ey,
+    }
+    drag(.None, .Select, start_x, start_y, snapped_x, snapped_y, logical_w, logical_h)
+}
+
+/// Native-handle equivalent of `snap_resize_box`: identical resize geometry and snapping.
+pub fn snap_resize_native(handle: u64, logical_w: i64, logical_h: i64, area: Box, gesture: Gesture, start_x: i64, start_y: i64, x: i64, y: i64, mods: SnapMods) -> Option<Box> needs { ScreenNative } {
+    let .Resize { left, top, right, bottom } = gesture else {
+        return drag(.Some(area), gesture, start_x, start_y, x, y, logical_w, logical_h)
+    }
+    let raw_opt: Option<Box> = drag(.Some(area), gesture, start_x, start_y, x, y, logical_w, logical_h)
+    let .Some(b) = raw_opt else { return .None }
+    if mods.opt {
+        return .Some(b)
+    }
+    let x0: i64 = b.x0
+    let y0: i64 = b.y0
+    let x1: i64 = b.x1
+    let y1: i64 = b.y1
+    if left {
+        if snap_vertical_native(handle, logical_w, logical_h, x0, y0, y1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v < x1 { x0 = v }
+        }
+    }
+    if right {
+        if snap_vertical_native(handle, logical_w, logical_h, x1, y0, y1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v > x0 { x1 = v }
+        }
+    }
+    if top {
+        if snap_horizontal_native(handle, logical_w, logical_h, y0, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v < y1 { y0 = v }
+        }
+    }
+    if bottom {
+        if snap_horizontal_native(handle, logical_w, logical_h, y1, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v > y0 { y1 = v }
+        }
+    }
+    .Some(Box { x0, y0, x1, y1 })
 }

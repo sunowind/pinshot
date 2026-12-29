@@ -2,11 +2,7 @@
 /// the encoded bytes only to the path selected in the system save dialog.
 namespace pinclip
 
-/// Encodes straight RGBA8 pixels as PNG, asks the user where to save it, and atomically
-/// replaces exactly the selected path with the encoded bytes. Returns `false` when the user
-/// cancels and `true` after the atomic write succeeds. No path or image bytes are logged.
-pub fn save_png(pixels: [u8], width: u32, height: u32) -> bool needs { ui.desktop.Host, std.sys.Fs } fails { Error } {
-    let png: Vec<u8> = encode_rgba_png(pixels, width, height)?
+priv fn save_png_bytes(move png: Vec<u8>) -> bool needs { ui.desktop.Host, std.sys.Fs } fails { Error } {
     let opts: ui.desktop.SaveFileOptions = ui.desktop.SaveFileOptions {
         default_name: .Some("Pinshot.png"),
         allowed_extensions: ["png"],
@@ -19,4 +15,19 @@ pub fn save_png(pixels: [u8], width: u32, height: u32) -> bool needs { ui.deskto
         std.sys.IoError { .. } => fail .WriteFailed { message: "failed to write PNG file" }
     }
     true
+}
+
+/// Encodes straight RGBA8 pixels as PNG, asks the user where to save it, and atomically
+/// replaces exactly the selected path with the encoded bytes. Returns `false` when the user
+/// cancels and `true` after the atomic write succeeds. No path or image bytes are logged.
+pub fn save_png(pixels: [u8], width: u32, height: u32) -> bool needs { ui.desktop.Host, std.sys.Fs } fails { Error } {
+    let png: Vec<u8> = encode_rgba_png(pixels, width, height)?
+    save_png_bytes(png)?
+}
+
+/// Encodes straight RGBA8 pixels with the native ImageIO PNG encoder, asks the user where
+/// to save it, and atomically replaces exactly the selected path with the encoded bytes.
+pub fn save_png_native(pixels: [u8], width: u32, height: u32) -> bool needs { ui.desktop.Host, std.sys.Fs, PngNative } fails { Error } {
+    let png: Vec<u8> = encode_rgba_png_native(pixels, width, height)?
+    save_png_bytes(png)?
 }

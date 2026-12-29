@@ -3,12 +3,16 @@
 // and resolved executable path. Nothing here starts windows, captures screens or touches
 // the clipboard; callers only pass small integer commands.
 
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +25,10 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+
+// Resolved dynamically so headless C builds/tests keep zero AppKit/Foundation
+// dependency and no dispatch watcher is installed when no UI shell is linked.
+typedef void (*PinshotWakeupFn)(void);
 
 #define PINSHOT_LAUNCH_CMD_NONE 0
 #define PINSHOT_LAUNCH_CMD_CAPTURE 1
@@ -83,6 +91,19 @@ static struct {
     int surfaced_cmd;
     int surfaced_conn;
 } g_launch;
+
+typedef struct WatchCancelCtx {
+    int fd;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int closed;
+} WatchCancelCtx;
+
+static dispatch_queue_t g_watch_queue = NULL;
+static dispatch_source_t g_watch_src = NULL;
+static WatchCancelCtx *g_watch_ctx = NULL;
+static PinshotWakeupFn g_watch_wakeup = NULL;
+static _Atomic int g_watch_suspended = 0;
 
 static char g_self_exe[PATH_MAX];
 static int g_self_exe_state = 0;
@@ -452,6 +473,116 @@ static void reset_launch(void) {
     }
 }
 
+static void watch_ctx_free(WatchCancelCtx *ctx) {
+    if (ctx == NULL) return;
+    pthread_mutex_destroy(&ctx->mu);
+    pthread_cond_destroy(&ctx->cv);
+    free(ctx);
+}
+
+// Watches a dup of the listening socket on a private serial GCD queue so every
+// suspend/resume/cancel transition is serialized. The source suspends itself after
+// posting one wakeup and stays suspended until pinshot_launch_poll() drains accept().
+static int watch_install(int lfd) {
+    PinshotWakeupFn wakeup = (PinshotWakeupFn)dlsym(RTLD_DEFAULT, "pinshot_ui_post_wakeup");
+    if (wakeup == NULL) return 0;
+    if (g_watch_queue == NULL) {
+        g_watch_queue = dispatch_queue_create("com.pinshot.launch-watch", DISPATCH_QUEUE_SERIAL);
+        if (g_watch_queue == NULL) return 0;
+    }
+    int wfd = dup(lfd);
+    if (wfd < 0) return 0;
+    (void)set_cloexec(wfd);
+
+    WatchCancelCtx *ctx = (WatchCancelCtx *)calloc(1u, sizeof(*ctx));
+    if (ctx == NULL) {
+        close(wfd);
+        return 0;
+    }
+    ctx->fd = wfd;
+    if (pthread_mutex_init(&ctx->mu, NULL) != 0) {
+        free(ctx);
+        close(wfd);
+        return 0;
+    }
+    if (pthread_cond_init(&ctx->cv, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->mu);
+        free(ctx);
+        close(wfd);
+        return 0;
+    }
+
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
+                                                   (uintptr_t)wfd, 0u, g_watch_queue);
+    if (src == NULL) {
+        watch_ctx_free(ctx);
+        close(wfd);
+        return 0;
+    }
+
+    atomic_store(&g_watch_suspended, 0);
+    g_watch_src = src;
+    g_watch_ctx = ctx;
+    g_watch_wakeup = wakeup;
+    dispatch_source_set_event_handler(src, ^{
+        if (atomic_exchange(&g_watch_suspended, 1) == 0) {
+            dispatch_suspend(src);
+            if (g_watch_wakeup != NULL) {
+                g_watch_wakeup();
+            }
+        }
+    });
+    dispatch_source_set_cancel_handler(src, ^{
+        close(ctx->fd);
+        pthread_mutex_lock(&ctx->mu);
+        ctx->closed = 1;
+        pthread_cond_signal(&ctx->cv);
+        pthread_mutex_unlock(&ctx->mu);
+    });
+    dispatch_resume(src);
+    return 1;
+}
+
+static void watch_rearm(void) {
+    dispatch_source_t src = g_watch_src;
+    if (src == NULL || g_watch_queue == NULL) return;
+    if (atomic_load(&g_watch_suspended) == 0) return;
+    dispatch_sync(g_watch_queue, ^{
+        if (atomic_exchange(&g_watch_suspended, 0) != 0) {
+            dispatch_resume(src);
+        }
+    });
+}
+
+static void watch_teardown(void) {
+    dispatch_source_t src = g_watch_src;
+    WatchCancelCtx *ctx = g_watch_ctx;
+    g_watch_src = NULL;
+    g_watch_ctx = NULL;
+    if (src == NULL) {
+        watch_ctx_free(ctx);
+        return;
+    }
+    dispatch_sync(g_watch_queue, ^{
+        dispatch_source_cancel(src);
+        // Never release a suspended source: cancel, then balance any outstanding suspend.
+        if (atomic_exchange(&g_watch_suspended, 0) != 0) {
+            dispatch_resume(src);
+        }
+    });
+    if (ctx != NULL) {
+        pthread_mutex_lock(&ctx->mu);
+        while (!ctx->closed) {
+            pthread_cond_wait(&ctx->cv, &ctx->mu);
+        }
+        pthread_mutex_unlock(&ctx->mu);
+    }
+    dispatch_release(src);
+    atomic_store(&g_watch_suspended, 0);
+    g_watch_wakeup = NULL;
+    watch_ctx_free(ctx);
+}
+
 static int probe_existing_socket(const char *sock_path) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -543,6 +674,7 @@ static int32_t setup_server(int lock_fd, const char *dir_path, const char *sock_
             return PINSHOT_LAUNCH_ERR_SETUP;
         }
     }
+    (void)watch_install(lfd);
     return 1;
 }
 
@@ -769,6 +901,7 @@ int32_t pinshot_launch_poll(void) {
     if (!g_launch.running) return PINSHOT_LAUNCH_CMD_NONE;
     long long now = now_ms();
     accept_pending(now);
+    watch_rearm();
     for (size_t i = 0u; i < PINSHOT_LAUNCH_MAX_CONNS; i++) {
         Conn *c = &g_launch.conns[i];
         if (c->state == CONN_READING) {
@@ -817,6 +950,7 @@ void pinshot_launch_reply(int32_t accepted) {
 
 void pinshot_launch_stop(void) {
     if (!g_launch.running) return;
+    watch_teardown();
     close_conns();
     if (g_launch.listen_fd >= 0) close(g_launch.listen_fd);
     if (same_socket(g_launch.sock_path, g_launch.sock_dev, g_launch.sock_ino)) {

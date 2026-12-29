@@ -1,0 +1,164 @@
+namespace capture.screen_tests
+
+priv fn sample_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = []
+    let width = w.to_u64()
+    let height = h.to_u64()
+    let y: u64 = 0u64
+    while y < height {
+        let x: u64 = 0u64
+        while x < width {
+            let i = y * width + x
+            pixels.push(x.to_u8())
+            pixels.push(y.to_u8())
+            pixels.push(i.to_u8())
+            pixels.push((17u64 + (i * 13u64) % 238u64).to_u8())
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels }
+}
+
+priv fn check_rect_matches_crop(
+    src: pinclip.RgbaImage,
+    logical_width: f64,
+    logical_height: f64,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> bool {
+    let got = capture.crop_rect(src.width, src.height, logical_width, logical_height, x0, y0, x1, y1)
+    let cropped = capture.crop(src, logical_width, logical_height, x0, y0, x1, y1)
+    if got is .None && cropped is .None {
+        return true
+    }
+    let .Some(rect) = got else { return false }
+    let .Some(img) = cropped else { return false }
+    rect.width == img.width && rect.height == img.height && rect.width > 0u32 && rect.height > 0u32
+}
+
+test "crop_rect matches capture.crop bounds across scales, reverse drags and clipping" {
+    let retina = sample_image(200u32, 120u32)
+    let .Some(r1) = capture.crop_rect(200u32, 120u32, 100.0, 60.0, 10.0, 5.0, 40.0, 35.0) else { assert false; return }
+    assert r1 == capture.CropRect { x: 20u32, y: 10u32, width: 60u32, height: 60u32 }
+    assert check_rect_matches_crop(retina, 100.0, 60.0, 10.0, 5.0, 40.0, 35.0)
+
+    let scaled = sample_image(13u32, 10u32)
+    let .Some(r2) = capture.crop_rect(13u32, 10u32, 4.0, 3.0, 0.5, 0.25, 2.1, 2.5) else { assert false; return }
+    assert r2 == capture.CropRect { x: 1u32, y: 0u32, width: 6u32, height: 9u32 }
+    assert check_rect_matches_crop(scaled, 4.0, 3.0, 0.5, 0.25, 2.1, 2.5)
+
+    // Reversed drag normalizes to the same pixel rectangle.
+    let .Some(r3) = capture.crop_rect(200u32, 120u32, 100.0, 60.0, 48.8, 31.2, 12.3, 7.1) else { assert false; return }
+    assert r3 == capture.CropRect { x: 24u32, y: 14u32, width: 74u32, height: 49u32 }
+    assert check_rect_matches_crop(retina, 100.0, 60.0, 48.8, 31.2, 12.3, 7.1)
+
+    // Clipping to every edge matches capture.crop.
+    assert check_rect_matches_crop(retina, 100.0, 60.0, -25.4, -10.3, 12.2, 15.1)
+    assert check_rect_matches_crop(retina, 100.0, 60.0, 92.1, 53.2, 130.0, 90.0)
+    assert check_rect_matches_crop(retina, 100.0, 60.0, -50.0, -50.0, 200.0, 200.0)
+
+    // Fractional scale keeps exact boundaries and rejects a drag beyond the right edge.
+    let narrow = sample_image(30u32, 4u32)
+    assert capture.crop_rect(30u32, 4u32, 22.0, 4.0, 22.0, 0.0, 23.0, 4.0) is .None
+    let .Some(r4) = capture.crop_rect(30u32, 4u32, 22.0, 4.0, 11.0, 0.0, 22.0, 4.0) else { assert false; return }
+    assert r4 == capture.CropRect { x: 15u32, y: 0u32, width: 15u32, height: 4u32 }
+    assert check_rect_matches_crop(narrow, 22.0, 4.0, 11.0, 0.0, 22.0, 4.0)
+}
+
+test "crop_rect rejects empty selections, invalid input and overflow" {
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 2.0, 1.0, 2.0, 4.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 2.0, 1.0, 8.0, 1.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, -5.0, 0.0, -1.0, 4.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 15.0, 0.0, 20.0, 4.0) is .None
+    assert capture.crop_rect(0u32, 10u32, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 0u32, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 0.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, -10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 0.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, std.f64.NAN, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, std.f64.INFINITY, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, std.f64.NAN, 0.0, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 0.0, -std.f64.INFINITY, 5.0, 5.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 0.0, 0.0, 5.0, std.f64.INFINITY) is .None
+    assert capture.crop_rect(std.u32.MAX, std.u32.MAX, 10.0, 5.0, 0.0, 0.0, 5.0, 5.0) is .None
+}
+
+test "native screen wrappers keep parity with pure selection snapping without touching capture" {
+    provide { std.sys.Stdio.Null, capture.ScreenNative } {
+        let flat = pinclip.RgbaImage {
+            width: 400u32
+            height: 300u32
+            pixels: Vec.filled<u8>(400u64 * 300u64 * 4u64, 120u8)
+        }
+        let mods = capture.SnapMods {}
+
+        // Zero handle never calls into native capture geometry and matches the flat-frame path.
+        let .Some(native_box) = capture.snap_select_native(0u64, 400, 300, 100, 80, 258, 203, mods) else {
+            assert false
+            return
+        }
+        let .Some(pure_box) = capture.snap_select_box(flat, 400, 300, 100, 80, 258, 203, mods) else {
+            assert false
+            return
+        }
+        assert native_box == pure_box
+
+        // Option bypasses boundary snapping; Shift locks the square aspect ratio.
+        let .Some(raw) = capture.snap_select_native(0u64, 400, 300, 100, 80, 258, 203, capture.SnapMods { opt: true }) else {
+            assert false
+            return
+        }
+        assert raw == capture.Box { x0: 100, y0: 80, x1: 258, y1: 203 }
+        let .Some(sq) = capture.snap_select_native(0u64, 400, 300, 100, 80, 258, 190, capture.SnapMods { shift: true }) else {
+            assert false
+            return
+        }
+        assert (sq.x1 - sq.x0) == 110 && (sq.x1 - sq.x0) == (sq.y1 - sq.y0)
+
+        // Tiny selections skip edge snapping identically.
+        let .Some(tiny_native) = capture.snap_select_native(0u64, 400, 300, 100, 80, 104, 83, mods) else {
+            assert false
+            return
+        }
+        let .Some(tiny_pure) = capture.snap_select_box(flat, 400, 300, 100, 80, 104, 83, mods) else {
+            assert false
+            return
+        }
+        assert tiny_native == tiny_pure
+
+        // Resize: Option keeps exact coordinates; default path stays equivalent to no-edge snapping.
+        let start_box = capture.Box { x0: 100, y0: 80, x1: 220, y1: 200 }
+        let right_g = capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+        let .Some(res_opt) = capture.snap_resize_native(0u64, 400, 300, start_box, right_g, 220, 140, 258, 140, capture.SnapMods { opt: true }) else {
+            assert false
+            return
+        }
+        assert res_opt.x1 == 258
+        let .Some(res_native) = capture.snap_resize_native(0u64, 400, 300, start_box, right_g, 220, 140, 258, 140, mods) else {
+            assert false
+            return
+        }
+        let .Some(res_pure) = capture.snap_resize_box(flat, 400, 300, start_box, right_g, 220, 140, 258, 140, mods) else {
+            assert false
+            return
+        }
+        assert res_native == res_pure
+
+        // Non-resize gestures delegate to drag without snapping.
+        let .Some(moved) = capture.snap_resize_native(0u64, 400, 300, start_box, .Move, 220, 140, 200, 120, mods) else {
+            assert false
+            return
+        }
+        assert moved == capture.Box { x0: 80, y0: 60, x1: 200, y1: 180 }
+
+        // Invalid native handles are harmless no-ops / None without invoking system capture.
+        assert capture.crop_native(0u64, 400, 300, 400.0, 300.0, 0.0, 0.0, 10.0, 10.0) is .None
+        assert capture.snap_select_native(0u64, 0, 300, 100, 80, 258, 203, mods) is .None
+        capture.release_native(0u64)
+        assert !capture.upload_native_external(0u64, 1u64, 2u64)
+        assert !capture.upload_native_external(1u64, 0u64, 2u64)
+    }
+}

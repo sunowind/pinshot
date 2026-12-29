@@ -598,12 +598,10 @@ fn draw_toolbar(s: Editor, mut v: ui.View<Input>, x: i64, y: i64) {
     let glass_style = v.style(ui.Style {
         overlay: true,
         blocks_input: false,
-        frost: 0.85,
-        glass: .Surface,
         radius: 12.0,
         border_w: 1.0,
         border: .Some(ui.Color.srgb(255, 255, 255, 0.16)),
-        bg: .Some(ui.Color.srgb(20, 25, 36, 0.88)),
+        bg: .Some(ui.Color.srgb(20, 25, 36, 0.92)),
         shadow_blur: 18.0,
         shadow_dy: 6.0,
         shadow_alpha: 0.42,
