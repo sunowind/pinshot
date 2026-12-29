@@ -12,19 +12,7 @@ fn drag_in(mut w: ui.Scene<Input>, mut s: Editor, x: f32, y: f32, end_x: f32, en
 }
 
 priv fn action_rect(s: Editor, b: capture.Box, action: Action) -> Option<(i64, i64, i64, i64)> {
-    let (bx, by) = bar(s, b)
-    for col in 0i64..TOOL_COLS {
-        if tool_at_col(col) == action {
-            return .Some((bx + col * TOOL_CELL, by, TOOL_CELL - 1, ROW_H))
-        }
-    }
-    let row2_y = by + ROW_H + ROW_GAP
-    for col in 0i64..ACT_COLS {
-        if act_at_col(col) == action {
-            return .Some((bx + col * ACT_CELL, row2_y, ACT_CELL - 1, ROW_H))
-        }
-    }
-    .None
+    action_bounds(s, b, action)
 }
 
 fn click_action(mut w: ui.Scene<Input>, mut s: Editor, action: Action) {
@@ -56,9 +44,9 @@ test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
         w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, editor_draw, dispatch)
         assert s.history.marks.len() == 1
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        let key = ui.Id.root().child("editor").child("act-6").child("chip")
+        let key = ui.Id.root().child("editor").child("toolbar").child("glass").child("act-6").child("chip")
         let .Some(rect) = w.rect_of(key) else { assert false; return }
-        assert rect.x == 322.0 && rect.y == 280.0 && rect.w == 51.0 && rect.h == 30.0
+        assert rect.x == 312.0 && rect.y == 288.0 && rect.w == 34.0 && rect.h == 30.0
         click_action(mut w, mut s, .Pin)
         assert s.output == .Some(.Pin)
         let result = finish(frame_for_test(), s, -800.0, 50.0)?
@@ -516,6 +504,78 @@ test "M2 priority tools wire censor, number, pencil, marker, ellipse and line wi
     }
 }
 
+
+test "toolbar hover tracks pointer, clears on blur and gesture, and renders a tooltip" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
+        let .Some(area) = s.area else { assert false; return }
+
+        let .Some((ax, ay, aw, ah)) = action_rect(s, area, .Arrow) else { assert false; return }
+        let arrow_x = (ax + aw / 2).to_f32()
+        let arrow_y = (ay + ah / 2).to_f32()
+        w.input_with(mut s, .Move { x: arrow_x, y: arrow_y }, editor_draw, dispatch)
+        assert s.hovered == .Some(.Arrow)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        let tip = ui.Id.root().child("editor").child("tooltip").child("pill")
+        assert w.rect_of(tip).is_some()
+
+        w.input_with(mut s, .Move { x: 10.0, y: 10.0 }, editor_draw, dispatch)
+        assert s.hovered.is_none()
+
+        let .Some((px, py, pw, ph)) = action_rect(s, area, .Copy) else { assert false; return }
+        w.input_with(mut s, .Move { x: (px + pw / 2).to_f32(), y: (py + ph / 2).to_f32() }, editor_draw, dispatch)
+        assert s.hovered == .Some(.Copy)
+        change(mut s, .Blur)
+        assert s.hovered.is_none()
+
+        w.input_with(mut s, .Move { x: arrow_x, y: arrow_y }, editor_draw, dispatch)
+        assert s.hovered == .Some(.Arrow)
+        w.input_with(mut s, .Down { x: 100.0, y: 100.0 }, editor_draw, dispatch)
+        assert s.hovered.is_none()
+        change(mut s, .Blur)
+    }
+}
+
+test "all 18 toolbar actions render and hit-test at their exact bounds" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
+        let .Some(area) = s.area else { assert false; return }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+
+        for col in 0i64..TOOL_COLS {
+            let action = tool_at_col(col)
+            let .Some((bx, by, bw, bh)) = action_rect(s, area, action) else { assert false; continue }
+            let key = ui.Id.root().child("editor").child("toolbar").child("glass").child("tool-$col").child("chip")
+            let .Some(rect) = w.rect_of(key) else { assert false; continue }
+            assert rect.x == bx.to_f32() && rect.y == by.to_f32() && rect.w == bw.to_f32() && rect.h == bh.to_f32()
+            assert button_at(s, bx + bw / 2, by + bh / 2) == .Some(action)
+            assert button_at(s, bx, by) == .Some(action)
+            assert button_at(s, bx + bw - 1, by + bh - 1) == .Some(action)
+        }
+        for col in 0i64..ACT_COLS {
+            let action = act_at_col(col)
+            let .Some((bx, by, bw, bh)) = action_rect(s, area, action) else { assert false; continue }
+            let key = ui.Id.root().child("editor").child("toolbar").child("glass").child("act-$col").child("chip")
+            let .Some(rect) = w.rect_of(key) else { assert false; continue }
+            assert rect.x == bx.to_f32() && rect.y == by.to_f32() && rect.w == bw.to_f32() && rect.h == bh.to_f32()
+            assert button_at(s, bx + bw / 2, by + bh / 2) == .Some(action)
+            assert button_at(s, bx, by) == .Some(action)
+            assert button_at(s, bx + bw - 1, by + bh - 1) == .Some(action)
+        }
+        assert action_rect(s, area, .Size).is_some()
+        assert action_rect(s, area, .Copy).is_some()
+    }
+}
 
 test "M3 smart selection snaps to hovered windows, cycles with Tab and snaps to image edges" {
     provide { ui.desktop.Host.Memory } {

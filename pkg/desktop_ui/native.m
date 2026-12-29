@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <ServiceManagement/ServiceManagement.h>
 
 #include <stdint.h>
@@ -490,6 +491,14 @@ static NSImage *pinshot_ui_symbol(NSString *name) {
     return img;
 }
 
+static NSImage *pinshot_ui_symbol_or(NSString *name, NSString *fallback) {
+    NSImage *image = pinshot_ui_symbol(name);
+    if (!image && fallback.length > 0) {
+        image = pinshot_ui_symbol(fallback);
+    }
+    return image;
+}
+
 static NSMenuItem *pinshot_ui_menu_item(NSString *title, SEL action, int32_t spec) {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
     item.target = g_menu_target;
@@ -600,30 +609,6 @@ static void pinshot_ui_rebuild_tray_menu(void) {
     pinshot_ui_populate_tray_menu(menu);
 }
 
-@interface PinshotToastView : NSView
-@property (nonatomic, copy) NSString *message;
-@end
-
-@implementation PinshotToastView
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
-    NSBezierPath *background = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:10.0 yRadius:10.0];
-    [[NSColor colorWithCalibratedWhite:0.10 alpha:0.88] setFill];
-    [background fill];
-    if (self.message.length == 0) {
-        return;
-    }
-    NSDictionary<NSAttributedStringKey, id> *attributes = @{
-        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor whiteColor],
-    };
-    NSSize textSize = [self.message sizeWithAttributes:attributes];
-    NSPoint origin = NSMakePoint((NSWidth(self.bounds) - textSize.width) / 2.0,
-                                 (NSHeight(self.bounds) - textSize.height) / 2.0);
-    [self.message drawAtPoint:origin withAttributes:attributes];
-}
-@end
-
 static NSString *pinshot_ui_toast_message(int32_t kind) {
     switch (kind) {
         case PINSHOT_UI_TOAST_NO_CLIPBOARD_IMAGE: return @"剪贴板中没有图片";
@@ -643,6 +628,118 @@ static NSString *pinshot_ui_toast_message(int32_t kind) {
     }
 }
 
+static NSString *pinshot_ui_toast_symbol_name(int32_t kind) {
+    switch (kind) {
+        case PINSHOT_UI_TOAST_COPIED:
+        case PINSHOT_UI_TOAST_SAVED:
+        case PINSHOT_UI_TOAST_HOTKEYS_UPDATED:
+        case PINSHOT_UI_TOAST_PREFS_SAVED:
+            return @"checkmark.circle.fill";
+        case PINSHOT_UI_TOAST_DELAY_3:
+        case PINSHOT_UI_TOAST_DELAY_5:
+            return @"timer";
+        case PINSHOT_UI_TOAST_RUNNING_IN_MENUBAR:
+            return @"pin.fill";
+        case PINSHOT_UI_TOAST_NO_CLIPBOARD_IMAGE:
+        case PINSHOT_UI_TOAST_HOTKEY_CONFLICT:
+        case PINSHOT_UI_TOAST_CAPTURE_FAILED:
+        case PINSHOT_UI_TOAST_CLIPBOARD_ERROR:
+        case PINSHOT_UI_TOAST_COPY_FAILED:
+        case PINSHOT_UI_TOAST_SAVE_FAILED:
+            return @"exclamationmark.triangle.fill";
+        default:
+            return nil;
+    }
+}
+
+static NSColor *pinshot_ui_toast_symbol_color(int32_t kind) {
+    switch (kind) {
+        case PINSHOT_UI_TOAST_COPIED:
+        case PINSHOT_UI_TOAST_SAVED:
+        case PINSHOT_UI_TOAST_HOTKEYS_UPDATED:
+        case PINSHOT_UI_TOAST_PREFS_SAVED:
+            return [NSColor systemGreenColor];
+        case PINSHOT_UI_TOAST_DELAY_3:
+        case PINSHOT_UI_TOAST_DELAY_5:
+            return [NSColor systemBlueColor];
+        case PINSHOT_UI_TOAST_RUNNING_IN_MENUBAR:
+            if (@available(macOS 12.0, *)) {
+                return [NSColor systemCyanColor];
+            }
+            return [NSColor controlAccentColor];
+        case PINSHOT_UI_TOAST_NO_CLIPBOARD_IMAGE:
+        case PINSHOT_UI_TOAST_HOTKEY_CONFLICT:
+        case PINSHOT_UI_TOAST_CAPTURE_FAILED:
+        case PINSHOT_UI_TOAST_CLIPBOARD_ERROR:
+        case PINSHOT_UI_TOAST_COPY_FAILED:
+        case PINSHOT_UI_TOAST_SAVE_FAILED:
+            return [NSColor systemOrangeColor];
+        default:
+            return [NSColor secondaryLabelColor];
+    }
+}
+
+static NSDictionary<NSAttributedStringKey, id> *pinshot_ui_toast_text_attributes(void) {
+    return @{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
+    };
+}
+
+@interface PinshotToastView : NSView
+- (instancetype)initWithFrame:(NSRect)frame message:(NSString *)message kind:(int32_t)kind;
+@end
+
+@implementation PinshotToastView
+
+- (instancetype)initWithFrame:(NSRect)frame message:(NSString *)message kind:(int32_t)kind {
+    self = [super initWithFrame:frame];
+    if (!self) {
+        return nil;
+    }
+    const CGFloat height = NSHeight(self.bounds);
+    const CGFloat iconSize = 18.0;
+    const CGFloat iconX = 16.0;
+
+    NSVisualEffectView *effect = [[NSVisualEffectView alloc] initWithFrame:self.bounds];
+    effect.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    effect.material = NSVisualEffectMaterialHUDWindow;
+    effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    effect.state = NSVisualEffectStateActive;
+    effect.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    effect.wantsLayer = YES;
+    effect.layer.cornerRadius = height / 2.0;
+    effect.layer.masksToBounds = YES;
+    effect.layer.borderWidth = 1.0;
+    effect.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.16] CGColor];
+    [self addSubview:effect];
+
+    NSString *symbolName = pinshot_ui_toast_symbol_name(kind);
+    if (symbolName.length > 0) {
+        NSImageView *iconView = [[NSImageView alloc] initWithFrame:
+            NSMakeRect(iconX, round((height - iconSize) / 2.0), iconSize, iconSize)];
+        iconView.image = pinshot_ui_symbol(symbolName);
+        iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        iconView.contentTintColor = pinshot_ui_toast_symbol_color(kind);
+        [effect addSubview:iconView];
+    }
+
+    NSDictionary<NSAttributedStringKey, id> *attributes = pinshot_ui_toast_text_attributes();
+    NSSize textSize = [message sizeWithAttributes:attributes];
+    CGFloat textWidth = ceil(textSize.width);
+    CGFloat textHeight = ceil(textSize.height) + 2.0;
+    NSTextField *label = [NSTextField labelWithString:message ?: @""];
+    label.font = attributes[NSFontAttributeName];
+    label.textColor = [NSColor labelColor];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.frame = NSMakeRect(iconX + iconSize + 8.0,
+                             round((height - textHeight) / 2.0),
+                             textWidth + 2.0,
+                             textHeight);
+    [effect addSubview:label];
+    return self;
+}
+@end
+
 static NSScreen *pinshot_ui_screen_under_mouse(void) {
     NSPoint mouse = [NSEvent mouseLocation];
     for (NSScreen *screen in [NSScreen screens]) {
@@ -657,9 +754,12 @@ static NSScreen *pinshot_ui_screen_under_mouse(void) {
     return [NSScreen screens].firstObject;
 }
 
-@interface PinshotSettingsController : NSObject <NSWindowDelegate>
+@interface PinshotSettingsController : NSObject <NSWindowDelegate, NSToolbarDelegate>
 @property (nonatomic, strong) NSWindow *window;
-@property (nonatomic, strong) NSTabView *tabView;
+@property (nonatomic, strong) NSToolbar *toolbar;
+@property (nonatomic, strong) NSView *paneContainer;
+@property (nonatomic, strong) NSView *currentPane;
+@property (nonatomic, copy) NSDictionary<NSString *, NSView *> *panes;
 // Shortcuts tab
 @property (nonatomic, strong) NSButton *captureButton;
 @property (nonatomic, strong) NSButton *clipboardButton;
@@ -668,6 +768,7 @@ static NSScreen *pinshot_ui_screen_under_mouse(void) {
 // General tab
 @property (nonatomic, strong) NSButton *standaloneRadio;
 @property (nonatomic, strong) NSButton *commandRadio;
+@property (nonatomic, strong) NSImageView *permissionIconView;
 @property (nonatomic, strong) NSTextField *permissionLabel;
 @property (nonatomic, strong) NSButton *openSettingsButton;
 @property (nonatomic, strong) NSButton *revealAppButton;
@@ -712,11 +813,34 @@ static NSScreen *pinshot_ui_screen_under_mouse(void) {
 - (void)closeFromNative;
 @end
 
+@interface PinshotSettingsController ()
+- (NSView *)buildGeneralPane;
+- (NSView *)buildShortcutsPane;
+- (NSView *)buildCapturePane;
+- (NSView *)buildAnnotationsPane;
+- (void)toolbarItemActivated:(id)sender;
+- (void)showPaneWithIdentifier:(NSString *)identifier;
+@end
+
+static NSBox *pinshot_ui_card(NSRect frame) {
+    NSBox *box = [[NSBox alloc] initWithFrame:frame];
+    box.boxType = NSBoxCustom;
+    box.titlePosition = NSNoTitle;
+    box.contentViewMargins = NSMakeSize(0.0, 0.0);
+    box.borderWidth = 1.0;
+    box.borderColor = [NSColor separatorColor];
+    box.cornerRadius = 10.0;
+    NSColor *fill = [[NSColor controlBackgroundColor] blendedColorWithFraction:0.06
+                                                                        ofColor:[NSColor quaternaryLabelColor]];
+    box.fillColor = fill ?: [NSColor controlBackgroundColor];
+    return box;
+}
+
 static NSTextField *pinshot_ui_section_label(NSString *title, NSRect frame) {
     NSTextField *label = [NSTextField labelWithString:title];
     label.frame = frame;
     label.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
-    label.textColor = [NSColor secondaryLabelColor];
+    label.textColor = [NSColor labelColor];
     return label;
 }
 
@@ -772,7 +896,7 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
     _hasPerm = hasPerm;
     _recordingTarget = 0;
 
-    NSRect contentRect = NSMakeRect(0.0, 0.0, 500.0, 390.0);
+    NSRect contentRect = NSMakeRect(0.0, 0.0, 520.0, 400.0);
     NSWindow *window = [[NSWindow alloc] initWithContentRect:contentRect
                                                   styleMask:(NSWindowStyleMaskTitled
                                                              | NSWindowStyleMaskClosable
@@ -792,221 +916,35 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
         return nil;
     }
 
-    NSTabView *tabView = [[NSTabView alloc] initWithFrame:NSMakeRect(16.0, 16.0, 468.0, 358.0)];
-    _tabView = tabView;
-    [content addSubview:tabView];
+    NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"PinshotPreferencesToolbar"];
+    toolbar.delegate = self;
+    toolbar.allowsUserCustomization = NO;
+    toolbar.autosavesConfiguration = NO;
+    toolbar.displayMode = NSToolbarDisplayModeIconAndLabel;
+    if (@available(macOS 11.0, *)) {
+        window.toolbarStyle = NSWindowToolbarStylePreference;
+    }
+    _toolbar = toolbar;
+    window.toolbar = toolbar;
 
-    // ---- Tab 1: 通用 ----
-    NSTabViewItem *generalItem = [[NSTabViewItem alloc] initWithIdentifier:@"general"];
-    generalItem.label = @"通用";
-    NSView *gen = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 444.0, 316.0)];
+    NSView *paneContainer = [[NSView alloc] initWithFrame:content.bounds];
+    paneContainer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _paneContainer = paneContainer;
+    [content addSubview:paneContainer];
 
-    [gen addSubview:pinshot_ui_section_label(@"屏幕录制权限", NSMakeRect(16.0, 286.0, 412.0, 18.0))];
-    _permissionLabel = [NSTextField labelWithString:@""];
-    _permissionLabel.frame = NSMakeRect(16.0, 260.0, 412.0, 18.0);
-    _permissionLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
-    [gen addSubview:_permissionLabel];
+    NSView *generalPane = [self buildGeneralPane];
+    NSView *shortcutsPane = [self buildShortcutsPane];
+    NSView *capturePane = [self buildCapturePane];
+    NSView *annotationsPane = [self buildAnnotationsPane];
+    self.panes = @{
+        @"general": generalPane,
+        @"shortcuts": shortcutsPane,
+        @"capture": capturePane,
+        @"annotations": annotationsPane,
+    };
 
-    _openSettingsButton = pinshot_ui_push_button(@"打开系统设置", NSMakeRect(16.0, 224.0, 122.0, 28.0),
-                                                 self, @selector(openScreenRecordingSettings:));
-    [gen addSubview:_openSettingsButton];
-
-    _revealAppButton = pinshot_ui_push_button(@"在 Finder 中显示", NSMakeRect(146.0, 224.0, 134.0, 28.0),
-                                              self, @selector(revealAppInFinder:));
-    [gen addSubview:_revealAppButton];
-
-    _relaunchButton = pinshot_ui_push_button(@"重启 Pinshot 生效", NSMakeRect(288.0, 224.0, 140.0, 28.0),
-                                             self, @selector(relaunchApp:));
-    [gen addSubview:_relaunchButton];
-
-    [gen addSubview:pinshot_ui_hint_label(
-        @"若权限列表中未找到 Pinshot，点击「在 Finder 中显示」并将 Pinshot.app 拖入列表；勾选后请点「重启 Pinshot 生效」。",
-        NSMakeRect(16.0, 184.0, 412.0, 34.0))];
-
-    [gen addSubview:pinshot_ui_section_label(@"运行模式与启动", NSMakeRect(16.0, 152.0, 412.0, 18.0))];
-    _standaloneRadio = [NSButton radioButtonWithTitle:@"独立常驻（菜单栏 + 全局快捷键）"
-                                               target:self
-                                               action:@selector(modeChanged:)];
-    _standaloneRadio.frame = NSMakeRect(16.0, 126.0, 412.0, 20.0);
-    _standaloneRadio.tag = 1;
-    _standaloneRadio.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    [gen addSubview:_standaloneRadio];
-
-    _commandRadio = [NSButton radioButtonWithTitle:@"仅命令 / Tinycast 模式"
-                                            target:self
-                                            action:@selector(modeChanged:)];
-    _commandRadio.frame = NSMakeRect(16.0, 100.0, 412.0, 20.0);
-    _commandRadio.tag = 0;
-    _commandRadio.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    [gen addSubview:_commandRadio];
-
-    _autoLaunchCheckbox = [NSButton checkboxWithTitle:@"登录 macOS 时自动启动"
-                                               target:self
-                                               action:@selector(autoLaunchChanged:)];
-    _autoLaunchCheckbox.frame = NSMakeRect(16.0, 66.0, 210.0, 20.0);
-    _autoLaunchCheckbox.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
-    [gen addSubview:_autoLaunchCheckbox];
-
-    _integrationErrorLabel = [NSTextField labelWithString:@""];
-    _integrationErrorLabel.frame = NSMakeRect(228.0, 66.0, 200.0, 20.0);
-    _integrationErrorLabel.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
-    _integrationErrorLabel.textColor = [NSColor systemRedColor];
-    _integrationErrorLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    [gen addSubview:_integrationErrorLabel];
-
-    _installPathLabel = pinshot_ui_hint_label(@"", NSMakeRect(16.0, 16.0, 412.0, 38.0));
-    [gen addSubview:_installPathLabel];
-
-    generalItem.view = gen;
-    [tabView addTabViewItem:generalItem];
-
-    // ---- Tab 2: 快捷键 ----
-    NSTabViewItem *shortcutsItem = [[NSTabViewItem alloc] initWithIdentifier:@"shortcuts"];
-    shortcutsItem.label = @"快捷键";
-    NSView *sc = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 444.0, 316.0)];
-
-    [sc addSubview:pinshot_ui_section_label(@"全局快捷键", NSMakeRect(16.0, 280.0, 412.0, 18.0))];
-
-    [sc addSubview:pinshot_ui_row_label(@"截取屏幕区域", NSMakeRect(16.0, 244.0, 128.0, 18.0))];
-    _captureButton = pinshot_ui_push_button(@"", NSMakeRect(154.0, 238.0, 200.0, 28.0),
-                                            self, @selector(recordCapture:));
-    _captureButton.toolTip = @"点击后按下新的组合键，Esc 取消录制";
-    [sc addSubview:_captureButton];
-
-    [sc addSubview:pinshot_ui_row_label(@"贴图剪贴板", NSMakeRect(16.0, 204.0, 128.0, 18.0))];
-    _clipboardButton = pinshot_ui_push_button(@"", NSMakeRect(154.0, 198.0, 200.0, 28.0),
-                                              self, @selector(recordClipboard:));
-    _clipboardButton.toolTip = @"点击后按下新的组合键，Esc 取消录制";
-    [sc addSubview:_clipboardButton];
-
-    _resetButton = pinshot_ui_push_button(@"恢复默认快捷键", NSMakeRect(154.0, 158.0, 140.0, 28.0),
-                                          self, @selector(restoreDefaults:));
-    [sc addSubview:_resetButton];
-
-    _errorLabel = [NSTextField labelWithString:@""];
-    _errorLabel.frame = NSMakeRect(16.0, 128.0, 412.0, 18.0);
-    _errorLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
-    _errorLabel.textColor = [NSColor systemRedColor];
-    [_errorLabel setHidden:YES];
-    [sc addSubview:_errorLabel];
-
-    [sc addSubview:pinshot_ui_section_label(@"编辑器内常用按键", NSMakeRect(16.0, 94.0, 412.0, 18.0))];
-    [sc addSubview:pinshot_ui_hint_label(
-        @"• Enter / ⌘C 复制选区并退出 · Esc 取消 · ⌘Z / ⇧⌘Z 撤销重做\n"
-        @"• Tab 切换窗口吸附/候选窗口 · 按住 Option 临时关闭边缘吸附\n"
-        @"• 框选/绘制中按住 Space 平移 · 选中标注后 Delete 删除、方向键微调",
-        NSMakeRect(16.0, 22.0, 412.0, 66.0))];
-
-    shortcutsItem.view = sc;
-    [tabView addTabViewItem:shortcutsItem];
-
-    // ---- Tab 3: 截图与选区 ----
-    NSTabViewItem *captureTabItem = [[NSTabViewItem alloc] initWithIdentifier:@"capture"];
-    captureTabItem.label = @"截图与选区";
-    NSView *cap = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 444.0, 316.0)];
-
-    [cap addSubview:pinshot_ui_section_label(@"选区与吸附行为", NSMakeRect(16.0, 284.0, 412.0, 18.0))];
-    _windowSnapCheckbox = [NSButton checkboxWithTitle:@"启用窗口智能吸附（悬停高亮，单击即选）"
-                                               target:self
-                                               action:@selector(prefsControlChanged:)];
-    _windowSnapCheckbox.frame = NSMakeRect(16.0, 256.0, 412.0, 20.0);
-    [cap addSubview:_windowSnapCheckbox];
-
-    _edgeSnapCheckbox = [NSButton checkboxWithTitle:@"启用像素边缘吸附（松手自动贴合界面边界）"
-                                             target:self
-                                             action:@selector(prefsControlChanged:)];
-    _edgeSnapCheckbox.frame = NSMakeRect(16.0, 230.0, 412.0, 20.0);
-    [cap addSubview:_edgeSnapCheckbox];
-
-    _showSizeCheckbox = [NSButton checkboxWithTitle:@"选区左上角显示尺寸标签"
-                                             target:self
-                                             action:@selector(prefsControlChanged:)];
-    _showSizeCheckbox.frame = NSMakeRect(16.0, 204.0, 412.0, 20.0);
-    [cap addSubview:_showSizeCheckbox];
-
-    [cap addSubview:pinshot_ui_section_label(@"全屏与输出", NSMakeRect(16.0, 168.0, 412.0, 18.0))];
-    [cap addSubview:pinshot_ui_row_label(@"截取全屏后动作", NSMakeRect(16.0, 136.0, 128.0, 18.0))];
-    _fullscreenActionPopup = pinshot_ui_popup(
-        @[@"直接复制到剪贴板", @"打开标注编辑器", @"直接保存为 PNG"],
-        NSMakeRect(150.0, 130.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [cap addSubview:_fullscreenActionPopup];
-
-    [cap addSubview:pinshot_ui_row_label(@"默认保存目录", NSMakeRect(16.0, 96.0, 128.0, 18.0))];
-    _saveDirLabel = [NSTextField labelWithString:@""];
-    _saveDirLabel.frame = NSMakeRect(154.0, 96.0, 274.0, 18.0);
-    _saveDirLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
-    _saveDirLabel.textColor = [NSColor secondaryLabelColor];
-    _saveDirLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    [cap addSubview:_saveDirLabel];
-
-    NSButton *chooseDirBtn = pinshot_ui_push_button(@"选择目录…", NSMakeRect(154.0, 62.0, 108.0, 26.0),
-                                                    self, @selector(chooseSaveDir:));
-    [cap addSubview:chooseDirBtn];
-    NSButton *openDirBtn = pinshot_ui_push_button(@"在 Finder 中打开", NSMakeRect(270.0, 62.0, 130.0, 26.0),
-                                                  self, @selector(openSaveDir:));
-    [cap addSubview:openDirBtn];
-
-    _quickSaveCheckbox = [NSButton checkboxWithTitle:@"点击「保存」时直接写入默认目录（跳过弹窗）"
-                                              target:self
-                                              action:@selector(prefsControlChanged:)];
-    _quickSaveCheckbox.frame = NSMakeRect(16.0, 26.0, 412.0, 20.0);
-    [cap addSubview:_quickSaveCheckbox];
-
-    captureTabItem.view = cap;
-    [tabView addTabViewItem:captureTabItem];
-
-    // ---- Tab 4: 标注默认 ----
-    NSTabViewItem *annTabItem = [[NSTabViewItem alloc] initWithIdentifier:@"annotations"];
-    annTabItem.label = @"标注默认";
-    NSView *ann = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 444.0, 316.0)];
-
-    [ann addSubview:pinshot_ui_section_label(@"进入编辑器时的默认工具与样式", NSMakeRect(16.0, 284.0, 412.0, 18.0))];
-
-    [ann addSubview:pinshot_ui_row_label(@"默认标注工具", NSMakeRect(16.0, 248.0, 128.0, 18.0))];
-    _defaultToolPopup = pinshot_ui_popup(
-        @[@"矩形", @"椭圆", @"直线", @"箭头", @"画笔", @"荧光笔", @"脱敏 / 马赛克", @"序号", @"文字"],
-        NSMakeRect(154.0, 242.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [ann addSubview:_defaultToolPopup];
-
-    [ann addSubview:pinshot_ui_row_label(@"默认颜色", NSMakeRect(16.0, 208.0, 128.0, 18.0))];
-    _defaultInkPopup = pinshot_ui_popup(
-        @[@"红色", @"蓝色", @"绿色", @"黄色"],
-        NSMakeRect(154.0, 202.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [ann addSubview:_defaultInkPopup];
-
-    [ann addSubview:pinshot_ui_row_label(@"默认线宽", NSMakeRect(16.0, 168.0, 128.0, 18.0))];
-    _defaultLinePopup = pinshot_ui_popup(
-        @[@"中 (3pt)", @"粗 (5pt)", @"细 (1pt)"],
-        NSMakeRect(154.0, 162.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [ann addSubview:_defaultLinePopup];
-
-    [ann addSubview:pinshot_ui_row_label(@"默认字号", NSMakeRect(16.0, 128.0, 128.0, 18.0))];
-    _defaultFontPopup = pinshot_ui_popup(
-        @[@"中 (18pt)", @"大 (26pt)", @"小 (14pt)"],
-        NSMakeRect(154.0, 122.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [ann addSubview:_defaultFontPopup];
-
-    [ann addSubview:pinshot_ui_row_label(@"默认脱敏方式", NSMakeRect(16.0, 88.0, 128.0, 18.0))];
-    _defaultCensorModePopup = pinshot_ui_popup(
-        @[@"马赛克", @"高斯模糊", @"实心遮挡"],
-        NSMakeRect(154.0, 82.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [ann addSubview:_defaultCensorModePopup];
-
-    [ann addSubview:pinshot_ui_row_label(@"默认脱敏强度", NSMakeRect(16.0, 48.0, 128.0, 18.0))];
-    _defaultCensorLevelPopup = pinshot_ui_popup(
-        @[@"轻", @"中", @"强"],
-        NSMakeRect(154.0, 42.0, 220.0, 26.0),
-        self, @selector(prefsControlChanged:));
-    [ann addSubview:_defaultCensorLevelPopup];
-
-    annTabItem.view = ann;
-    [tabView addTabViewItem:annTabItem];
+    toolbar.selectedItemIdentifier = @"general";
+    [self showPaneWithIdentifier:@"general"];
 
     [self refreshLabels];
     [self refreshMode];
@@ -1014,6 +952,337 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
     [self refreshAutoLaunch];
     [self refreshPrefsControls];
     return self;
+}
+
+- (NSView *)buildGeneralPane {
+    NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 520.0, 400.0)];
+
+    NSBox *permissionCard = pinshot_ui_card(NSMakeRect(20.0, 228.0, 480.0, 154.0));
+    NSView *pc = permissionCard.contentView;
+    [pc addSubview:pinshot_ui_section_label(@"屏幕录制权限", NSMakeRect(16.0, 122.0, 448.0, 18.0))];
+
+    _permissionIconView = [[NSImageView alloc] initWithFrame:NSMakeRect(16.0, 93.0, 18.0, 18.0)];
+    _permissionIconView.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [pc addSubview:_permissionIconView];
+
+    _permissionLabel = [NSTextField labelWithString:@""];
+    _permissionLabel.frame = NSMakeRect(42.0, 92.0, 422.0, 20.0);
+    _permissionLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    _permissionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [pc addSubview:_permissionLabel];
+
+    [pc addSubview:pinshot_ui_hint_label(
+        @"若权限列表中未找到 Pinshot，点击「在 Finder 中显示」并将 Pinshot.app 拖入列表；勾选后请点「重启 Pinshot 生效」。",
+        NSMakeRect(16.0, 50.0, 448.0, 34.0))];
+
+    _openSettingsButton = pinshot_ui_push_button(@"打开系统设置", NSMakeRect(16.0, 10.0, 122.0, 28.0),
+                                                 self, @selector(openScreenRecordingSettings:));
+    [pc addSubview:_openSettingsButton];
+
+    _revealAppButton = pinshot_ui_push_button(@"在 Finder 中显示", NSMakeRect(146.0, 10.0, 134.0, 28.0),
+                                              self, @selector(revealAppInFinder:));
+    [pc addSubview:_revealAppButton];
+
+    _relaunchButton = pinshot_ui_push_button(@"重启 Pinshot 生效", NSMakeRect(288.0, 10.0, 140.0, 28.0),
+                                             self, @selector(relaunchApp:));
+    [pc addSubview:_relaunchButton];
+    [pane addSubview:permissionCard];
+
+    NSBox *modeCard = pinshot_ui_card(NSMakeRect(20.0, 18.0, 480.0, 196.0));
+    NSView *mc = modeCard.contentView;
+    [mc addSubview:pinshot_ui_section_label(@"运行模式与启动", NSMakeRect(16.0, 164.0, 448.0, 18.0))];
+
+    _standaloneRadio = [NSButton radioButtonWithTitle:@"独立常驻（菜单栏 + 全局快捷键）"
+                                               target:self
+                                               action:@selector(modeChanged:)];
+    _standaloneRadio.frame = NSMakeRect(16.0, 132.0, 448.0, 20.0);
+    _standaloneRadio.tag = 1;
+    _standaloneRadio.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [mc addSubview:_standaloneRadio];
+
+    _commandRadio = [NSButton radioButtonWithTitle:@"仅命令 / Tinycast 模式"
+                                            target:self
+                                            action:@selector(modeChanged:)];
+    _commandRadio.frame = NSMakeRect(16.0, 104.0, 448.0, 20.0);
+    _commandRadio.tag = 0;
+    _commandRadio.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [mc addSubview:_commandRadio];
+
+    _autoLaunchCheckbox = [NSButton checkboxWithTitle:@"登录 macOS 时自动启动"
+                                               target:self
+                                               action:@selector(autoLaunchChanged:)];
+    _autoLaunchCheckbox.frame = NSMakeRect(16.0, 70.0, 220.0, 20.0);
+    _autoLaunchCheckbox.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [mc addSubview:_autoLaunchCheckbox];
+
+    _integrationErrorLabel = [NSTextField labelWithString:@""];
+    _integrationErrorLabel.frame = NSMakeRect(240.0, 70.0, 224.0, 20.0);
+    _integrationErrorLabel.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+    _integrationErrorLabel.textColor = [NSColor systemRedColor];
+    _integrationErrorLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [mc addSubview:_integrationErrorLabel];
+
+    _installPathLabel = pinshot_ui_hint_label(@"", NSMakeRect(16.0, 14.0, 448.0, 44.0));
+    [mc addSubview:_installPathLabel];
+    [pane addSubview:modeCard];
+
+    return pane;
+}
+
+- (NSView *)buildShortcutsPane {
+    NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 520.0, 400.0)];
+
+    NSBox *hotkeyCard = pinshot_ui_card(NSMakeRect(20.0, 218.0, 480.0, 164.0));
+    NSView *hc = hotkeyCard.contentView;
+    [hc addSubview:pinshot_ui_section_label(@"全局快捷键", NSMakeRect(16.0, 132.0, 448.0, 18.0))];
+
+    [hc addSubview:pinshot_ui_row_label(@"截取屏幕区域", NSMakeRect(16.0, 97.0, 136.0, 18.0))];
+    _captureButton = pinshot_ui_push_button(@"", NSMakeRect(160.0, 92.0, 220.0, 28.0),
+                                            self, @selector(recordCapture:));
+    _captureButton.toolTip = @"点击后按下新的组合键，Esc 取消录制";
+    [hc addSubview:_captureButton];
+
+    [hc addSubview:pinshot_ui_row_label(@"贴图剪贴板", NSMakeRect(16.0, 59.0, 136.0, 18.0))];
+    _clipboardButton = pinshot_ui_push_button(@"", NSMakeRect(160.0, 54.0, 220.0, 28.0),
+                                              self, @selector(recordClipboard:));
+    _clipboardButton.toolTip = @"点击后按下新的组合键，Esc 取消录制";
+    [hc addSubview:_clipboardButton];
+
+    _resetButton = pinshot_ui_push_button(@"恢复默认快捷键", NSMakeRect(16.0, 14.0, 150.0, 28.0),
+                                          self, @selector(restoreDefaults:));
+    [hc addSubview:_resetButton];
+
+    _errorLabel = [NSTextField labelWithString:@""];
+    _errorLabel.frame = NSMakeRect(178.0, 19.0, 286.0, 18.0);
+    _errorLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    _errorLabel.textColor = [NSColor systemRedColor];
+    _errorLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_errorLabel setHidden:YES];
+    [hc addSubview:_errorLabel];
+    [pane addSubview:hotkeyCard];
+
+    NSBox *keysCard = pinshot_ui_card(NSMakeRect(20.0, 18.0, 480.0, 186.0));
+    NSView *kc = keysCard.contentView;
+    [kc addSubview:pinshot_ui_section_label(@"编辑器内常用按键", NSMakeRect(16.0, 154.0, 448.0, 18.0))];
+    [kc addSubview:pinshot_ui_hint_label(
+        @"• Enter / ⌘C 复制选区并退出 · Esc 取消 · ⌘Z / ⇧⌘Z 撤销重做\n"
+        @"• Tab 切换窗口吸附/候选窗口 · 按住 Option 临时关闭边缘吸附\n"
+        @"• 框选/绘制中按住 Space 平移 · 选中标注后 Delete 删除、方向键微调",
+        NSMakeRect(16.0, 14.0, 448.0, 126.0))];
+    [pane addSubview:keysCard];
+
+    return pane;
+}
+
+- (NSView *)buildCapturePane {
+    NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 520.0, 400.0)];
+
+    NSBox *snapCard = pinshot_ui_card(NSMakeRect(20.0, 244.0, 480.0, 138.0));
+    NSView *sc = snapCard.contentView;
+    [sc addSubview:pinshot_ui_section_label(@"选区与吸附行为", NSMakeRect(16.0, 106.0, 448.0, 18.0))];
+
+    _windowSnapCheckbox = [NSButton checkboxWithTitle:@"启用窗口智能吸附（悬停高亮，单击即选）"
+                                               target:self
+                                               action:@selector(prefsControlChanged:)];
+    _windowSnapCheckbox.frame = NSMakeRect(16.0, 74.0, 448.0, 20.0);
+    _windowSnapCheckbox.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [sc addSubview:_windowSnapCheckbox];
+
+    _edgeSnapCheckbox = [NSButton checkboxWithTitle:@"启用像素边缘吸附（松手自动贴合界面边界）"
+                                             target:self
+                                             action:@selector(prefsControlChanged:)];
+    _edgeSnapCheckbox.frame = NSMakeRect(16.0, 44.0, 448.0, 20.0);
+    _edgeSnapCheckbox.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [sc addSubview:_edgeSnapCheckbox];
+
+    _showSizeCheckbox = [NSButton checkboxWithTitle:@"选区左上角显示尺寸标签"
+                                             target:self
+                                             action:@selector(prefsControlChanged:)];
+    _showSizeCheckbox.frame = NSMakeRect(16.0, 14.0, 448.0, 20.0);
+    _showSizeCheckbox.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [sc addSubview:_showSizeCheckbox];
+    [pane addSubview:snapCard];
+
+    NSBox *outputCard = pinshot_ui_card(NSMakeRect(20.0, 18.0, 480.0, 212.0));
+    NSView *oc = outputCard.contentView;
+    [oc addSubview:pinshot_ui_section_label(@"全屏与输出", NSMakeRect(16.0, 178.0, 448.0, 18.0))];
+
+    [oc addSubview:pinshot_ui_row_label(@"截取全屏后动作", NSMakeRect(16.0, 140.0, 136.0, 18.0))];
+    _fullscreenActionPopup = pinshot_ui_popup(
+        @[@"直接复制到剪贴板", @"打开标注编辑器", @"直接保存为 PNG"],
+        NSMakeRect(160.0, 136.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [oc addSubview:_fullscreenActionPopup];
+
+    [oc addSubview:pinshot_ui_row_label(@"默认保存目录", NSMakeRect(16.0, 101.0, 136.0, 18.0))];
+    _saveDirLabel = [NSTextField labelWithString:@""];
+    _saveDirLabel.frame = NSMakeRect(160.0, 101.0, 304.0, 18.0);
+    _saveDirLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    _saveDirLabel.textColor = [NSColor secondaryLabelColor];
+    _saveDirLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [oc addSubview:_saveDirLabel];
+
+    NSButton *chooseDirBtn = pinshot_ui_push_button(@"选择目录…", NSMakeRect(160.0, 62.0, 116.0, 26.0),
+                                                    self, @selector(chooseSaveDir:));
+    [oc addSubview:chooseDirBtn];
+    NSButton *openDirBtn = pinshot_ui_push_button(@"在 Finder 中打开", NSMakeRect(284.0, 62.0, 136.0, 26.0),
+                                                  self, @selector(openSaveDir:));
+    [oc addSubview:openDirBtn];
+
+    _quickSaveCheckbox = [NSButton checkboxWithTitle:@"点击「保存」时直接写入默认目录（跳过弹窗）"
+                                              target:self
+                                              action:@selector(prefsControlChanged:)];
+    _quickSaveCheckbox.frame = NSMakeRect(16.0, 22.0, 448.0, 20.0);
+    _quickSaveCheckbox.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    [oc addSubview:_quickSaveCheckbox];
+    [pane addSubview:outputCard];
+
+    return pane;
+}
+
+- (NSView *)buildAnnotationsPane {
+    NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 520.0, 400.0)];
+
+    NSBox *toolCard = pinshot_ui_card(NSMakeRect(20.0, 242.0, 480.0, 140.0));
+    NSView *tc = toolCard.contentView;
+    [tc addSubview:pinshot_ui_section_label(@"默认工具与颜色", NSMakeRect(16.0, 102.0, 448.0, 18.0))];
+
+    [tc addSubview:pinshot_ui_row_label(@"默认标注工具", NSMakeRect(16.0, 66.0, 136.0, 18.0))];
+    _defaultToolPopup = pinshot_ui_popup(
+        @[@"矩形", @"椭圆", @"直线", @"箭头", @"画笔", @"荧光笔", @"脱敏 / 马赛克", @"序号", @"文字"],
+        NSMakeRect(160.0, 62.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [tc addSubview:_defaultToolPopup];
+
+    [tc addSubview:pinshot_ui_row_label(@"默认颜色", NSMakeRect(16.0, 24.0, 136.0, 18.0))];
+    _defaultInkPopup = pinshot_ui_popup(
+        @[@"红色", @"蓝色", @"绿色", @"黄色"],
+        NSMakeRect(160.0, 20.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [tc addSubview:_defaultInkPopup];
+    [pane addSubview:toolCard];
+
+    NSBox *styleCard = pinshot_ui_card(NSMakeRect(20.0, 18.0, 480.0, 210.0));
+    NSView *stc = styleCard.contentView;
+    [stc addSubview:pinshot_ui_section_label(@"线条、文字与脱敏", NSMakeRect(16.0, 176.0, 448.0, 18.0))];
+
+    [stc addSubview:pinshot_ui_row_label(@"默认线宽", NSMakeRect(16.0, 140.0, 136.0, 18.0))];
+    _defaultLinePopup = pinshot_ui_popup(
+        @[@"中 (3pt)", @"粗 (5pt)", @"细 (1pt)"],
+        NSMakeRect(160.0, 136.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [stc addSubview:_defaultLinePopup];
+
+    [stc addSubview:pinshot_ui_row_label(@"默认字号", NSMakeRect(16.0, 100.0, 136.0, 18.0))];
+    _defaultFontPopup = pinshot_ui_popup(
+        @[@"中 (18pt)", @"大 (26pt)", @"小 (14pt)"],
+        NSMakeRect(160.0, 96.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [stc addSubview:_defaultFontPopup];
+
+    [stc addSubview:pinshot_ui_row_label(@"默认脱敏方式", NSMakeRect(16.0, 60.0, 136.0, 18.0))];
+    _defaultCensorModePopup = pinshot_ui_popup(
+        @[@"马赛克", @"高斯模糊", @"实心遮挡"],
+        NSMakeRect(160.0, 56.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [stc addSubview:_defaultCensorModePopup];
+
+    [stc addSubview:pinshot_ui_row_label(@"默认脱敏强度", NSMakeRect(16.0, 20.0, 136.0, 18.0))];
+    _defaultCensorLevelPopup = pinshot_ui_popup(
+        @[@"轻", @"中", @"强"],
+        NSMakeRect(160.0, 16.0, 304.0, 26.0),
+        self, @selector(prefsControlChanged:));
+    [stc addSubview:_defaultCensorLevelPopup];
+    [pane addSubview:styleCard];
+
+    return pane;
+}
+
+- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar
+    itemForItemIdentifier:(NSToolbarItemIdentifier)itemIdentifier
+willBeInsertedIntoToolbar:(BOOL)flag {
+    (void)toolbar;
+    (void)flag;
+    NSString *label = nil;
+    NSString *symbol = nil;
+    NSString *fallback = nil;
+    if ([itemIdentifier isEqualToString:@"general"]) {
+        label = @"通用";
+        symbol = @"gearshape";
+        fallback = @"gearshape";
+    } else if ([itemIdentifier isEqualToString:@"shortcuts"]) {
+        label = @"快捷键";
+        symbol = @"command";
+        fallback = @"command";
+    } else if ([itemIdentifier isEqualToString:@"capture"]) {
+        label = @"截图与选区";
+        symbol = @"viewfinder";
+        fallback = @"viewfinder";
+    } else if ([itemIdentifier isEqualToString:@"annotations"]) {
+        label = @"标注默认";
+        symbol = @"pencil.and.outline";
+        fallback = @"pencil";
+    } else {
+        return nil;
+    }
+    NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier];
+    item.label = label;
+    item.paletteLabel = label;
+    item.toolTip = label;
+    item.image = pinshot_ui_symbol_or(symbol, fallback);
+    item.target = self;
+    item.action = @selector(toolbarItemActivated:);
+    return item;
+}
+
+- (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
+    (void)toolbar;
+    return @[@"general", @"shortcuts", @"capture", @"annotations"];
+}
+
+- (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
+    (void)toolbar;
+    return @[@"general", @"shortcuts", @"capture", @"annotations"];
+}
+
+- (NSArray<NSToolbarItemIdentifier> *)toolbarSelectableItemIdentifiers:(NSToolbar *)toolbar {
+    (void)toolbar;
+    return @[@"general", @"shortcuts", @"capture", @"annotations"];
+}
+
+- (void)toolbarItemActivated:(id)sender {
+    NSString *identifier = nil;
+    if ([sender isKindOfClass:[NSToolbarItem class]]) {
+        identifier = ((NSToolbarItem *)sender).itemIdentifier;
+    }
+    if (identifier.length == 0) {
+        identifier = self.toolbar.selectedItemIdentifier;
+    }
+    if (identifier.length > 0) {
+        self.toolbar.selectedItemIdentifier = identifier;
+        [self showPaneWithIdentifier:identifier];
+    }
+}
+
+- (void)showPaneWithIdentifier:(NSString *)identifier {
+    NSView *pane = self.panes[identifier];
+    if (!pane || pane == self.currentPane || !self.paneContainer) {
+        return;
+    }
+    if (self.currentPane) {
+        [self.currentPane removeFromSuperview];
+    }
+    pane.frame = self.paneContainer.bounds;
+    pane.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    pane.alphaValue = 0.0;
+    [self.paneContainer addSubview:pane];
+    self.currentPane = pane;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.16;
+        pane.animator.alphaValue = 1.0;
+    } completionHandler:^{
+        pane.alphaValue = 1.0;
+    }];
 }
 
 - (void)dealloc {
@@ -1043,10 +1312,14 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
 
 - (void)refreshPermission {
     if (self.hasPerm != 0) {
-        self.permissionLabel.stringValue = @"状态：已获得屏幕录制权限 ✓";
+        self.permissionIconView.image = pinshot_ui_symbol(@"checkmark.circle.fill");
+        self.permissionIconView.contentTintColor = [NSColor systemGreenColor];
+        self.permissionLabel.stringValue = @"已获得屏幕录制权限";
         self.permissionLabel.textColor = [NSColor systemGreenColor];
     } else {
-        self.permissionLabel.stringValue = @"状态：未授权（需在系统设置中开启并重启 Pinshot）";
+        self.permissionIconView.image = pinshot_ui_symbol(@"exclamationmark.triangle.fill");
+        self.permissionIconView.contentTintColor = [NSColor systemOrangeColor];
+        self.permissionLabel.stringValue = @"未授权，需在系统设置中开启并重启 Pinshot";
         self.permissionLabel.textColor = [NSColor systemOrangeColor];
     }
     NSString *bundlePath = [NSBundle mainBundle].bundlePath ?: @"";
@@ -1555,15 +1828,13 @@ void pinshot_ui_toast(int32_t kind) {
             g_toast_panel = nil;
         }
 
-        NSDictionary<NSAttributedStringKey, id> *attributes = @{
-            NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
-        };
+        NSDictionary<NSAttributedStringKey, id> *attributes = pinshot_ui_toast_text_attributes();
         NSSize textSize = [message sizeWithAttributes:attributes];
-        CGFloat width = ceil(textSize.width) + 38.0;
-        if (width < 128.0) {
-            width = 128.0;
+        CGFloat width = ceil(textSize.width) + 16.0 + 18.0 + 8.0 + 16.0;
+        if (width < 132.0) {
+            width = 132.0;
         }
-        CGFloat height = 36.0;
+        CGFloat height = 40.0;
 
         NSRect frame = NSMakeRect(0.0, 0.0, width, height);
         NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
@@ -1582,8 +1853,9 @@ void pinshot_ui_toast(int32_t kind) {
         panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
             | NSWindowCollectionBehaviorFullScreenAuxiliary
             | NSWindowCollectionBehaviorTransient;
-        PinshotToastView *view = [[PinshotToastView alloc] initWithFrame:NSMakeRect(0.0, 0.0, width, height)];
-        view.message = message;
+        PinshotToastView *view = [[PinshotToastView alloc] initWithFrame:NSMakeRect(0.0, 0.0, width, height)
+                                                                 message:message
+                                                                    kind:kind];
         panel.contentView = view;
 
         NSScreen *screen = pinshot_ui_screen_under_mouse();

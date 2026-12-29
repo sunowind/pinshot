@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pinshot UI 视觉与图标升级原型</title>
+<style>
+  :root {
+    --radius: 12px;
+    --glass-bg: rgba(22, 26, 36, 0.88);
+    --glass-border: rgba(255, 255, 255, 0.15);
+    --glass-sep: rgba(255, 255, 255, 0.14);
+    --accent: #2563eb;
+    --accent-soft: rgba(59, 130, 246, 0.28);
+    --accent-border: rgba(96, 165, 250, 0.55);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    color: var(--foreground, #1e2430);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 4px 0 8px;
+  }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .section-head h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--foreground, #1e2430);
+  }
+  .section-head span {
+    font-size: 11px;
+    color: var(--muted-foreground, #64748b);
+  }
+
+  /* 1. Capture Editor Mockup */
+  .stage {
+    position: relative;
+    border-radius: 14px;
+    overflow: hidden;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 52%, #172554 100%);
+    padding: 20px 18px 22px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+  }
+  .dim-layer {
+    position: relative;
+    border-radius: 10px;
+    padding: 40px 20px 92px;
+    background:
+      radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.16), transparent 45%),
+      radial-gradient(circle at 80% 35%, rgba(99, 102, 241, 0.18), transparent 48%),
+      rgba(8, 12, 22, 0.52);
+  }
+  .hint-capsule {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 5px 14px;
+    border-radius: 999px;
+    background: rgba(20, 25, 36, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .selection-box {
+    position: relative;
+    max-width: 460px;
+    height: 142px;
+    margin: 14px auto 0;
+    border-radius: 2px;
+    border: 1.5px solid #38bdf8;
+    background: linear-gradient(145deg, #f8fafc 0%, #e2e8f0 100%);
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.25), 0 16px 36px rgba(0, 0, 0, 0.35);
+  }
+  .mock-card {
+    padding: 14px 16px;
+    color: #1e293b;
+  }
+  .dots { display: flex; gap: 6px; margin-bottom: 10px; }
+  .dots i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+  .mock-title { font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 6px; }
+  .mock-sub { font-size: 11px; color: #64748b; }
+  .mock-ann-rect {
+    position: absolute;
+    left: 16px;
+    top: 40px;
+    width: 144px;
+    height: 54px;
+    border: 2.5px solid #ef4444;
+    border-radius: 4px;
+  }
+  .mock-ann-arrow {
+    position: absolute;
+    left: 170px;
+    top: 46px;
+    width: 82px;
+    height: 44px;
+  }
+  .mock-badge-num {
+    position: absolute;
+    left: 148px;
+    top: 28px;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(239, 68, 68, 0.45);
+  }
+  .handle {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 2px solid #2563eb;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+  .h-tl { left: -5px; top: -5px; }
+  .h-tm { left: calc(50% - 4.5px); top: -5px; }
+  .h-tr { right: -5px; top: -5px; }
+  .h-ml { left: -5px; top: calc(50% - 4.5px); }
+  .h-mr { right: -5px; top: calc(50% - 4.5px); }
+  .h-bl { left: -5px; bottom: -5px; }
+  .h-bm { left: calc(50% - 4.5px); bottom: -5px; }
+  .h-br { right: -5px; bottom: -5px; }
+
+  .size-pill {
+    position: absolute;
+    left: 0;
+    top: -28px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(18, 23, 34, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f8fafc;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Floating Glass Toolbar */
+  .toolbar-anchor {
+    position: relative;
+    max-width: 460px;
+    margin: 10px auto 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+  }
+  .toolbar-glass {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    padding: 5px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tb-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .tb-btn {
+    width: 34px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: rgba(241, 245, 249, 0.9);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .tb-btn:hover { background: rgba(255, 255, 255, 0.11); }
+  .tb-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: #93c5fd;
+  }
+  .tb-btn.disabled { opacity: 0.32; }
+  .tb-btn.danger:hover { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+  .tb-btn.primary {
+    width: auto;
+    padding: 0 11px;
+    gap: 5px;
+    background: #1d6ff2;
+    border-color: rgba(147, 197, 253, 0.35);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .tb-btn.chip-val {
+    width: auto;
+    min-width: 42px;
+    padding: 0 8px;
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(255, 255, 255, 0.09);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: #e2e8f0;
+  }
+  .tb-btn svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .tb-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--glass-sep);
+    margin: 0 4px;
+  }
+  .swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background: #ef4444;
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  }
+  .tooltip-pill {
+    padding: 3px 9px;
+    border-radius: 7px;
+    background: rgba(15, 20, 30, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
+    font-size: 11px;
+    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+  }
+
+  /* 2. Settings Window + Toasts grid */
+  .lower-grid {
+    display: grid;
+    grid-template-columns: 1.35fr 0.65fr;
+    gap: 16px;
+  }
+  @media (max-width: 640px) {
+    .lower-grid { grid-template-columns: 1fr; }
+  }
+  .mac-window {
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--card, #f5f6f8);
+    border: 1px solid var(--border, rgba(15, 23, 42, 0.14));
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+  }
+  .mac-titlebar {
+    padding: 10px 14px 8px;
+    background: var(--secondary, rgba(148, 163, 184, 0.12));
+    border-bottom: 1px solid var(--border, rgba(15, 23, 42, 0.1));
+  }
+  .mac-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .mac-title { font-size: 12px; font-weight: 600; opacity: 0.85; }
+  .pref-tabs {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+  }
+  .pref-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 12px;
+    border-radius: 8px;
+    font-size: 11px;
+    color: var(--muted-foreground, #64748b);
+  }
+  .pref-tab.active {
+    background: rgba(37, 99, 235, 0.14);
+    color: #2563eb;
+    font-weight: 600;
+  }
+  .pref-tab svg {
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .mac-body {
+    padding: 12px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pref-card {
+    border-radius: 9px;
+    padding: 10px 12px;
+    background: var(--background, #ffffff);
+    border: 1px solid var(--border, rgba(15, 23, 42, 0.1));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .perm-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .badge-ok {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(34, 197, 94, 0.14);
+    color: #16a34a;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mac-btn {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 11px;
+    border: 1px solid var(--border, rgba(15, 23, 42, 0.16));
+    background: var(--secondary, rgba(148, 163, 184, 0.12));
+    color: var(--foreground, #1e2430);
+  }
+  .pref-kv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+  }
+  .toggle-pill {
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: #2563eb;
+    position: relative;
+  }
+  .toggle-pill::after {
+    content: "";
+    position: absolute;
+    right: 2px;
+    top: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #fff;
+  }
+
+  /* Toasts */
+  .toast-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    justify-content: center;
+  }
+  .toast-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 14px;
+    border-radius: 999px;
+    background: rgba(20, 25, 36, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .t-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .t-ok { background: rgba(34, 197, 94, 0.22); color: #4ade80; }
+  .t-info { background: rgba(56, 189, 248, 0.22); color: #38bdf8; }
+  .t-warn { background: rgba(251, 146, 60, 0.22); color: #fb923c; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div class="section-head">
+      <h2>1. 截图编辑器 · 毛玻璃矢量图标工具栏 &amp; 选区细节</h2>
+      <span>10 标注图标 + 颜色圆点 + 禁用态 + 悬停 Tooltip + 圆形手柄</span>
+    </div>
+    <div class="stage">
+      <div class="dim-layer">
+        <div class="hint-capsule">拖动框选区域 · Tab 切换窗口吸附 · Esc 取消</div>
+        <div class="selection-box">
+          <div class="size-pill">800 × 400</div>
+          <div class="handle h-tl"></div><div class="handle h-tm"></div><div class="handle h-tr"></div>
+          <div class="handle h-ml"></div><div class="handle h-mr"></div>
+          <div class="handle h-bl"></div><div class="handle h-bm"></div><div class="handle h-br"></div>
+          <div class="mock-card">
+            <div class="dots">
+              <i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i>
+            </div>
+            <div class="mock-title">Pinshot 实时选区预览</div>
+            <div class="mock-sub">清晰白芯蓝环控制点 + 顶部毛玻璃尺寸胶囊</div>
+          </div>
+          <div class="mock-ann-rect"></div>
+          <div class="mock-badge-num">1</div>
+          <svg class="mock-ann-arrow" viewBox="0 0 82 44">
+            <path d="M4 34 L68 10" stroke="#ef4444" stroke-width="3" stroke-linecap="round"/>
+            <polygon points="78,6 60,6 66,19" fill="#ef4444"/>
+          </svg>
+        </div>
+
+        <div class="toolbar-anchor">
+          <div class="toolbar-glass">
+            <!-- Row 1: 10 vector tool icons -->
+            <div class="tb-row">
+              <button class="tb-btn" title="选择 (V)"><svg viewBox="0 0 20 20"><path d="M5 3.5L5 15.5L8.6 12.2L11.5 16.8L13.4 15.6L10.6 11.2L15.2 10.7Z"/></svg></button>
+              <button class="tb-btn active" title="矩形 (R)"><svg viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="13" height="11" rx="2"/></svg></button>
+              <button class="tb-btn" title="椭圆 (O)"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="6.8" ry="5.2"/></svg></button>
+              <button class="tb-btn" title="直线 (L)"><svg viewBox="0 0 20 20"><path d="M4 16L16 4"/></svg></button>
+              <button class="tb-btn" title="箭头 (A)"><svg viewBox="0 0 20 20"><path d="M4 16L15.5 4.5M9 4.5H15.5V11"/></svg></button>
+              <button class="tb-btn" title="画笔 (P)"><svg viewBox="0 0 20 20"><path d="M3.5 14.5C6.5 8 9 13.5 12 7.5C13.5 4.8 15.5 5 16.5 6.5"/></svg></button>
+              <button class="tb-btn" title="荧光笔 (M)"><svg viewBox="0 0 20 20"><path d="M4.5 15.5L8.2 15.5L15.8 7.9L12.1 4.2L4.5 11.8Z"/><path d="M10.2 6.1L13.9 9.8"/></svg></button>
+              <button class="tb-btn" title="脱敏 / 马赛克 (B)"><svg viewBox="0 0 20 20"><rect x="4" y="4" width="5" height="5" fill="currentColor" stroke="none"/><rect x="11" y="4" width="5" height="5" opacity=".35" fill="currentColor" stroke="none"/><rect x="4" y="11" width="5" height="5" opacity=".35" fill="currentColor" stroke="none"/><rect x="11" y="11" width="5" height="5" fill="currentColor" stroke="none"/></svg></button>
+              <button class="tb-btn" title="序号 (N)"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.8"/><path d="M9.8 7V13M8.4 8.2L9.8 7"/></svg></button>
+              <button class="tb-btn" title="文字 (T)"><svg viewBox="0 0 20 20"><path d="M4.5 5.5H15.5M10 5.5V15.5M7.5 15.5H12.5"/></svg></button>
+            </div>
+            <!-- Row 2: Style + History + Actions -->
+            <div class="tb-row">
+              <button class="tb-btn" title="颜色"><span class="swatch"></span></button>
+              <button class="tb-btn chip-val" title="粗细">3pt</button>
+              <span class="tb-sep"></span>
+              <button class="tb-btn" title="撤销 ⌘Z"><svg viewBox="0 0 20 20"><path d="M7.5 5.5L3.5 9.5L7.5 13.5"/><path d="M4 9.5H12.5C15 9.5 16.5 11 16.5 13.5C16.5 14.5 16.2 15.2 15.6 15.8"/></svg></button>
+              <button class="tb-btn disabled" title="重做 ⇧⌘Z"><svg viewBox="0 0 20 20"><path d="M12.5 5.5L16.5 9.5L12.5 13.5"/><path d="M16 9.5H7.5C5 9.5 3.5 11 3.5 13.5C3.5 14.5 3.8 15.2 4.4 15.8"/></svg></button>
+              <span class="tb-sep"></span>
+              <button class="tb-btn danger" title="取消 Esc"><svg viewBox="0 0 20 20"><path d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5"/></svg></button>
+              <button class="tb-btn" title="保存 ⌘S"><svg viewBox="0 0 20 20"><path d="M10 4V12.5M6.5 9.5L10 13L13.5 9.5"/><path d="M4.5 14.5V16H15.5V14.5"/></svg></button>
+              <button class="tb-btn active" title="置顶贴图"><svg viewBox="0 0 20 20"><path d="M12.2 3.8L16.2 7.8M13 4.6L8.2 9.2L5.5 10L10 14.5L10.8 11.8L15.4 7M7.8 12.2L4 16"/></svg></button>
+              <button class="tb-btn primary" title="复制 ⌘C"><svg viewBox="0 0 20 20"><path d="M4.5 10.5L8.2 14.2L15.8 6.5"/></svg>复制</button>
+            </div>
+          </div>
+          <div class="tooltip-pill">置顶贴图 · 悬浮在屏幕最上层</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="lower-grid">
+    <div>
+      <div class="section-head">
+        <h2>2. 原生 macOS 偏好设置 · Toolbar 分页 + 分组卡片</h2>
+        <span>NSToolbarStylePreference + SF Symbols</span>
+      </div>
+      <div class="mac-window">
+        <div class="mac-titlebar">
+          <div class="mac-top">
+            <div class="dots" style="margin:0"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+            <div class="mac-title">Pinshot 偏好设置</div>
+            <div style="width:36px"></div>
+          </div>
+          <div class="pref-tabs">
+            <div class="pref-tab active">
+              <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2.5V4.5M10 15.5V17.5M2.5 10H4.5M15.5 10H17.5M4.7 4.7L6.1 6.1M13.9 13.9L15.3 15.3M15.3 4.7L13.9 6.1M6.1 13.9L4.7 15.3"/></svg>
+              通用
+            </div>
+            <div class="pref-tab">
+              <svg viewBox="0 0 20 20"><path d="M7 7V5.5A1.5 1.5 0 1 0 5.5 7H14.5A1.5 1.5 0 1 0 13 5.5V14.5A1.5 1.5 0 1 0 14.5 13H5.5A1.5 1.5 0 1 0 7 14.5Z"/></svg>
+              快捷键
+            </div>
+            <div class="pref-tab">
+              <svg viewBox="0 0 20 20"><path d="M4 7V4H7M13 4H16V7M16 13V16H13M7 16H4V13"/></svg>
+              截图与选区
+            </div>
+            <div class="pref-tab">
+              <svg viewBox="0 0 20 20"><path d="M4 16L7.5 15.2L15.5 7.2L12.8 4.5L4.8 12.5Z"/></svg>
+              标注默认
+            </div>
+          </div>
+        </div>
+        <div class="mac-body">
+          <div class="pref-card">
+            <div class="perm-row">
+              <strong>屏幕录制权限</strong>
+              <span class="badge-ok">● 已授权</span>
+            </div>
+            <div class="btn-row">
+              <span class="mac-btn">打开系统设置</span>
+              <span class="mac-btn">在 Finder 中显示</span>
+              <span class="mac-btn">重启生效</span>
+            </div>
+          </div>
+          <div class="pref-card">
+            <div class="pref-kv"><span>独立常驻（菜单栏 + 全局快捷键）</span><span class="toggle-pill"></span></div>
+            <div class="pref-kv"><span>登录 macOS 时自动启动</span><span class="toggle-pill"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-head">
+        <h2>3. 毛玻璃状态 Toast</h2>
+        <span>NSVisualEffectView</span>
+      </div>
+      <div class="toast-stack">
+        <div class="toast-item"><span class="t-dot t-ok">✓</span><span>已复制到剪贴板</span></div>
+        <div class="toast-item"><span class="t-dot t-info">⏱</span><span>3 秒后开始截图…</span></div>
+        <div class="toast-item"><span class="t-dot t-ok">↓</span><span>已保存到桌面</span></div>
+        <div class="toast-item"><span class="t-dot t-warn">!</span><span>快捷键与其他应用冲突</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

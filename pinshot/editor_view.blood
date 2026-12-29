@@ -1,14 +1,31 @@
 namespace pinshot
 
-// Compact two-row toolbar: 10 tools on row 1 (420pt) + 8 option/output cells on row 2 (416pt).
-const TOOL_CELL: i64 = 42
+// Unified floating glass toolbar: 10 tools on row 1 + style/history/output on row 2.
+const TOOLBAR_PAD: i64 = 6
+const BTN_W: i64 = 34
+const BTN_H: i64 = 30
+const BTN_GAP: i64 = 2
+const ROW_GAP: i64 = 4
 const TOOL_COLS: i64 = 10
-const ACT_CELL: i64 = 52
 const ACT_COLS: i64 = 8
-const ROW_H: i64 = 30
-const ROW_GAP: i64 = 2
-const BAR_W: i64 = TOOL_CELL * TOOL_COLS
-const BAR_H: i64 = ROW_H * 2 + ROW_GAP
+const SIZE_W: i64 = 42
+const SEP_W: i64 = 9
+const COPY_W: i64 = 76
+const TOOL_CONTENT_W: i64 = TOOL_COLS * BTN_W + (TOOL_COLS - 1) * BTN_GAP
+const ROW2_Y: i64 = BTN_H + ROW_GAP
+const X_COLOR: i64 = 0
+const X_SIZE: i64 = X_COLOR + BTN_W + BTN_GAP
+const X_SEP1: i64 = X_SIZE + SIZE_W + BTN_GAP
+const X_UNDO: i64 = X_SEP1 + SEP_W + BTN_GAP
+const X_REDO: i64 = X_UNDO + BTN_W + BTN_GAP
+const X_SEP2: i64 = X_REDO + BTN_W + BTN_GAP
+const X_CANCEL: i64 = X_SEP2 + SEP_W + BTN_GAP
+const X_SAVE: i64 = X_CANCEL + BTN_W + BTN_GAP
+const X_PIN: i64 = X_SAVE + BTN_W + BTN_GAP
+const X_COPY: i64 = X_PIN + BTN_W + BTN_GAP
+const ROW2_W: i64 = X_COPY + COPY_W
+const BAR_W: i64 = TOOL_CONTENT_W + TOOLBAR_PAD * 2
+const BAR_H: i64 = ROW2_Y + BTN_H + TOOLBAR_PAD * 2
 
 fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
     let x = std.num.max(4i64, std.num.min(s.width - 4, b.x1) - BAR_W)
@@ -48,17 +65,68 @@ fn act_at_col(col: i64) -> Action {
     }
 }
 
+fn tool_col_of(action: Action) -> i64 {
+    match action {
+        .Select => 0
+        .Rectangle => 1
+        .Ellipse => 2
+        .Line => 3
+        .Arrow => 4
+        .Pencil => 5
+        .Marker => 6
+        .Censor => 7
+        .Number => 8
+        .Text => 9
+        _ => -1
+    }
+}
+
+fn action_x(action: Action) -> i64 {
+    match action {
+        .Color => X_COLOR
+        .Size => X_SIZE
+        .Undo => X_UNDO
+        .Redo => X_REDO
+        .Cancel => X_CANCEL
+        .Save => X_SAVE
+        .Pin => X_PIN
+        .Copy => X_COPY
+        _ => -1
+    }
+}
+
+fn action_w(action: Action) -> i64 {
+    match action {
+        .Size => SIZE_W
+        .Copy => COPY_W
+        _ => BTN_W
+    }
+}
+
+fn action_bounds(s: Editor, b: capture.Box, action: Action) -> Option<(i64, i64, i64, i64)> {
+    let (bx, by) = bar(s, b)
+    let ox = bx + TOOLBAR_PAD
+    let oy = by + TOOLBAR_PAD
+    let col = tool_col_of(action)
+    if col >= 0 {
+        return .Some((ox + col * (BTN_W + BTN_GAP), oy, BTN_W, BTN_H))
+    }
+    let lx = action_x(action)
+    if lx < 0 { return .None }
+    .Some((ox + lx, oy + ROW2_Y, action_w(action), BTN_H))
+}
+
 fn button_at(s: Editor, x: i64, y: i64) -> Option<Action> {
     let .Some(b) = s.area else { return .None }
-    let (bx, by) = bar(s, b)
-    if y >= by && y < by + ROW_H {
-        if x < bx || x >= bx + TOOL_CELL * TOOL_COLS { return .None }
-        return .Some(tool_at_col((x - bx) / TOOL_CELL))
+    for col in 0i64..TOOL_COLS {
+        let action = tool_at_col(col)
+        let .Some((bx, by, bw, bh)) = action_bounds(s, b, action) else { continue }
+        if x >= bx && x < bx + bw && y >= by && y < by + bh { return .Some(action) }
     }
-    let row2_y = by + ROW_H + ROW_GAP
-    if y >= row2_y && y < row2_y + ROW_H {
-        if x < bx || x >= bx + ACT_CELL * ACT_COLS { return .None }
-        return .Some(act_at_col((x - bx) / ACT_CELL))
+    for col in 0i64..ACT_COLS {
+        let action = act_at_col(col)
+        let .Some((bx, by, bw, bh)) = action_bounds(s, b, action) else { continue }
+        if x >= bx && x < bx + bw && y >= by && y < by + bh { return .Some(action) }
     }
     .None
 }
@@ -102,8 +170,22 @@ fn mask(s: Editor, mut c: ui.canvas.Ctx, b: capture.Box) {
     }
 }
 
+fn handle_disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let segs: i64 = 12
+    let step: f32 = std.f32.TAU / segs.to_f32()
+    let center = ui.canvas.Pt { x: cx, y: cy }
+    for i in 0i64..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1).to_f32() * step
+        let p0 = ui.canvas.Pt { x: cx + std.f32.cos(a0) * r, y: cy + std.f32.sin(a0) * r }
+        let p1 = ui.canvas.Pt { x: cx + std.f32.cos(a1) * r, y: cy + std.f32.sin(a1) * r }
+        c.tri_solid(center, p0, p1, ink, 0)
+    }
+}
+
 fn draw_selection_overlay(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64) {
     let accent = ui.Color.srgb(59, 153, 252, 1.0)
+    let ring = ui.Color.srgb(37, 99, 235, 1.0)
     let white = ui.Color.srgb(255, 255, 255, 1.0)
     let kind = edit.mark_kind(m)
     if kind != .Arrow && kind != .Line {
@@ -118,16 +200,30 @@ fn draw_selection_overlay(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64) {
     }
     let handles = edit.mark_handles(m)
     for hp in handles {
-        let x = hp.x / scale
-        let y = hp.y / scale
-        fill(mut c, x - 4, y - 4, x + 4, y + 4, accent)
-        fill(mut c, x - 3, y - 3, x + 3, y + 3, white)
+        let x = (hp.x / scale).to_f32()
+        let y = (hp.y / scale).to_f32()
+        handle_disc(mut c, x, y, 3.6, white)
+        c.arc(
+            ui.canvas.Pt { x, y },
+            4.2,
+            0.0,
+            std.f32.TAU,
+            ui.canvas.StrokeStyle { width: 1.6, ink: ring, caps: ui.CAP_ROUND },
+        )
     }
 }
 
 fn chip(mut v: ui.View<Input>, key: str, label: str, x: i64, y: i64, w: i64, h: i64, bg: ui.Color) {
-    let style = v.style(ui.Style { bg: .Some(bg), radius: 6.0 })
-    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), font: ui.Font { size_pt: 12.0 } })
+    let style = v.style(ui.Style {
+        bg: .Some(bg),
+        corners: .Capsule,
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 255, 255, 0.16)),
+        shadow_blur: 10.0,
+        shadow_dy: 4.0,
+        shadow_alpha: 0.32,
+    })
+    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 0.95)), font: ui.Font { size_pt: 11.5 } })
     v.stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
         v.row("chip", ui.Box { style, w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: h.to_f32() }, align: .Center, justify: .Center }) { mut v =>
             v.text("label", label, text)
@@ -138,9 +234,17 @@ fn chip(mut v: ui.View<Input>, key: str, label: str, x: i64, y: i64, w: i64, h: 
 fn hint_bar(mut v: ui.View<Input>, width: i64, text_label: str, desired_w: i64) {
     let w = std.num.min(desired_w, std.num.max(width - 16, 0))
     let x = (width - w) / 2
-    let bg = ui.Color.srgb(18, 24, 36, 0.84)
-    let style = v.style(ui.Style { bg: .Some(bg), radius: 17.0 })
-    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 0.94)), font: ui.Font { size_pt: 13.0 } })
+    let bg = ui.Color.srgb(20, 25, 36, 0.84)
+    let style = v.style(ui.Style {
+        bg: .Some(bg),
+        corners: .Capsule,
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 255, 255, 0.15)),
+        shadow_blur: 18.0,
+        shadow_dy: 6.0,
+        shadow_alpha: 0.35,
+    })
+    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 0.94)), font: ui.Font { size_pt: 11.5 } })
     v.stack("hint", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: 16.0 } }) { mut v =>
         v.row("capsule", ui.Box { style, w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
             v.text("label", text_label, text)
@@ -347,6 +451,170 @@ fn option_labels(s: Editor) -> (str, str) {
     (color_label(s.style.ink), w_str)
 }
 
+fn tooltip_label(action: Action) -> str {
+    match action {
+        .Select => "选择 (V)"
+        .Rectangle => "矩形 (R)"
+        .Ellipse => "椭圆 (O)"
+        .Line => "直线 (L)"
+        .Arrow => "箭头 (A)"
+        .Pencil => "画笔 (P)"
+        .Marker => "荧光笔 (M)"
+        .Censor => "脱敏 / 马赛克 (B)"
+        .Number => "序号 (N)"
+        .Text => "文字 (T)"
+        .Color => "颜色"
+        .Size => "粗细"
+        .Undo => "撤销 (⌘Z)"
+        .Redo => "重做 (⇧⌘Z)"
+        .Cancel => "取消 (Esc)"
+        .Save => "保存 (⌘S)"
+        .Pin => "置顶贴图"
+        .Copy => "复制 (⌘C)"
+    }
+}
+
+fn toolbar_sep(mut v: ui.View<Input>, key: str, x: i64, y: i64) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.14)), radius: 0.5 })
+    v.stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
+        v.rect("line", ui.Box { style, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 } })
+    }
+}
+
+priv fn button_style(mut v: ui.View<Input>, s: Editor, action: Action, primary: bool, disabled: bool) -> ui.StyleId {
+    let hovered = s.hovered == .Some(action) || s.pressed == .Some(action)
+    let active = is_tool_action(action) && s.tool == action
+    if primary {
+        let bg = if hovered { ui.Color.srgb(37, 122, 246, 1.0) } else { ui.Color.srgb(29, 111, 242, 1.0) }
+        return v.style(ui.Style {
+            bg: .Some(bg),
+            radius: 7.0,
+            border_w: 1.0,
+            border: .Some(ui.Color.srgb(147, 197, 253, 0.35)),
+        })
+    }
+    if active {
+        return v.style(ui.Style {
+            bg: .Some(ui.Color.srgb(59, 130, 246, 0.28)),
+            radius: 7.0,
+            border_w: 1.0,
+            border: .Some(ui.Color.srgb(96, 165, 250, 0.55)),
+        })
+    }
+    if disabled {
+        return v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 7.0, opacity: 0.32 })
+    }
+    if hovered && action == .Cancel {
+        return v.style(ui.Style { bg: .Some(ui.Color.srgb(239, 68, 68, 0.24)), radius: 7.0 })
+    }
+    if hovered {
+        return v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.11)), radius: 7.0 })
+    }
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 7.0 })
+}
+
+fn button_ink(s: Editor, action: Action) -> ui.Color {
+    if action == .Copy { return ui.Color.srgb(255, 255, 255, 1.0) }
+    if is_tool_action(action) && s.tool == action { return ui.Color.srgb(147, 197, 253, 1.0) }
+    if action == .Cancel && s.hovered == .Some(.Cancel) { return ui.Color.srgb(252, 165, 165, 1.0) }
+    ui.Color.srgb(241, 245, 249, 0.92)
+}
+
+fn tool_button(s: Editor, mut v: ui.View<Input>, col: i64, action: Action) {
+    let lx = col * (BTN_W + BTN_GAP)
+    let style = button_style(mut v, s, action, false, false)
+    let ink = button_ink(s, action)
+    let swatch = color(s.style.ink)
+    v.stack("tool-$col", ui.Box { h: .Fill, pad: ui.Insets { left: lx.to_f32(), top: 0.0 } }) { mut v =>
+        v.row("chip", ui.Box { style, w: .Fixed { pt: BTN_W.to_f32() }, h: .Fixed { pt: BTN_H.to_f32() }, align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+                draw_toolbar_icon(mut c, action, ink, swatch, false, s.censor_mode)
+            }
+        }
+    }
+}
+
+fn action_button(s: Editor, mut v: ui.View<Input>, col: i64, action: Action) {
+    let lx = action_x(action)
+    let lw = action_w(action)
+    let disabled = (action == .Undo && s.history.marks.is_empty()) || (action == .Redo && s.redo_steps == 0)
+    let primary = action == .Copy
+    let style = button_style(mut v, s, action, primary, disabled)
+    let ink = button_ink(s, action)
+    let swatch = color(s.style.ink)
+    let censor_active = s.tool == .Censor && action == .Color
+    v.stack("act-$col", ui.Box { h: .Fill, pad: ui.Insets { left: lx.to_f32(), top: ROW2_Y.to_f32() } }) { mut v =>
+        if action == .Copy {
+            let text_style = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 12.0 } })
+            v.row("chip", ui.Box { style, w: .Fixed { pt: lw.to_f32() }, h: .Fixed { pt: BTN_H.to_f32() }, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+                v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+                    draw_toolbar_icon(mut c, action, ink, swatch, false, s.censor_mode)
+                }
+                v.text("label", "复制", text_style)
+            }
+        } else if action == .Size {
+            let (_, size_label) = option_labels(s)
+            let text_style = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 11.5 } })
+            v.row("chip", ui.Box { style, w: .Fixed { pt: lw.to_f32() }, h: .Fixed { pt: BTN_H.to_f32() }, align: .Center, justify: .Center }) { mut v =>
+                v.text("label", size_label, text_style)
+            }
+        } else {
+            v.row("chip", ui.Box { style, w: .Fixed { pt: lw.to_f32() }, h: .Fixed { pt: BTN_H.to_f32() }, align: .Center, justify: .Center }) { mut v =>
+                v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+                    draw_toolbar_icon(mut c, action, ink, swatch, censor_active, s.censor_mode)
+                }
+            }
+        }
+    }
+}
+
+fn draw_toolbar(s: Editor, mut v: ui.View<Input>, x: i64, y: i64) {
+    let glass_style = v.style(ui.Style {
+        overlay: true,
+        blocks_input: false,
+        frost: 0.85,
+        glass: .Surface,
+        radius: 12.0,
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 255, 255, 0.16)),
+        bg: .Some(ui.Color.srgb(20, 25, 36, 0.88)),
+        shadow_blur: 18.0,
+        shadow_dy: 6.0,
+        shadow_alpha: 0.42,
+        pad: ui.Insets.all(6.0),
+    })
+    v.stack("toolbar", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
+        v.stack("glass", ui.Box { style: glass_style, w: .Fixed { pt: BAR_W.to_f32() }, h: .Fixed { pt: BAR_H.to_f32() } }) { mut v =>
+            for col in 0i64..TOOL_COLS {
+                tool_button(s, mut v, col, tool_at_col(col))
+            }
+            toolbar_sep(mut v, "sep-1", X_SEP1 + (SEP_W - 1) / 2, ROW2_Y + (BTN_H - 18) / 2)
+            toolbar_sep(mut v, "sep-2", X_SEP2 + (SEP_W - 1) / 2, ROW2_Y + (BTN_H - 18) / 2)
+            for col in 0i64..ACT_COLS {
+                action_button(s, mut v, col, act_at_col(col))
+            }
+        }
+    }
+}
+
+fn tooltip_pill(mut v: ui.View<Input>, label: str, x: i64, y: i64, w: i64, h: i64, font: ui.Font) {
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(15, 20, 30, 0.92)),
+        corners: .Capsule,
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 255, 255, 0.14)),
+        shadow_blur: 10.0,
+        shadow_dy: 4.0,
+        shadow_alpha: 0.35,
+    })
+    let text = v.style(ui.Style { color: .Some(ui.Color.srgb(226, 232, 240, 1.0)), font })
+    v.stack("tooltip", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
+        v.row("pill", ui.Box { style, w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: h.to_f32() }, align: .Center, justify: .Center }) { mut v =>
+            v.text("label", label, text)
+        }
+    }
+}
+
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
     if s.typing {
         v.key(.Escape, ui.Mods {}, .Discard)
@@ -425,26 +693,20 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
                 chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", std.num.min(b.x0, s.width - 100), label_y, 100, 24, dark)
             }
             if s.typing {
-                chip(mut v, "confirm", "回车确认文字  ·  Esc 放弃文字", x, y, 220, ROW_H, dark)
+                chip(mut v, "confirm", "回车确认文字  ·  Esc 放弃文字", x, y, 220, BTN_H, dark)
                 text_entry(s, mut v)
             } else if s.gesture == .Ignore && s.edit_mode == .None {
-                let tool_labels: Vec<str> = ["选择", "矩形", "椭圆", "直线", "箭头", "画笔", "荧光", "脱敏", "序号", "文字"]
-                for i in 0..tool_labels.len() {
-                    let left = x + i.to_i64() * TOOL_CELL
-                    let action = tool_at_col(i.to_i64())
-                    let active = s.tool == action || s.pressed == .Some(action)
-                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else { dark }
-                    chip(mut v, "tool-$i", tool_labels[i], left, y, TOOL_CELL - 1, ROW_H, bg)
-                }
-                let (opt0, opt1) = option_labels(s)
-                let act_labels: Vec<str> = [opt0, opt1, "撤销", "重做", "取消", "保存", "置顶", "复制"]
-                let row2_y = y + ROW_H + ROW_GAP
-                for i in 0..act_labels.len() {
-                    let left = x + i.to_i64() * ACT_CELL
-                    let action = act_at_col(i.to_i64())
-                    let active = s.pressed == .Some(action)
-                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else if action == .Copy { ui.Color.srgb(12, 98, 221, 1.0) } else { dark }
-                    chip(mut v, "act-$i", act_labels[i], left, row2_y, ACT_CELL - 1, ROW_H, bg)
+                draw_toolbar(s, mut v, x, y)
+                if s.hovered is .Some(hover_action) {
+                    let tip_label = tooltip_label(hover_action)
+                    let tip_font = ui.Font { size_pt: 11.0 }
+                    let measured = v.measure_text(tip_label, tip_font)
+                    let tw = std.num.max(56i64, (measured + 22.0).to_i64())
+                    let tx = std.num.clamp(x + (BAR_W - tw) / 2, 4i64, std.num.max(4i64, s.width - tw - 4))
+                    let ty = if y + BAR_H + 8 + 24 <= s.height {
+                        y + BAR_H + 8
+                    } else { std.num.max(4i64, y - 32) }
+                    tooltip_pill(mut v, tip_label, tx, ty, tw, 24, tip_font)
                 }
             }
         } else {
@@ -471,9 +733,9 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
         match e.kind {
             .Down { button: .Left, .. } => .Send(.Down { x, y, shift: e.mods.shift, opt: e.mods.opt })
             .Move => {
-                if s.gesture != .Ignore || s.edit_mode != .None {
+                if s.gesture != .Ignore || s.edit_mode != .None || s.area.is_some() {
                     .Send(.Move { x, y, shift: e.mods.shift, opt: e.mods.opt })
-                } else if s.area.is_none() && !s.windows.is_empty() {
+                } else if !s.windows.is_empty() {
                     .Send(.Hover { x, y })
                 } else {
                     .Pass

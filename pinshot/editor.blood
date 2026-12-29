@@ -105,6 +105,8 @@ struct Editor {
     edit_mode: EditMode = .None
     live_mark: Option<edit.Mark> = .None
     pressed: Option<Action> = .None
+    hovered: Option<Action> = .None
+    redo_steps: u64 = 0
     output: Option<Action> = .None
     failed: bool = false
     history: edit.History
@@ -383,10 +385,16 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
                 _ => 1u16
             }
             let updated = edit.Mark { kind: next_kind, param: next_param, ..m }
-            if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+            if edit.update_at(mut s.history, idx, updated) {
+                s.rev += 1
+                s.redo_steps = 0
+            }
         } else if kind == .Solid {
             let updated = edit.Mark { ink: next_ink(m.ink), ..m }
-            if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+            if edit.update_at(mut s.history, idx, updated) {
+                s.rev += 1
+                s.redo_steps = 0
+            }
         } else {
             let mode = if kind == .Pixelate { CensorMode.Pixelate } else { CensorMode.Blur }
             let next_lv: u32 = if m.param <= censor_param(mode, 0, s.scale) {
@@ -395,7 +403,10 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
                 2u32
             } else { 0u32 }
             let updated = edit.Mark { param: censor_param(mode, next_lv, s.scale), ..m }
-            if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+            if edit.update_at(mut s.history, idx, updated) {
+                s.rev += 1
+                s.redo_steps = 0
+            }
         }
         return true
     }
@@ -408,7 +419,10 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
     } else {
         edit.Mark { thickness: next_thickness(m.thickness, s.scale), ..m }
     }
-    if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+    if edit.update_at(mut s.history, idx, updated) {
+        s.rev += 1
+        s.redo_steps = 0
+    }
     true
 }
 
@@ -437,6 +451,7 @@ fn commit_freeform(mut s: Editor) {
     let passes: u32 = if s.tool == .Pencil { 2u32 } else { 1u32 }
     if edit.add_freeform(mut s.history, pts.view_of(), kind, thickness, s.style.ink, passes) {
         s.rev += 1
+        s.redo_steps = 0
     }
     s.free_pts.clear()
 }
@@ -482,11 +497,17 @@ fn act(mut s: Editor, action: Action) {
             }
         }
         .Undo => {
-            if edit.undo(mut s.history) { s.rev += 1 }
+            if edit.undo(mut s.history) {
+                s.rev += 1
+                s.redo_steps += 1
+            }
             sync_selected(mut s)
         }
         .Redo => {
-            if edit.redo(mut s.history) { s.rev += 1 }
+            if edit.redo(mut s.history) {
+                s.rev += 1
+                if s.redo_steps > 0 { s.redo_steps -= 1 }
+            }
             sync_selected(mut s)
         }
         _ => s.output = .Some(action)
@@ -496,6 +517,7 @@ fn act(mut s: Editor, action: Action) {
 fn change(mut s: Editor, input: Input) {
     if s.output.is_some() { return }
     if s.typing {
+        s.hovered = .None
         match input {
             .Edit(ch) => { let _ = s.field.apply_change(ch) }
             .Confirm => s.confirm = true
@@ -531,7 +553,10 @@ fn change(mut s: Editor, input: Input) {
         .DeleteSelected => {
             if s.gesture != .Ignore || s.edit_mode != .None { return }
             if selected_index(s) is .Some(idx) {
-                if edit.delete_at(mut s.history, idx) { s.rev += 1 }
+                if edit.delete_at(mut s.history, idx) {
+                    s.rev += 1
+                    s.redo_steps = 0
+                }
                 s.selected = .None
             }
         }
@@ -540,7 +565,10 @@ fn change(mut s: Editor, input: Input) {
             if selected_index(s) is .Some(idx) {
                 let k = s.scale
                 let moved = edit.translate_mark(s.history.marks[idx], dx * k, dy * k, s.width * k, s.height * k)
-                if edit.update_at(mut s.history, idx, moved) { s.rev += 1 }
+                if edit.update_at(mut s.history, idx, moved) {
+                    s.rev += 1
+                    s.redo_steps = 0
+                }
             }
         }
         .Blur => {
@@ -548,6 +576,7 @@ fn change(mut s: Editor, input: Input) {
             s.shift = false
             s.opt = false
             s.pressed = .None
+            s.hovered = .None
             s.gesture = .Ignore
             s.draft = .None
             s.free_pts.clear()
@@ -560,7 +589,11 @@ fn change(mut s: Editor, input: Input) {
             s.opt = opt
             s.failed = false
             s.pressed = button_at(s, x, y)
-            if s.pressed.is_some() { return }
+            if s.pressed.is_some() {
+                s.hovered = s.pressed
+                return
+            }
+            s.hovered = .None
             s.start_x = x
             s.start_y = y
             s.end_x = x
@@ -614,6 +647,7 @@ fn change(mut s: Editor, input: Input) {
                     let t = (stroke(s.style) * k).to_u32()
                     if edit.add(mut s.history, edit.mark_number(px, py, t, s.style.ink, n)) {
                         s.rev += 1
+                        s.redo_steps = 0
                     }
                     s.gesture = .Ignore
                     return
@@ -661,6 +695,12 @@ fn change(mut s: Editor, input: Input) {
             }
             if s.gesture != .Ignore {
                 s.draft = dragged(s, x, y)
+                return
+            }
+            if s.area.is_some() {
+                s.hovered = button_at(s, x, y)
+            } else {
+                s.hovered = .None
             }
         }
         .Up { x, y, shift, opt } => {
@@ -669,6 +709,7 @@ fn change(mut s: Editor, input: Input) {
             if s.pressed is .Some(action) {
                 s.pressed = .None
                 if button_at(s, x, y) == .Some(action) { act(mut s, action) }
+                s.hovered = if s.area.is_some() { button_at(s, x, y) } else { .None }
                 return
             }
             if s.edit_mode != .None {
@@ -680,7 +721,10 @@ fn change(mut s: Editor, input: Input) {
                 }
                 if s.live_mark is .Some(next) {
                     if edit.find_id(s.history, target_id) is .Some(idx) {
-                        if edit.update_at(mut s.history, idx, next) { s.rev += 1 }
+                        if edit.update_at(mut s.history, idx, next) {
+                            s.rev += 1
+                            s.redo_steps = 0
+                        }
                     }
                 }
                 s.edit_mode = .None
@@ -701,7 +745,10 @@ fn change(mut s: Editor, input: Input) {
                         s.end_y = cy
                     }
                     if draw_box_from_endpoints(s) is .Some(b) {
-                        if edit.add(mut s.history, mark(s, b)) { s.rev += 1 }
+                        if edit.add(mut s.history, mark(s, b)) {
+                            s.rev += 1
+                            s.redo_steps = 0
+                        }
                     }
                 }
             } else if s.gesture == .Select {
@@ -876,6 +923,7 @@ fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State
             let _ = r.with_window(1, |mut sh| { updated = apply_restyle(mut s, mut sh) })
             if updated {
                 s.rev += 1
+                s.redo_steps = 0
                 r.invalidate_all()
             }
         }
@@ -883,6 +931,7 @@ fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State
             s.confirm = false
             let _ = r.with_window(1, |mut sh| { commit_text(mut s, mut sh) })
             s.rev += 1
+            s.redo_steps = 0
             r.invalidate_all()
         }
         if !s.textures.is_empty() {
