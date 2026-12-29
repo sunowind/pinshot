@@ -1,5 +1,5 @@
-/// Two generated images for the native Pinshot spike.
-namespace panel
+/// Pin windows: generated test images, view state, gestures and texture upload.
+namespace pin
 
 pub const PANEL_1_ID: u64 = 1u64
 pub const PANEL_2_ID: u64 = 2u64
@@ -37,7 +37,7 @@ pub struct State {
 }
 
 /// Generates straight-alpha sRGB RGBA8 test pixels (gradient plus 16 px checker).
-pub fn make_test_image(w: u64, h: u64, seed: u8) -> Vec<u8> {
+pub fn test_image(w: u64, h: u64, seed: u8) -> Vec<u8> {
     let out: Vec<u8> = []
     let denom_w = if w > 1u64 { w - 1u64 } else { 1u64 }
     let denom_h = if h > 1u64 { h - 1u64 } else { 1u64 }
@@ -63,7 +63,7 @@ pub fn new_panel(id: u64, px_w: u64, px_h: u64, seed: u8, origin_x: f32, origin_
         id
         px_w
         px_h
-        rgba: make_test_image(px_w, px_h, seed)
+        rgba: test_image(px_w, px_h, seed)
         image: ui.ImageId.none()
         uploaded: false
         scale: 1.0
@@ -110,7 +110,7 @@ pub fn clamp_scale(scale: f32) -> f32 {
     if scale < MIN_SCALE { MIN_SCALE } else if scale > MAX_SCALE { MAX_SCALE } else { scale }
 }
 
-fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+pub fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     let i: u64 = 0u64
     while i < s.panels.len() {
         let id = s.panels[i].id
@@ -159,7 +159,7 @@ pub fn draw_panel(id: u64, s: State, mut v: ui.View<Msg>) {
     })
 }
 
-fn draw(wid: u64, s: State, mut v: ui.View<Msg>) {
+pub fn draw(wid: u64, s: State, mut v: ui.View<Msg>) {
     draw_panel(wid, s, mut v)
 }
 
@@ -228,11 +228,11 @@ pub fn update_state(mut s: State, move msg: Msg) {
     }
 }
 
-fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     update_state(mut s, move msg)
 }
 
-fn upload_images(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } {
+pub fn upload_images(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } {
     let i: u64 = 0u64
     while i < s.panels.len() {
         if !s.panels[i].uploaded {
@@ -251,52 +251,4 @@ fn upload_images(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.Window
         }
         i += 1u64
     }
-}
-
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env } {
-    let from_clipboard = std.sys.Env.arg(0) == .Some("--clipboard")
-    let state = if from_clipboard {
-        let source = read_panel() catch {
-            _ => {
-                std.sys.Stdio.eprintln("Pinshot: could not read the clipboard image.")
-                return 3u8
-            }
-        }
-        let .Some(p) = move source else {
-            std.sys.Stdio.eprintln("Pinshot: no image on the clipboard.")
-            return 4u8
-        }
-        State { panels: [move p], pending_copy: .None }
-    } else { initial_state() }
-    let r = ui.app.Runner.open<u64, Msg>()
-    defer { r.close() }
-    r.set_quit_policy(.LastWindowClosed)
-    r.set_idle_wait_ms(250u64)
-    // First turn opens the FloatingPanel windows; wake immediately so we can upload before waiting on input.
-    r.wake_now()
-    let alive = r.next(mut state, shell, draw, update)
-    if !alive { return 0u8 }
-    if r.open_count() == 0u64 { return 2u8 }
-    if from_clipboard {
-        let _ = r.with_window(PANEL_1_ID, |mut sh| {
-            if sh.display_at_pointer() is .Some(screen) {
-                center_image(mut state.panels[0], screen.visible_rect(), screen.scale)
-            }
-        })
-    }
-    upload_images(mut r, mut state)
-    for p in state.panels {
-        if !p.uploaded { return 5u8 }
-    }
-    r.invalidate_all()
-    while r.next(mut state, shell, draw, update) {
-        if (try flush_copy(mut state)) is .Err(_) {
-            std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
-        }
-    }
-    0u8
-}
-
-pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

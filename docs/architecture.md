@@ -1,6 +1,6 @@
 # Pinshot 原生架构提案
 
-2026-12-29 · P4 · 基于 [Blood v0.0.26 源码调研](technical-research.md)，待 P5 实测
+2026-12-29 · P4 · 基于 [Blood v0.0.26 源码调研](technical-research.md)，P5 按此结构验证
 
 建议用一个 Pinshot.app 进程运行 Blood 事件循环。Blood 管理工作流、选区、标注、贴图和设置。优先复用 ui.app 与 ui.desktop，先把 Objective-C 限定在系统截图等确有缺口的接口。Tinycast 只发命令，不传图像，也不持有窗口。以下类型名表达职责，具体签名以原生验证为准。
 
@@ -20,6 +20,18 @@
 | Pi 02 | 编辑与合成 | 静帧、选区、标注序列 → 预览和不可变成图。负责工具栏、样式、输入法、撤销重做 |
 | Pi 03 | 贴图 | 成图、屏幕位置、焦点策略 → 独立窗口。发出复制、保存和关闭意图，不自行写剪贴板 |
 | Pi 04 | 启动与系统服务 | 外部命令、快捷键 → Capture 或 PinClipboard。提供剪贴板、保存对话框和设置存取 |
+
+## 代码落位
+
+| 路径 | 包 | 职责 |
+| --- | --- | --- |
+| `pinshot/` | `pinshot` | 产品入口 `pinshot.main`：参数、Runner 生命周期、焦点、清理与退出码 |
+| `pkg/pin/` | `pin` | 贴图窗口、交互状态、纹理上传与复制意图（对应 Pi 03） |
+| `pkg/pinclip/` | `pinclip` | 剪贴板 PNG 读写与 RGBA8 编解码（Pi 04 的系统服务部分） |
+| `pkg/capture/`、`pkg/edit/` | 待建 | 单帧捕获与选区（Pi 01）、标注与合成（Pi 02） |
+| `spikes/focus/` | `focus` | P5 原生焦点和内存探针，仅作验证，不进入产品 |
+
+依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`pin`、`pinclip` 声明 `caps: []`，入口包只保留 `.Env`、`.Stdio`。
 
 ## 需要先约定的行为
 

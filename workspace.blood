@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["spikes/panel", "spikes/clipboard", "spikes/focus"]
+    members: ["pinshot", "pkg/*", "spikes/focus"]
 }

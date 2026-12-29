@@ -1,4 +1,4 @@
-namespace panel
+namespace pin
 
 /// Dispatch once, outside the pure Runner update callback. Zoom affects only layout.
 pub fn flush_copy(mut s: State) needs { ui.desktop.Host } fails { pinclip.Error } {

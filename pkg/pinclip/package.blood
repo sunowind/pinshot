@@ -1,4 +1,4 @@
-/// Minimal reusable image-clipboard helper (`namespace pinclip`) over `ui.desktop` and `image`.
+/// Image-clipboard helper (`namespace pinclip`): clipboard PNG reads/writes and RGBA8/PNG codecs.
 Package {
     name: "pinclip"
     src: "."
