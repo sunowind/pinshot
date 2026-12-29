@@ -47,3 +47,22 @@ test "clipboard panel fits Retina work area without changing pixels or writing b
         assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
     }
 }
+
+test "stale copy intent for a closed panel never copies a new panel with a fresh id" {
+    provide { ui.desktop.Host.Memory } {
+        let p = pin.new_panel(pin.PANEL_1_ID, 8u64, 4u64, 19u8, 0.0, 0.0)
+        let s = pin.State { panels: [move p], pending_copy: .None }
+        let old_id = s.panels[0u64].id
+        pin.update_state(mut s, .Copy { id: old_id }, 0.0, 0.0)
+        pin.update_state(mut s, .Close { id: old_id }, 0.0, 0.0)
+        assert s.pending_copy == .Some(old_id)
+        let added = pin.new_panel(pin.PANEL_1_ID, 8u64, 4u64, 23u8, 0.0, 0.0)
+        let new_id = pin.append_panel(mut s, move added)
+        assert new_id != old_id
+        pin.flush_copy(mut s)?
+        pin.flush_copy(mut s)?
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+        assert s.panels.len() == 1u64 && s.panels[0u64].id == new_id
+        assert s.panels[0u64].rgba == pin.test_image(8u64, 4u64, 23u8)
+    }
+}

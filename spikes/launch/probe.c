@@ -1,6 +1,7 @@
 // Offline probe: one long-lived process accepts fixed commands over a Unix
 // domain socket, checking peer uid/pid and executable path.
 #include <errno.h>
+#include <fcntl.h>
 #include <libproc.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/ucred.h>
@@ -143,6 +145,32 @@ static void handle_client(int cfd, const char *expected_path, int *capture_count
     send_all(cfd, reply, strlen(reply));
 }
 
+// Return 1 if a live listener accepts connections, 0 if the socket is stale,
+// and -1 if the path cannot be safely classified.
+static int probe_existing_socket(const char *sock_path) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strlcpy(addr.sun_path, sock_path, sizeof(addr.sun_path));
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        close(fd);
+        return 1;
+    }
+    int err = errno;
+    close(fd);
+    if (err == ECONNREFUSED || err == ENOENT) return 0;
+    return -1;
+}
+
+static int same_socket(const char *path, const struct stat *expected) {
+    struct stat cur;
+    if (lstat(path, &cur) != 0) return 0;
+    return S_ISSOCK(cur.st_mode) && cur.st_dev == expected->st_dev &&
+           cur.st_ino == expected->st_ino;
+}
+
 static int run_server(const char *sock_path) {
     if (strlen(sock_path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
         fprintf(stderr, "socket path too long\n");
@@ -154,9 +182,67 @@ static int run_server(const char *sock_path) {
         return 2;
     }
 
+    char lock_path[PATH_MAX];
+    int ln = snprintf(lock_path, sizeof(lock_path), "%s.lock", sock_path);
+    if (ln <= 0 || (size_t)ln >= sizeof(lock_path)) {
+        fprintf(stderr, "lock path too long\n");
+        return 2;
+    }
+    int lock_fd = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+    if (lock_fd < 0) {
+        perror("open lock");
+        return 2;
+    }
+    if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        int err = errno;
+        close(lock_fd);
+        if (err == EWOULDBLOCK || err == EAGAIN) {
+            fprintf(stderr, "server already active (lock busy)\n");
+            return 3;
+        }
+        perror("flock");
+        return 2;
+    }
+
+    struct stat existing;
+    if (lstat(sock_path, &existing) == 0) {
+        if (!S_ISSOCK(existing.st_mode)) {
+            fprintf(stderr, "path exists and is not a socket\n");
+            close(lock_fd);
+            return 2;
+        }
+        int live = probe_existing_socket(sock_path);
+        if (live == 1) {
+            fprintf(stderr, "server already active (socket live)\n");
+            close(lock_fd);
+            return 3;
+        }
+        if (live < 0) {
+            fprintf(stderr, "cannot classify existing socket\n");
+            close(lock_fd);
+            return 2;
+        }
+        // Only remove the stale socket we classified, never a live or replaced path.
+        if (!same_socket(sock_path, &existing)) {
+            fprintf(stderr, "socket path changed during takeover\n");
+            close(lock_fd);
+            return 2;
+        }
+        if (unlink(sock_path) != 0) {
+            perror("unlink stale");
+            close(lock_fd);
+            return 2;
+        }
+    } else if (errno != ENOENT) {
+        perror("lstat");
+        close(lock_fd);
+        return 2;
+    }
+
     int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (lfd < 0) {
         perror("socket");
+        close(lock_fd);
         return 2;
     }
     struct sockaddr_un addr;
@@ -169,13 +255,22 @@ static int run_server(const char *sock_path) {
         perror("bind");
         close(lfd);
         umask(old_mask);
+        close(lock_fd);
         return 2;
     }
     umask(old_mask);
+    struct stat own;
+    if (lstat(sock_path, &own) != 0 || !S_ISSOCK(own.st_mode)) {
+        fprintf(stderr, "bound socket not found\n");
+        close(lfd);
+        close(lock_fd);
+        return 2;
+    }
     if (listen(lfd, 8) != 0) {
         perror("listen");
         close(lfd);
-        unlink(sock_path);
+        if (same_socket(sock_path, &own)) unlink(sock_path);
+        close(lock_fd);
         return 2;
     }
 
@@ -213,13 +308,20 @@ static int run_server(const char *sock_path) {
         close(cfd);
     }
     close(lfd);
-    if (unlink(sock_path) != 0) {
-        perror("unlink");
-        return 2;
+
+    if (same_socket(sock_path, &own)) {
+        if (unlink(sock_path) != 0) {
+            perror("unlink");
+            return 2;
+        }
+        printf("cleanup: socket removed capture=%d pin=%d seq=%d\n",
+               capture_count, pin_count, seq);
+    } else {
+        printf("cleanup: socket path changed; not removed capture=%d pin=%d seq=%d\n",
+               capture_count, pin_count, seq);
     }
-    printf("cleanup: socket removed capture=%d pin=%d seq=%d\n",
-           capture_count, pin_count, seq);
     fflush(stdout);
+    close(lock_fd);
     return 0;
 }
 

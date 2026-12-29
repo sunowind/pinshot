@@ -15,6 +15,7 @@ Package {
     deps: [
         Dep { name: "capture", caps: [.Stdio], allow_ffi: true },
         Dep { name: "edit" },
+        Dep { name: "launch" },
         Dep { name: "pinclip" },
         Dep { name: "pin", allow_ffi: true },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },

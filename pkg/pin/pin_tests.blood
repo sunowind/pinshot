@@ -184,3 +184,68 @@ test "right click opens the pin menu and its actions route copy, save, reset and
     }
     assert s.panels.len() == 1 && s.panels[0].id == pin.PANEL_2_ID
 }
+
+test "append_panel avoids ids in directly initialized state and preserves pixels" {
+    let existing_pixels = pin.test_image(8u64, 4u64, 33u8)
+    let existing = pin.new_panel(pin.PANEL_2_ID, 8u64, 4u64, 33u8, 10.0, 20.0)
+    let s = pin.State { panels: [move existing], pending_copy: .None }
+    let added_pixels = pin.test_image(5u64, 3u64, 91u8)
+    let added = pin.new_panel(pin.PANEL_1_ID, 5u64, 3u64, 91u8, 7.0, 9.0)
+    let id = pin.append_panel(mut s, move added)
+    assert id == 3u64
+    assert s.panels.len() == 2u64
+    assert s.panels[0u64].id == pin.PANEL_2_ID
+    assert s.panels[0u64].rgba == existing_pixels
+    assert s.panels[1u64].id == id
+    assert s.panels[1u64].rgba == added_pixels
+    assert s.panels[1u64].px_w == 5u64 && s.panels[1u64].px_h == 3u64
+    assert s.panels[1u64].scale == 1.0
+    assert s.panels[1u64].origin_x == 7.0 && s.panels[1u64].origin_y == 9.0
+}
+
+test "append_panel is monotonic and does not reuse ids after closing the last panel" {
+    let s = pin.initial_state()
+    let first = pin.append_panel(mut s, move pin.new_panel(pin.PANEL_1_ID, 2u64, 2u64, 1u8, 0.0, 0.0))
+    assert first == 3u64
+    pin.update_state(mut s, .Close { id: pin.PANEL_1_ID }, 0.0, 0.0)
+    pin.update_state(mut s, .Close { id: pin.PANEL_2_ID }, 0.0, 0.0)
+    pin.update_state(mut s, .Close { id: first }, 0.0, 0.0)
+    assert s.panels.is_empty()
+    let second = pin.append_panel(mut s, move pin.new_panel(first, 3u64, 2u64, 2u8, 0.0, 0.0))
+    assert second == 4u64 && second > first
+    pin.update_state(mut s, .Close { id: second }, 0.0, 0.0)
+    assert s.panels.is_empty()
+    let third = pin.append_panel(mut s, move pin.new_panel(first, 2u64, 3u64, 3u8, 0.0, 0.0))
+    assert third == 5u64 && third > second
+}
+
+test "stale close, copy, save, reset, zoom and drag events miss a fresh panel" {
+    let s = pin.initial_state()
+    let old_id = pin.append_panel(mut s, move pin.new_panel(pin.PANEL_1_ID, 4u64, 4u64, 5u8, 0.0, 0.0))
+    pin.update_state(mut s, .Zoom { id: old_id, dy: -40.0 }, 0.0, 0.0)
+    pin.update_state(mut s, .DragStart { id: old_id }, 100.0, 100.0)
+    pin.update_state(mut s, .DragMove { id: old_id }, 150.0, 160.0)
+    pin.update_state(mut s, .Copy { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .Close { id: old_id }, 0.0, 0.0)
+    assert s.pending_copy == .Some(old_id)
+    let pixels = pin.test_image(6u64, 5u64, 77u8)
+    let new_id = pin.append_panel(mut s, move pin.new_panel(pin.PANEL_1_ID, 6u64, 5u64, 77u8, 300.0, 400.0))
+    assert new_id != old_id && new_id > old_id
+    pin.update_state(mut s, .Close { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .Copy { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .Save { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .ResetScale { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .Zoom { id: old_id, dy: -40.0 }, 0.0, 0.0)
+    pin.update_state(mut s, .DragStart { id: old_id }, 10.0, 20.0)
+    pin.update_state(mut s, .DragMove { id: old_id }, 90.0, 120.0)
+    pin.update_state(mut s, .DragEnd { id: old_id }, 90.0, 120.0)
+    let ix = s.panels.len() - 1u64
+    assert s.panels.len() == 3u64
+    assert s.panels[ix].id == new_id
+    assert s.panels[ix].scale == 1.0
+    assert s.panels[ix].origin_x == 300.0 && s.panels[ix].origin_y == 400.0
+    assert !s.panels[ix].dragging
+    assert s.panels[ix].rgba == pixels
+    assert s.pending_copy == .Some(old_id)
+    assert s.pending_save.is_none()
+}

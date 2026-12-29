@@ -44,6 +44,8 @@ pub struct State {
     pub pending_copy: Option<u64>
     pub pending_menu: Option<u64> = .None
     pub pending_save: Option<u64> = .None
+    // Closing a panel never lowers the next available ID.
+    pub next_panel_id: u64 = PANEL_1_ID
 }
 
 /// Generates straight-alpha sRGB RGBA8 test pixels (gradient plus 16 px checker).
@@ -92,7 +94,18 @@ pub fn initial_state() -> State {
     let panels: Vec<Panel> = []
     panels.push(new_panel(PANEL_1_ID, 160u64, 100u64, 70u8, 120.0, 520.0))
     panels.push(new_panel(PANEL_2_ID, 120u64, 120u64, 20u8, 340.0, 360.0))
-    State { panels, pending_copy: .None }
+    State { panels, pending_copy: .None, next_panel_id: PANEL_2_ID + 1u64 }
+}
+
+/// Appends an owned panel with a fresh monotonic id and returns that id.
+/// Works with directly initialized states and never reuses ids of closed panels.
+pub fn append_panel(mut s: State, move panel: Panel) -> u64 {
+    let id = s.next_panel_id
+    for p in s.panels { id = std.num.max(id, p.id + 1) }
+    s.next_panel_id = id + 1u64
+    panel.id = id
+    s.panels.push(move panel)
+    id
 }
 
 fn find_panel(s: State, id: u64) -> Option<u64> {
@@ -201,6 +214,7 @@ pub fn update_state(mut s: State, move msg: Msg, pointer_x: f32, pointer_y: f32)
         .Close { id } => {
             match find_panel(s, id) {
                 .Some(ix) => {
+                    s.next_panel_id = std.num.max(s.next_panel_id, id + 1)
                     let _ = try { s.panels.remove(ix)? } catch { std.NotFound {} => return }
                 }
                 .None => ()

@@ -1,0 +1,86 @@
+/// Native experiment built separately from pinshot.main. Commands are injected
+/// between Runner turns. Only generated images and an in-memory clipboard exist.
+namespace pinshot.probe
+
+fn tick(mut r: ui.app.Runner<u64, pin.Msg>, mut pins: pin.State) needs { ui.WindowHost } {
+    r.wake_now()
+    let alive = r.next(mut pins, pin.shell, pin.draw, { mut s, move msg, mut _cmds =>
+        pin.update_state(mut s, move msg, 0.0, 0.0)
+    })
+    assert alive && r.open_count() == pins.panels.len()
+    pin.upload_images(mut r, mut pins)
+    for panel in pins.panels { assert panel.uploaded }
+}
+
+fn exercise() needs { ui.WindowHost, ui.desktop.Host } fails { pinclip.Error } {
+    let q = launch.new(.Command)
+    let pins = pin.State { panels: [], pending_copy: .None }
+    let r = ui.app.Runner.open<u64, pin.Msg>()
+    defer { r.close() }
+    r.set_quit_policy(.Explicit)
+    let old = pin.append_panel(mut pins, move pin.new_panel(1, 120, 80, 70, 120.0, 240.0))
+    launch.open_pin(mut q)
+    tick(mut r, mut pins)
+    let pixels = pin.test_image(96, 64, 42)
+    pinclip.copy_rgba_png(pixels, 96, 64)?
+    let start = launch.submit(mut q, .Capture)
+    let .Started { request } = start else { assert false; return }
+    {
+        let e = pinshot.editor()
+        let edit = ui.app.Runner.open<u64, pinshot.Input>()
+        defer { edit.close() }
+        edit.set_quit_policy(.LastWindowClosed)
+        edit.wake_now()
+        let alive = edit.next(mut e, pinshot.editor_shell,
+            { _id, state, mut v => pinshot.editor_draw(state, mut v) }, pinshot.editor_update)
+        assert alive && edit.open_count() == 1
+        let frame = pinclip.RgbaImage { width: 1440, height: 880, pixels: pin.test_image(1440, 880, 70) }
+        let _ = edit.with_window(1, |mut sh| { e.image = sh.upload_image(frame.pixels.view_of(), 1440, 880) })
+        assert !e.image.is_none()
+        pinshot.change(mut e, .Down { x: 40, y: 40 })
+        pinshot.change(mut e, .Up { x: 240, y: 160 })
+        let area = e.area
+        let again = launch.submit(mut q, .Capture)
+        assert again == .Reused { id: request.id }
+        let queued = launch.submit(mut q, .PinClipboard)
+        assert queued is .Queued { .. }
+        pin.update_state(mut pins, .Close { id: old }, 0.0, 0.0)
+        let closed = launch.close_pin(mut q)
+        tick(mut r, mut pins)
+        assert closed && pins.panels.is_empty() && !launch.should_exit(q)
+        edit.invalidate_all()
+        edit.wake_now()
+        let still_open = edit.next(mut e, pinshot.editor_shell,
+            { _id, state, mut v => pinshot.editor_draw(state, mut v) }, pinshot.editor_update)
+        assert still_open && e.area.is_some() && e.area == area
+        pinshot.change(mut e, .Run { action: .Cancel })
+        let result = pinshot.finish(frame, e, 0.0, 0.0)?
+        assert result.is_none()
+    }
+    let next = launch.complete(mut q, request.id)
+    let .Next { request: pending } = next else { assert false; return }
+    assert pending.kind == .PinClipboard && !launch.should_exit(q)
+    let read = pin.read_panel()?
+    let .Some(p) = move read else { assert false; return }
+    let fresh = pin.append_panel(mut pins, move p)
+    launch.open_pin(mut q)
+    let done = launch.complete(mut q, pending.id)
+    tick(mut r, mut pins)
+    assert done == .Idle && !launch.should_exit(q)
+    assert fresh != old && pins.panels[0].rgba == pixels
+    pin.update_state(mut pins, .Close { id: fresh }, 0.0, 0.0)
+    let closed = launch.close_pin(mut q)
+    tick(mut r, mut pins)
+    assert closed && launch.should_exit(q)
+    r.request_quit()
+    let alive = r.next(mut pins, pin.shell, pin.draw, { mut _s, move _msg, mut _cmds => () })
+    assert !alive
+}
+
+pub fn main() -> u8 fails { pinclip.Error } {
+    provide { ui.WindowHost, ui.desktop.Host.Memory } {
+        exercise()?
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
+        0u8
+    }
+}

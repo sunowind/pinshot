@@ -30,8 +30,8 @@
 | `pkg/pinclip/` | `pinclip` | 剪贴板 PNG 读写与 RGBA8 编解码（Pi 04 的系统服务部分） |
 | `pkg/capture/` | `capture` | 单屏 ScreenCaptureKit 捕获（`screen.m`）、选区手势与 Retina 裁剪（Pi 01） |
 | `pkg/edit/` | `edit` | 矩形、箭头、文字合成与撤销重做历史（Pi 02） |
-| `pkg/launch/` | `launch` | P5 纯状态机，验证请求串行、重复截图复用和退出条件，尚未接入入口包 |
-| `spikes/launch/` | C 离线程序 | 验证固定命令送达、调用方筛选与退出清理，不进入产品 |
+| `pkg/launch/` | `launch` | P5 纯状态机，验证请求串行、重复截图复用和退出条件，仅在独立探针入口 `pinshot.probe.main` 联调原生窗口 |
+| `spikes/launch/` | C 离线程序 | 验证固定命令送达、调用方筛选、并发启动、崩溃接管与退出清理，不进入产品 |
 | `spikes/focus/` | `focus` | P5 原生焦点和内存探针，仅作验证，不进入产品 |
 
 依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`edit`、`pin`、`pinclip` 声明 `caps: []`，`capture` 声明 `caps: [.Stdio]`，`launch` 无系统能力，入口包使用 `.Env`、`.Stdio`、`.Fs`。

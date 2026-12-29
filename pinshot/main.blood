@@ -19,9 +19,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, pin.Native, capture.ScreenNative, AnnotationNative } {
     state.pending_capture = false
     let hosts: Vec<u64> = []
-    let next_id: u64 = 1
     for p in state.panels {
-        next_id = std.num.max(next_id, p.id + 1)
         let _ = r.with_window(p.id, |mut sh| { hosts.push(sh.host_handle()) })
     }
     show_pins(hosts, 0)
@@ -29,8 +27,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
     let .Some(screen) = capture.screen() else { return }
     let result = edit_screen(screen)
     if move result is .Some(p) {
-        p.id = next_id
-        state.panels.push(move p)
+        let _ = pin.append_panel(mut state, move p)
         r.wake_now()
     }
 }

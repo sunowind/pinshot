@@ -74,6 +74,8 @@ build/Pinshot.app/Contents/MacOS/Pinshot --clipboard
 
 运行 `scripts/check-focus.sh` 可单独验证窗口焦点和纹理回收。默认后台启动，使用 `scripts/check-focus.sh foreground` 可对照前台启动。它通过 `scripts/build.sh focus` 构建 `FocusProbe.app`，短暂打开多个空面板并自动退出，不读取剪贴板或申请屏幕录制权限。
 
+运行 `scripts/check-session.sh` 可在 macOS 桌面单独验证编辑期间关闭末张贴图和取消后处理排队命令。它短暂打开生成图窗口，使用内存剪贴板，自动退出。常规门禁只运行无窗口的跨进程探针。
+
 ## 项目资料
 
 - [产品需求与验收](docs/PRD.md) · [交互设计](docs/interaction-design.md) · [浏览器原型](docs/prototypes/pinshot.html)
