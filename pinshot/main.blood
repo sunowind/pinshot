@@ -27,10 +27,8 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
     for host in hosts { pin.Native.panel_visible(host, visible) }
 }
 
-fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q: launch.State, mut shell: ShellState) -> u8
+fn capture_again(fullscreen: bool, mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q: launch.State, mut shell: ShellState) -> u8
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, pinclip.PngNative } {
-    let fullscreen = shell.fullscreen_capture
-    shell.fullscreen_capture = false
     let hosts: Vec<u64> = []
     for p in state.panels {
         let _ = r.with_window(p.id, |mut sh| { hosts.push(sh.host_handle()) })
@@ -77,29 +75,15 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
             show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
             return 7u8
         }
-        let saved_ok = if shell.prefs.quick_save {
-            let png = pinclip.encode_rgba_png_native(img.pixels.view_of(), img.width, img.height) catch {
-                _ => {
-                    std.sys.Stdio.eprintln("Pinshot: fullscreen encode failed.")
-                    show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
-                    return 7u8
-                }
-            }
-            desktop_ui.Native.quick_save_png(png.view_of()) == 1i32
-        } else {
-            pinclip.save_png_native(img.pixels.view_of(), img.width, img.height) catch {
-                _ => {
-                    std.sys.Stdio.eprintln("Pinshot: fullscreen save failed.")
-                    false
-                }
+        let saved = write_selection_png(img, shell.prefs.quick_save) catch {
+            _ => {
+                std.sys.Stdio.eprintln("Pinshot: fullscreen save failed.")
+                show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
+                return 7u8
             }
         }
-        if saved_ok {
-            show_toast(shell, desktop_ui.TOAST_SAVED)
-            return 0u8
-        }
-        show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
-        return 7u8
+        if saved { show_toast(shell, desktop_ui.TOAST_SAVED) }
+        return 0u8
     }
     let result = edit_screens_native_with_mode(move screens, fullscreen, mut q, mut shell)
     if move result is .Some(p) {
@@ -611,9 +595,10 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
         if !shell.worker_mode && launch.should_exit(q) && launch.Native.stop_idle() != 0 { return status }
         if q.active is .Some(request) {
             shell.worker_idle_since_ns = 0u64
-            let result = if request.kind == .Capture {
-                capture_again(mut r, mut state, mut q, mut shell)
-            } else { append_clipboard_with_shell(mut state, mut center, shell) }
+            let result = match request.kind {
+                .PinClipboard => append_clipboard_with_shell(mut state, mut center, shell)
+                .Capture | .CaptureFullscreen => capture_again(request.kind == .CaptureFullscreen, mut r, mut state, mut q, mut shell)
+            }
             if request.id == 1 { status = result }
             let _ = launch.complete(mut q, request.id)
             r.wake_now()
@@ -649,13 +634,14 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             r.invalidate_all()
             r.wake_now()
         }
-        let copying = state.pending_copy.is_some()
-        if (try pin.flush_copy_native(mut state)) is .Err(_) {
-            std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
-            show_toast(shell, desktop_ui.TOAST_COPY_FAILED)
-        } else if copying {
-            show_toast(shell, desktop_ui.TOAST_COPIED)
+        let copied = pin.flush_copy_native(mut state) catch {
+            _ => {
+                std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
+                show_toast(shell, desktop_ui.TOAST_COPY_FAILED)
+                false
+            }
         }
+        if copied { show_toast(shell, desktop_ui.TOAST_COPIED) }
         let saved_ok = flush_save(mut state) catch {
             _ => {
                 std.sys.Stdio.eprintln("Pinshot: save failed. The panel is still open.")

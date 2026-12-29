@@ -30,6 +30,22 @@ pub fn receive(mut q: launch.State) -> u64 needs { launch.Native, hotkey.Native,
     count
 }
 
+// Worker commands and desktop events use different numeric protocols.
+// Store the capture mode on the request so a later hotkey cannot replace it.
+fn worker_action(cmd: i32) -> Option<launch.Command> {
+    if cmd == launch.WORKER_CMD_CAPTURE { return .Some(.Capture) }
+    if cmd == launch.WORKER_CMD_CAPTURE_FULLSCREEN { return .Some(.CaptureFullscreen) }
+    if cmd == launch.WORKER_CMD_PIN_CLIPBOARD { return .Some(.PinClipboard) }
+    .None
+}
+
+fn desktop_action(ev: i32) -> Option<launch.Command> {
+    if ev == desktop_ui.EVENT_CAPTURE { return .Some(.Capture) }
+    if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN { return .Some(.CaptureFullscreen) }
+    if ev == desktop_ui.EVENT_CLIPBOARD { return .Some(.PinClipboard) }
+    .None
+}
+
 fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
     needs { launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, std.sys.Stdio, std.sys.Clock } {
     let count: u64 = 0
@@ -38,15 +54,8 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
             let cmd = launch.WorkerNative.worker_poll()
             if cmd == launch.WORKER_CMD_NONE { break }
             shell.worker_idle_since_ns = 0u64
-            if cmd == launch.WORKER_CMD_CAPTURE {
-                shell.fullscreen_capture = false
-                if admit(mut q, 1i32) { count += 1 }
-            } else if cmd == launch.WORKER_CMD_CAPTURE_FULLSCREEN {
-                shell.fullscreen_capture = true
-                if admit(mut q, 1i32) { count += 1 }
-            } else if cmd == launch.WORKER_CMD_PIN_CLIPBOARD {
-                shell.fullscreen_capture = false
-                if admit(mut q, 2i32) { count += 1 }
+            if worker_action(cmd) is .Some(kind) {
+                if launch.submit(mut q, kind) != .RejectedQueueFull { count += 1 }
             } else if cmd == launch.WORKER_CMD_OPEN_SETTINGS || cmd == launch.WORKER_CMD_OPEN_SETTINGS_CONFLICT {
                 let (cap, clip) = load_saved_specs()
                 shell.capture_spec = cap
@@ -74,15 +83,8 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
             let ev = desktop_ui.Native.poll()
             if ev == desktop_ui.EVENT_NONE { break }
             shell.worker_idle_since_ns = 0u64
-            if ev == desktop_ui.EVENT_CAPTURE {
-                shell.fullscreen_capture = false
-                if admit(mut q, 1i32) { count += 1 }
-            } else if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN {
-                shell.fullscreen_capture = true
-                if admit(mut q, 1i32) { count += 1 }
-            } else if ev == desktop_ui.EVENT_CLIPBOARD {
-                shell.fullscreen_capture = false
-                if admit(mut q, 2i32) { count += 1 }
+            if desktop_action(ev) is .Some(kind) {
+                if launch.submit(mut q, kind) != .RejectedQueueFull { count += 1 }
             } else if ev == desktop_ui.EVENT_OPEN_SETTINGS {
                 let (cap, clip) = load_saved_specs()
                 shell.capture_spec = cap
@@ -136,7 +138,6 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
     let prev_qlen = q.queue.len()
     count = receive(mut q)
     if q.active != prev_active || q.queue.len() != prev_qlen {
-        shell.fullscreen_capture = false
         shell.delay_deadline_ns = 0
     }
     if q.mode != prev_mode {
@@ -152,29 +153,15 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
     for _ in 0..16 {
         let ev = desktop_ui.Native.poll()
         if ev == desktop_ui.EVENT_NONE { break }
-        if ev == desktop_ui.EVENT_CAPTURE {
-            shell.fullscreen_capture = false
+        if desktop_action(ev) is .Some(kind) {
             shell.delay_deadline_ns = 0
-            let _ = admit(mut q, 1)
-            count += 1
-        } else if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN {
-            shell.fullscreen_capture = true
-            shell.delay_deadline_ns = 0
-            let _ = admit(mut q, 1)
-            count += 1
+            if launch.submit(mut q, kind) != .RejectedQueueFull { count += 1 }
         } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_3 {
-            shell.fullscreen_capture = false
             shell.delay_deadline_ns = std.sys.Clock.now() + 3_000_000_000u64
             desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_3)
         } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_5 {
-            shell.fullscreen_capture = false
             shell.delay_deadline_ns = std.sys.Clock.now() + 5_000_000_000u64
             desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_5)
-        } else if ev == desktop_ui.EVENT_CLIPBOARD {
-            shell.fullscreen_capture = false
-            shell.delay_deadline_ns = 0
-            let _ = admit(mut q, 2)
-            count += 1
         } else if ev == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP {
             shell.prefs.window_snap = !shell.prefs.window_snap
             desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))

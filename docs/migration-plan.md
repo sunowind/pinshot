@@ -1,12 +1,13 @@
 # Pinshot 分阶段功能迁移计划（M0–M5）
 
-2026-12-29 · 已定稿 · **M1–M4 全部核心与原生/UI 接线 + 原生桌面 UI 精修 + 性能瘦身（阶段 A/B）已完成** · 待进入 P8 日常试用，M5 按实际使用频率决定
+2026-12-29 · 已定稿 · **M1–M4 全部核心与原生/UI 接线 + 原生桌面 UI 精修 + 性能瘦身（阶段 A/B）已完成** · P8 聚焦截图和贴图的日常体验，迁移止于 M4
 
 在保持 Pinshot 轻量、低常驻占用与高可测性的前提下，以洁净室方式借鉴成熟 macOS 截图工具的交互设计、架构分层与纯算法逻辑，以 Blood 为主分阶段补齐标注编辑、高频工具与智能选区能力。
 
 ## 范围边界
 
 ### 明确不做（Out-of-Scope）
+- OCR 和滚动长截图（原 M5 已取消）
 - 录屏与视频剪辑器（`AVFoundation` / `VideoToolbox` / `Speech` / `Camera` / `GIF`）
 - 云端上传（Google Drive / S3 / imgbb）、Sparkle 自动更新、多国语言本地化
 - 独立编辑器窗口、`.macshot` 工程文件、常驻历史图库、自动翻译
@@ -14,7 +15,7 @@
 
 ### 工程与合规红线
 1. **洁净室重写**：仅借鉴交互状态机、坐标约定与算法思路，按 Blood 值语义架构重写，不逐行翻译第三方源码。
-2. **最小原生桥接**：Objective-C（`-fobjc-arc`）仅用于 Blood 确有缺口的系统能力（如 `CGWindowListCopyWindowInfo`、多屏 `ScreenCaptureKit`、可选 `Vision`），纯算法与状态机全部留在 `pkg/` 的 Blood 包中。
+2. **最小原生桥接**：Objective-C（`-fobjc-arc`）仅用于 Blood 确有缺口的系统能力（如 `CGWindowListCopyWindowInfo`、多屏 `ScreenCaptureKit`），纯算法与状态机全部留在 `pkg/` 的 Blood 包中。
 3. **测试与隐私护栏**：自动测试统一使用生成图与 `ui.desktop.Host.Memory`；严禁读写真实剪贴板、抓取真实屏幕、触发权限弹窗或记录用户截图/文字。
 4. **守住既有契约**：保持贴图焦点被动恢复（`orderFrontRegardless`，不抢 `⌘C`）、退出清理链路、紧凑工具栏宽度与离线 `scripts/verify.sh` 门禁。
 
@@ -32,7 +33,7 @@
 | 性能与内存优化（阶段 A + B） | 已完成 | 去全屏毛玻璃、`mmap` 零拷贝、ImageIO PNG、事件驱动唤醒、常驻壳（~11–13 MiB）+ 2 秒保活 Worker 分离（`9d952f4`、`382f3f1`、`3f6c80b`） |
 | M2（增强批）高亮 / 放大镜 / 取色器 | 已完成 | `pkg/edit/{highlight,loupe,eyedropper}.blood` 核心算法（`5b4b829`）与 `pinshot/editor*.blood` 13 工具栏、矢量图标、7×7 取色 HUD、`copy_text` 剪贴板写入及 Toast 反馈全部接线完成 |
 | M4 多屏捕获与跨屏选区 | 已完成 | `pkg/capture/{multiscreen,screen}.blood`、`pkg/capture/screen.m` 多屏串行捕获/欠绘制重试/批量 `mmap` 回收与零整屏拷贝跨屏裁剪，`pinshot/{multiscreen,editor*,main}.blood` 每屏独立覆盖窗、跨屏选区/标注/取色/工具栏空洞避让与负坐标贴图原点全部接线完成 |
-| M5 滚动长截图 & 快速 OCR | 可选待定 | 按实际使用频率决定是否启动 |
+| M5 滚动长截图 & 快速 OCR | 已取消 | 截图和贴图已满足日常需求，功能迁移到此结束 |
 
 ---
 
@@ -82,7 +83,7 @@
 
 ---
 
-### 后续阶段（按需推进；M2 增强批与 M4 核心已提前落地）
+### 已完成的增强与多屏支持
 
 #### M2（增强批）：聚光灯高亮、2× 局部放大镜与取色器
 - **状态**：已完成
@@ -93,7 +94,3 @@
 - **状态**：已完成
 - **落位**：`pkg/capture/screen.m`、`pkg/capture/{multiscreen,screen}.blood`、`pinshot/{multiscreen,editor,editor_view,annotation,main}.blood`。
 - **要点**：指针所在屏优先的串行多屏 `SCScreenshotManager` 捕获 + 32×32 网格欠绘制检测与 40ms 重试回退；AppKit 左下与顶左多屏负坐标/混用 1×/2× 缩放换算与 1×/2× 动态标注缩放同步；每屏独立覆盖窗与独立零拷贝外部纹理上传；不规则多屏拼接空洞避让的工具栏/尺寸标签/取色 HUD 定位；结束/取消/失败后经 `pinshot_screens_free` 立即 `munmap` 释放全部整屏缓冲；真机多屏与全屏空间目视验收项已登记于 `docs/native-validation.md`。
-
-#### M5（可选扩展，按需启用）：纯算法长截图拼接 & 薄封装快速 OCR
-- **滚动拼接**：`pkg/scroll/` 纯 Blood 实现忽略固定顶栏/底栏/侧栏的位移匹配与增量拼接（上限 30,000px，像素级离线单测），外层仅补极薄截帧驱动。
-- **快速 OCR**：`pkg/ocr/` 单次 `VNRecognizeTextRequest` 薄封装（中文 `zh-Hans` 优先于 `en` 防标点误判），针对 macOS 27 进程内 `accurate` 可能卡死风险采用 `.fast` 或子进程超时降级。

@@ -41,6 +41,7 @@ pub enum Mode {
 @derive(Copy, Eq, Show)
 pub enum Command {
     Capture
+    CaptureFullscreen
     PinClipboard
 }
 
@@ -90,7 +91,7 @@ pub fn new(mode: Mode) -> State {
 /// editing request instead of queueing another capture.
 pub fn submit(mut s: State, kind: Command) -> SubmitResult {
     if s.active is .Some(current) {
-        if current.kind is .Capture && kind is .Capture {
+        if current.kind != .PinClipboard && kind != .PinClipboard {
             return .Reused { id: current.id }
         }
         if s.queue.len() >= MAX_QUEUE {

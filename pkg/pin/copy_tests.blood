@@ -66,3 +66,17 @@ test "stale copy intent for a closed panel never copies a new panel with a fresh
         assert s.panels[0u64].rgba == pin.test_image(8u64, 4u64, 23u8)
     }
 }
+
+test "native copy only reports success for a live panel and a completed write" {
+    provide { ui.desktop.Host.Memory, pinclip.PngNative } {
+        let s = pin.initial_state()
+        pin.update_state(mut s, .Copy { id: pin.PANEL_1_ID }, 0.0, 0.0)
+        pin.update_state(mut s, .Close { id: pin.PANEL_1_ID }, 0.0, 0.0)
+        assert !pin.flush_copy_native(mut s)?
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+        pin.update_state(mut s, .Copy { id: pin.PANEL_2_ID }, 0.0, 0.0)
+        assert pin.flush_copy_native(mut s)?
+        assert !pin.flush_copy_native(mut s)?
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
+    }
+}

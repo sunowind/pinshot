@@ -240,10 +240,32 @@ static void test_constants_and_bitfields(void) {
     CHECK(pinshot_ui_toast_glyph(PINSHOT_UI_TOAST_HOTKEY_CONFLICT) == PINSHOT_TOAST_GLYPH_WARN);
 }
 
+static void test_quick_save_collisions(void) {
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL made = [fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL];
+    CHECK(made);
+    if (!made) return;
+    NSData *old = [@"original" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *next = [@"next" dataUsingEncoding:NSUTF8StringEncoding];
+    for (int idx = 1; idx <= 99; idx++) {
+        NSString *name = idx == 1 ? @"Pinshot-test.png" : [NSString stringWithFormat:@"Pinshot-test-%d.png", idx];
+        CHECK([old writeToFile:[dir stringByAppendingPathComponent:name] atomically:NO]);
+    }
+    CHECK(pinshot_ui_save_unique(dir, @"test", next.bytes, next.length));
+    CHECK([[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"Pinshot-test-99.png"]] isEqual:old]);
+    CHECK([[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"Pinshot-test-100.png"]] isEqual:next]);
+    // A missing subdirectory forces a publication failure after the temporary write.
+    CHECK(!pinshot_ui_save_unique(dir, @"missing/path", next.bytes, next.length));
+    CHECK([fm contentsOfDirectoryAtPath:dir error:NULL].count == 100);
+    CHECK([fm removeItemAtPath:dir error:NULL]);
+}
+
 int main(int argc, const char *argv[]) {
     (void)argc;
     (void)argv;
     @autoreleasepool {
+        test_quick_save_collisions();
         test_format_spec();
         test_function_keys();
         test_key_equivalent_and_modifiers();

@@ -572,7 +572,7 @@ test "toolbar hover tracks pointer, clears on blur and gesture, and renders a to
     }
 }
 
-test "all 18 toolbar actions render and hit-test at their exact bounds" {
+test "all toolbar actions render and hit-test at their exact bounds" {
     provide { ui.desktop.Host.Memory } {
         let s = editor()
         let w = ui.Scene.open<Input>(128, 720.0, 440.0)
@@ -602,6 +602,14 @@ test "all 18 toolbar actions render and hit-test at their exact bounds" {
             assert button_at(s, bx + bw / 2, by + bh / 2) == .Some(action)
             assert button_at(s, bx, by) == .Some(action)
             assert button_at(s, bx + bw - 1, by + bh - 1) == .Some(action)
+        }
+        let .Some((px, _, pw, _)) = action_rect(s, area, .Pin) else { assert false; return }
+        let .Some((cx, _, cw, _)) = action_rect(s, area, .Copy) else { assert false; return }
+        assert px + pw + ACT_GAP == cx && pw == cw && X_COPY + cw == TOOL_CONTENT_W
+        for col in 6i64..8i64 {
+            let key = ui.Id.root().child("editor").child("toolbar").child("glass").child("act-$col").child("chip")
+            let .Some(label) = w.rect_of(key.child("label")) else { assert false; return }
+            assert label.w > 0.0 && label.w < pw.to_f32()
         }
         assert action_rect(s, area, .Size).is_some()
         assert action_rect(s, area, .Copy).is_some()
@@ -677,10 +685,11 @@ test "escape cancels active gesture first, typing forwards save, and multiline t
 
         // Typing mode accepts Cmd+S / Save by confirming text first.
         let t = editor()
-        t.area = .Some(capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 })
+        // Keep the toolbar above the selection so the bottom-right click lands on the canvas.
+        t.area = .Some(capture.Box { x0: 540, y0: 260, x1: 720, y1: 440 })
         t.tool = .Text
         change(mut t, .Down { x: 700, y: 430 })
-        assert t.typing && t.start_x == 570 && t.start_y == 392
+        assert t.typing && t.start_x == 700 && t.start_y == 430
         change(mut t, .Run { action: .Save })
         assert t.confirm && t.pending_output == .Some(.Save)
 
@@ -1100,6 +1109,17 @@ test "multiscreen editor syncs 1x/2x scale, renders per-display overlays and rou
     // Verify pin geometry places a cross-display selection back at negative AppKit X.
     let .Some(pin_place) = pin_panel_geometry(layout, area, s.scale.to_f64()) else { assert false; return }
     assert pin_place.origin_x == -1820.0 && pin_place.origin_y == 680.0 && pin_place.scale == 0.5
+
+    // Moving back to a 1x screen with an undone mark must not reinterpret its 2x pixel coordinates.
+    act(mut s, .Rectangle)
+    change(mut s, .Down { x: 150, y: 150 })
+    change(mut s, .Up { x: 250, y: 200 })
+    act(mut s, .Undo)
+    assert s.history.marks.is_empty() && edit.can_redo(s.history)
+    s.area = .Some(capture.Box { x0: 100, y0: 100, x1: 500, y1: 400 })
+    sync_multiscreen_scale(mut s)
+    act(mut s, .Redo)
+    assert s.scale == 2 && s.history.marks[0].x0 / s.scale == 150
 }
 
 test "multiscreen fullscreen preselect targets only the primary pointer display" {
@@ -1117,4 +1137,105 @@ test "multiscreen fullscreen preselect targets only the primary pointer display"
     let .Some(s) = screens_editor_state(move set, true) else { assert false; return }
     assert s.area == .Some(capture.Box { x0: 1920, y0: 180, x1: 3360, y1: 1080 })
     assert s.scale == 2
+}
+
+test "toolbar padding and separators shield the selection from drawing, double click and sampling" {
+    let s = editor()
+    let area = capture.Box { x0: 0, y0: 0, x1: WIDTH, y1: HEIGHT }
+    s.area = .Some(area)
+    let (bx, by) = bar(s, area)
+    let x = bx + TOOLBAR_PAD + X_SEP1 + SEP_W / 2
+    let y = by + TOOLBAR_PAD + ROW2_Y + BTN_H / 2
+    act(mut s, .Number)
+    change(mut s, .Down { x, y })
+    change(mut s, .Up { x, y })
+    assert s.history.marks.is_empty() && s.gesture == .Ignore
+    change(mut s, .Down { x: bx + 2, y, clicks: 2 })
+    change(mut s, .Up { x: bx + 2, y })
+    assert s.output.is_none()
+    act(mut s, .Eyedropper)
+    s.snap_frame = .Some(frame_for_test())
+    change(mut s, .Move { x, y })
+    change(mut s, .Down { x, y })
+    assert s.eyedropper_pt.is_none() && s.pending_copy_text.is_none()
+    change(mut s, .Move { x: bx - 1, y })
+    assert s.eyedropper_pt.is_some()
+}
+
+test "Cmd+P pins a selection without stealing plain P or committing a text draft" {
+    provide { ui.desktop.Host.Memory } {
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        let s = editor()
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        w.input_with(mut s, .Key { key: .Char { ch: 112 }, mods: ui.Mods { cmd: true } }, editor_draw, dispatch)
+        assert s.output.is_none()
+        drag_in(mut w, mut s, 40.0, 40.0, 480.0, 220.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        w.input_with(mut s, .Key { key: .Char { ch: 112 } }, editor_draw, dispatch)
+        assert s.tool == .Pencil
+        act(mut s, .Text)
+        drag_in(mut w, mut s, 100.0, 100.0, 100.0, 100.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        w.input_with(mut s, .Key { key: .Char { ch: 112 }, mods: ui.Mods { cmd: true } }, editor_draw, dispatch)
+        assert s.typing && !s.confirm && s.pending_output.is_none()
+        w.input_with(mut s, .Key { key: .Escape }, editor_draw, dispatch)
+        assert !s.typing && s.output.is_none()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        w.input_with(mut s, .Key { key: .Char { ch: 112 }, mods: ui.Mods { cmd: true } }, editor_draw, dispatch)
+        assert s.gesture == .Ignore && s.edit_mode == .None
+        assert s.output == .Some(.Pin)
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
+}
+
+test "right-edge text stays at the click and survives native pin, failed copy and retry" {
+    provide { ui.desktop.Host.Memory, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
+        let s = editor()
+        let area = capture.Box { x0: 600, y0: 100, x1: 715, y1: 200 }
+        s.area = .Some(area)
+        s.snap_frame = .Some(pinclip.RgbaImage { width: 1440, height: 880, pixels: pin.test_image(1440, 880, 84) })
+        act(mut s, .Text)
+        change(mut s, .Down { x: 660, y: 140 })
+        s.field.value = "中文"
+        assert commit_text_data(mut s)
+        let m = s.history.marks[0]
+        assert m.x0 == 1320 && m.y0 == 280
+        act(mut s, .Pin)
+        let .Some(panel) = finish_editor(s, -720.0, 20.0)? else { assert false; return }
+        assert panel.origin_x == -120.0 && panel.origin_y == 260.0 && panel.scale == 0.5
+        assert panel.px_w == 230 && panel.px_h == 200
+        let red = false
+        for y in 80u64..120u64 {
+            for x in 120u64..200u64 {
+                let i = (y * panel.px_w + x) * 4
+                if panel.rgba[i] == 255 && panel.rgba[i + 1] == 0 { red = true }
+            }
+        }
+        assert red && ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+        act(mut s, .Copy)
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "write" }))
+        assert (try finish_editor(s, 0.0, 0.0)) is .Err(.WriteFailed { .. })
+        assert s.area == .Some(area) && s.history.marks.len() == 1
+        assert finish_editor(s, 0.0, 0.0)?.is_none()
+        let .Some(img) = pinclip.read_image()? else { assert false; return }
+        assert img.pixels == panel.rgba
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
+    }
+}
+
+test "toolbar cancel closes in one click even with a selected mark" {
+    let s = editor()
+    s.area = .Some(capture.Box { x0: 40, y0: 40, x1: 480, y1: 240 })
+    change(mut s, .Down { x: 70, y: 70 })
+    change(mut s, .Up { x: 110, y: 110 })
+    act(mut s, .Select)
+    s.selected = edit.mark_id(s.history, 0)
+    assert s.selected.is_some()
+    let .Some(b) = s.area else { assert false; return }
+    let .Some((x, y, _, _)) = action_bounds(s, b, .Cancel) else { assert false; return }
+    change(mut s, .Down { x, y })
+    change(mut s, .Up { x, y })
+    assert s.output == .Some(.Cancel)
 }

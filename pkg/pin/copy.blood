@@ -13,15 +13,16 @@ pub fn flush_copy(mut s: State) needs { ui.desktop.Host } fails { pinclip.Error 
 }
 
 /// Same as `flush_copy`, encoding via macOS ImageIO + mmap staging to avoid large malloc retention.
-pub fn flush_copy_native(mut s: State) needs { ui.desktop.Host, pinclip.PngNative } fails { pinclip.Error } {
-    let .Some(id) = s.pending_copy else { return }
+pub fn flush_copy_native(mut s: State) -> bool needs { ui.desktop.Host, pinclip.PngNative } fails { pinclip.Error } {
+    let .Some(id) = s.pending_copy else { return false }
     s.pending_copy = .None
     for p in s.panels {
         if p.id == id {
             pinclip.copy_rgba_png_native(p.rgba.view_of(), p.px_w.to_u32(), p.px_h.to_u32())?
-            return
+            return true
         }
     }
+    false
 }
 
 pub fn read_panel() -> Option<Panel> needs { ui.desktop.Host } fails { pinclip.Error } {

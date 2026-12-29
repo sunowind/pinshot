@@ -166,24 +166,7 @@ pub fn screen() -> Option<Screen> needs { std.sys.Stdio, ScreenNative } {
         return .None
     }
 
-    let win_count: u32 = ScreenNative.window_count(handle)
-    let windows: Vec<WindowRect> = Vec.with_capacity(win_count.to_u64())
-    let row: Vec<i64> = Vec.filled<i64>(5u64, 0i64)
-    let wi: u32 = 0u32
-    while wi < win_count {
-        let ok: i32 = {
-            let dst = row.slice_mut(0u64, 5u64)
-            ScreenNative.window_get(handle, wi, mut dst)
-        }
-        if ok == 1i32 && row[2u64] > row[0u64] && row[3u64] > row[1u64] {
-            windows.push(WindowRect {
-                area: Box { x0: row[0u64], y0: row[1u64], x1: row[2u64], y1: row[3u64] },
-                layer: row[4u64].to_i32(),
-            })
-        }
-        wi += 1u32
-    }
-
+    let windows = read_windows(handle)
     .Some(Screen {
         frame: pinclip.RgbaImage {
             width: pixel_width

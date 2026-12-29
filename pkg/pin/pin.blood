@@ -131,16 +131,27 @@ pub fn panel_height(s: State, id: u64) -> f32 {
     }
 }
 
-pub fn clamp_scale(scale: f32) -> f32 {
-    if scale < MIN_SCALE { MIN_SCALE } else if scale > MAX_SCALE { MAX_SCALE } else { scale }
-}
-
-fn reset_initial_scale(mut p: Panel) {
-    let .Some(target) = p.initial_scale else { return }
+fn scale_around_center(mut p: Panel, target: f32) {
     let delta = (p.scale - target) / 2.0
     p.origin_x += p.px_w.to_f32() * delta
     p.origin_y += p.px_h.to_f32() * delta
     p.scale = target
+    // Keep a simultaneous drag relative to the new origin.
+    if p.dragging {
+        p.drag_start_x += p.px_w.to_f32() * delta
+        p.drag_start_y += p.px_h.to_f32() * delta
+    }
+}
+
+fn zoom(mut p: Panel, dy: f32) {
+    if dy == 0.0 { return }
+    let initial = p.initial_scale ?? p.scale
+    p.initial_scale = .Some(initial)
+    // Wheel notches are 40 pt. Trackpad and pinch events can be smaller.
+    let step = std.num.clamp(dy, -40.0, 40.0)
+    let next = if step < 0.0 { p.scale * (1.0 - step * 0.0025) } else { p.scale / (1.0 + step * 0.0025) }
+    // A large clipboard image may already fit below the usual zoom floor.
+    scale_around_center(mut p, std.num.clamp(next, std.num.min(MIN_SCALE, initial), MAX_SCALE))
 }
 
 fn context_action(id: u64, pick: i32) -> Option<Msg> {
@@ -161,7 +172,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
         let h = s.panels[i].px_h.to_f32() * s.panels[i].scale
         let ox = s.panels[i].origin_x
         let oy = s.panels[i].origin_y
-        sh.window_with(id, "Pinshot test panel ${id}", ui.app.WindowSpec {
+        sh.window_with(id, "Pinshot · 贴图 ${id}", ui.app.WindowSpec {
             kind: .FloatingPanel {
                 size: ui.Size { w, h }
                 origin: .Some(ui.app.Point.new(ox, oy))
@@ -179,8 +190,8 @@ pub fn draw_panel(id: u64, s: State, mut v: ui.View<Msg>) {
         .Some(i) => i
         .None => return
     }
-    let dw = panel_width(s, id)
-    let dh = panel_height(s, id)
+    let dw = s.panels[ix].px_w.to_f32() * s.panels[ix].scale
+    let dh = s.panels[ix].px_h.to_f32() * s.panels[ix].scale
     let bg = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(22u8, 24u8, 30u8, 1.0))
         border_w: 1.0
@@ -247,7 +258,11 @@ pub fn update_state(mut s: State, move msg: Msg, pointer_x: f32, pointer_y: f32)
             }
         }
         .ResetScale { id } => {
-            if find_panel(s, id) is .Some(ix) { reset_initial_scale(mut s.panels[ix]) }
+            if find_panel(s, id) is .Some(ix) {
+                if s.panels[ix].initial_scale is .Some(target) {
+                    scale_around_center(mut s.panels[ix], target)
+                }
+            }
         }
         .OpenMenu { id } => {
             if find_panel(s, id) is .Some(_) {
@@ -255,26 +270,7 @@ pub fn update_state(mut s: State, move msg: Msg, pointer_x: f32, pointer_y: f32)
             }
         }
         .Zoom { id, dy } => {
-            match find_panel(s, id) {
-                .Some(ix) => {
-                    if dy != 0.0 {
-                        if s.panels[ix].initial_scale.is_none() {
-                            s.panels[ix].initial_scale = .Some(s.panels[ix].scale)
-                        }
-                        // One discrete wheel notch is 40 pt; trackpad and pinch deltas scale
-                        // proportionally so both feel continuous instead of stepping.
-                        let step = std.num.clamp(dy, -40.0, 40.0)
-                        let cur = s.panels[ix].scale
-                        let next = if step < 0.0 {
-                            cur * (1.0 - step * 0.0025)
-                        } else {
-                            cur / (1.0 + step * 0.0025)
-                        }
-                        s.panels[ix].scale = clamp_scale(next)
-                    }
-                }
-                .None => ()
-            }
+            if find_panel(s, id) is .Some(ix) { zoom(mut s.panels[ix], dy) }
         }
         .DragStart { id } => {
             match find_panel(s, id) {

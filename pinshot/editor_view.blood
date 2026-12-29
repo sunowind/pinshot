@@ -13,7 +13,6 @@ const COLOR_W: i64 = 44
 const SIZE_W: i64 = 64
 const ACT_W: i64 = 36
 const SEP_W: i64 = 11
-const COPY_W: i64 = 94
 const TOOL_CONTENT_W: i64 = TOOL_COLS * BTN_W + (TOOL_COLS - 1) * BTN_GAP
 const ROW2_Y: i64 = BTN_H + ROW_GAP
 const X_COLOR: i64 = 0
@@ -25,8 +24,8 @@ const X_SEP2: i64 = X_REDO + ACT_W + ACT_GAP
 const X_CANCEL: i64 = X_SEP2 + SEP_W + ACT_GAP
 const X_SAVE: i64 = X_CANCEL + ACT_W + ACT_GAP
 const X_PIN: i64 = X_SAVE + ACT_W + ACT_GAP
-const X_COPY: i64 = X_PIN + ACT_W + ACT_GAP
-const ROW2_W: i64 = X_COPY + COPY_W
+const OUTPUT_W: i64 = (TOOL_CONTENT_W - X_PIN - ACT_GAP) / 2
+const X_COPY: i64 = X_PIN + OUTPUT_W + ACT_GAP
 const BAR_W: i64 = TOOL_CONTENT_W + TOOLBAR_PAD * 2
 const BAR_H: i64 = ROW2_Y + BTN_H + TOOLBAR_PAD * 2
 const ED_CELL: i64 = 12
@@ -128,7 +127,7 @@ fn action_w(action: Action) -> i64 {
     match action {
         .Color => COLOR_W
         .Size => SIZE_W
-        .Copy => COPY_W
+        .Pin | .Copy => OUTPUT_W
         _ => ACT_W
     }
 }
@@ -146,19 +145,31 @@ fn action_bounds(s: Editor, b: capture.Box, action: Action) -> Option<(i64, i64,
     .Some((ox + lx, oy + ROW2_Y, action_w(action), BTN_H))
 }
 
+// Blank space on the toolbar still consumes input. Compute placement once
+// per pointer event, even when the selection spans multiple displays.
+fn toolbar_hit(s: Editor, x: i64, y: i64) -> (bool, Option<Action>) {
+    let .Some(b) = s.area else { return (false, .None) }
+    let (bx, by) = toolbar_virtual_origin(s, b)
+    if x < bx || x >= bx + BAR_W || y < by || y >= by + BAR_H { return (false, .None) }
+    let lx = x - bx - TOOLBAR_PAD
+    let ly = y - by - TOOLBAR_PAD
+    if ly >= 0 && ly < BTN_H && lx >= 0 && lx < TOOL_CONTENT_W {
+        if lx % (BTN_W + BTN_GAP) < BTN_W {
+            return (true, .Some(tool_at_col(lx / (BTN_W + BTN_GAP))))
+        }
+    } else if ly >= ROW2_Y && ly < ROW2_Y + BTN_H {
+        for col in 0i64..ACT_COLS {
+            let action = act_at_col(col)
+            let left = action_x(action)
+            if lx >= left && lx < left + action_w(action) { return (true, .Some(action)) }
+        }
+    }
+    (true, .None)
+}
+
 fn button_at(s: Editor, x: i64, y: i64) -> Option<Action> {
-    let .Some(b) = s.area else { return .None }
-    for col in 0i64..TOOL_COLS {
-        let action = tool_at_col(col)
-        let .Some((bx, by, bw, bh)) = action_bounds(s, b, action) else { continue }
-        if x >= bx && x < bx + bw && y >= by && y < by + bh { return .Some(action) }
-    }
-    for col in 0i64..ACT_COLS {
-        let action = act_at_col(col)
-        let .Some((bx, by, bw, bh)) = action_bounds(s, b, action) else { continue }
-        if x >= bx && x < bx + bw && y >= by && y < by + bh { return .Some(action) }
-    }
-    .None
+    let (_, action) = toolbar_hit(s, x, y)
+    action
 }
 
 fn fill(mut c: ui.canvas.Ctx, x: i64, y: i64, r: i64, b: i64, ink: ui.Color) {
@@ -497,7 +508,15 @@ fn text_preview(s: Editor, mut v: ui.View<Input>, b: capture.Box, m: edit.Mark, 
     }
 }
 
-fn shortcuts(mut v: ui.View<Input>) {
+fn shortcuts(s: Editor, mut v: ui.View<Input>) {
+    if s.typing {
+        v.key(.Escape, ui.Mods {}, .Discard)
+        v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
+        v.key(.Enter, ui.Mods {}, .Confirm)
+        return
+    }
+    if s.area.is_none() { v.key(.Tab, ui.Mods {}, .CycleSnap) }
+    v.key(.Char { ch: 112 }, ui.Mods { cmd: true }, .Run { action: .Pin })
     v.key(.Escape, ui.Mods {}, .Run { action: .Cancel })
     v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
     v.key(.Enter, ui.Mods {}, .Run { action: .Copy })
@@ -625,7 +644,7 @@ fn tooltip_label(s: Editor, action: Action) -> str {
         .Redo => "重做 (⇧⌘Z)"
         .Cancel => "取消 (Esc)"
         .Save => "保存 (⌘S)"
-        .Pin => "置顶贴图"
+        .Pin => "置顶 (⌘P)"
         .Copy => "复制 (⌘C)"
     }
 }
@@ -649,7 +668,7 @@ priv fn button_style(mut v: ui.View<Input>, s: Editor, action: Action, primary: 
             border: .Some(ui.Color.srgb(147, 197, 253, 0.45)),
         })
     }
-    if action == .Color || action == .Size {
+    if action == .Color || action == .Size || action == .Pin {
         let bg = if hovered { ui.Color.srgb(255, 255, 255, 0.15) } else { ui.Color.srgb(255, 255, 255, 0.07) }
         let rim = if hovered { ui.Color.srgb(255, 255, 255, 0.22) } else { ui.Color.srgb(255, 255, 255, 0.1) }
         return v.style(ui.Style {
@@ -712,13 +731,13 @@ fn action_button(s: Editor, mut v: ui.View<Input>, col: i64, action: Action) {
     let censor_active = action == .Color && censor_opt.is_some()
     let censor_mode = censor_opt ?? s.censor_mode
     v.stack("act-$col", ui.Box { h: .Fill, pad: ui.Insets { left: lx.to_f32(), top: ROW2_Y.to_f32() } }) { mut v =>
-        if action == .Copy {
+        if action == .Copy || action == .Pin {
             let text_style = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 12.0 } })
             v.row("chip", ui.Box { style, w: .Fixed { pt: lw.to_f32() }, h: .Fixed { pt: BTN_H.to_f32() }, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
                 v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
                     draw_toolbar_icon(mut c, action, ink, swatch, false, s.censor_mode)
                 }
-                v.text("label", "复制", text_style)
+                v.text("label", if action == .Pin { "置顶" } else { "复制" }, text_style)
             }
         } else if action == .Size {
             let (_, size_label) = option_labels(s)
@@ -747,7 +766,7 @@ fn draw_toolbar(s: Editor, mut v: ui.View<Input>, x: i64, y: i64) {
         shadow_blur: 18.0,
         shadow_dy: 6.0,
         shadow_alpha: 0.42,
-        pad: ui.Insets.all(6.0),
+        pad: ui.Insets.all(TOOLBAR_PAD.to_f32()),
     })
     v.stack("toolbar", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
         v.stack("glass", ui.Box { style: glass_style, w: .Fixed { pt: BAR_W.to_f32() }, h: .Fixed { pt: BAR_H.to_f32() } }) { mut v =>
@@ -781,17 +800,17 @@ fn tooltip_pill(mut v: ui.View<Input>, label: str, x: i64, y: i64, w: i64, h: i6
     }
 }
 
+fn hud_axis(pointer: i64, extent: i64, size: i64) -> i64 {
+    let margin: i64 = 8
+    let gap: i64 = 18
+    let limit = std.num.max(margin, extent - size - margin)
+    let start = if pointer + gap > limit { pointer - gap - size } else { pointer + gap }
+    std.num.clamp(start, margin, limit)
+}
+
 fn eyedropper_hud_rect(s: Editor, pt: edit.Point) -> capture.Box {
-    let margin: i64 = 4
-    let gap: i64 = 16
-    let max_x: i64 = std.num.max(margin, s.width - ED_CARD_W - margin)
-    let max_y: i64 = std.num.max(margin, s.height - ED_CARD_H - margin)
-    let mut_x: i64 = pt.x + gap
-    if mut_x > max_x { mut_x = pt.x - gap - ED_CARD_W }
-    let x: i64 = std.num.clamp(mut_x, margin, max_x)
-    let mut_y: i64 = pt.y + gap
-    if mut_y > max_y { mut_y = pt.y - gap - ED_CARD_H }
-    let y: i64 = std.num.clamp(mut_y, margin, max_y)
+    let x = hud_axis(pt.x, s.width, ED_CARD_W)
+    let y = hud_axis(pt.y, s.height, ED_CARD_H)
     capture.Box { x0: x, y0: y, x1: x + ED_CARD_W, y1: y + ED_CARD_H }
 }
 
@@ -953,16 +972,7 @@ fn eyedropper_hud(s: Editor, mut v: ui.View<Input>, pt: edit.Point, col: edit.Rg
 }
 
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
-    if s.typing {
-        v.key(.Escape, ui.Mods {}, .Discard)
-        v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
-        v.key(.Enter, ui.Mods {}, .Confirm)
-    } else {
-        shortcuts(mut v)
-        if s.area.is_none() {
-            v.key(.Tab, ui.Mods {}, .CycleSnap)
-        }
-    }
+    shortcuts(s, mut v)
     let size = ui.Size { w: s.width.to_f32(), h: s.height.to_f32() }
     let dark = ui.Color.srgb(24, 30, 44, 0.96)
     v.stack("editor", ui.Box { h: .Fill }) { mut v =>
@@ -1113,16 +1123,7 @@ fn find_overlay_preview(s: Editor, window_id: u64, b: capture.Box) -> Option<Ove
 }
 
 fn editor_draw_overlay(layout: MultiScreenLayout, ov: DisplayOverlay, s: Editor, mut v: ui.View<Input>) {
-    if s.typing {
-        v.key(.Escape, ui.Mods {}, .Discard)
-        v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
-        v.key(.Enter, ui.Mods {}, .Confirm)
-    } else {
-        shortcuts(mut v)
-        if s.area.is_none() {
-            v.key(.Tab, ui.Mods {}, .CycleSnap)
-        }
-    }
+    shortcuts(s, mut v)
     let sw = ov.info.width
     let sh = ov.info.height
     let ox = ov.virtual_box.x0

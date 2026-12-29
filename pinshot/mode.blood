@@ -14,7 +14,6 @@ struct ShellState {
     clipboard_spec: i32 = hotkey.DEFAULT_CLIPBOARD_SPEC
     quit_requested: bool = false
     relaunch_requested: bool = false
-    fullscreen_capture: bool = false
     delay_deadline_ns: u64 = 0
     tray_active: bool = false
     prefs: desktop_ui.Prefs = desktop_ui.default_prefs()

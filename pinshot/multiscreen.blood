@@ -344,20 +344,8 @@ priv fn ms_eyedropper_hud_placement(layout: MultiScreenLayout, vx: i64, vy: i64,
     }
     let overlay = layout.overlays[index]
     let (lx, ly) = ms_virtual_to_window_local(overlay, vx, vy)
-    let margin: i64 = 8
-    let gap: i64 = 18
-    let max_x = std.num.max(margin, overlay.info.width - card_w - margin)
-    let max_y = std.num.max(margin, overlay.info.height - card_h - margin)
-    let mut_x: i64 = lx + gap
-    if mut_x > max_x {
-        mut_x = lx - gap - card_w
-    }
-    let x = std.num.clamp(mut_x, margin, max_x)
-    let mut_y: i64 = ly + gap
-    if mut_y > max_y {
-        mut_y = ly - gap - card_h
-    }
-    let y = std.num.clamp(mut_y, margin, max_y)
+    let x = hud_axis(lx, overlay.info.width, card_w)
+    let y = hud_axis(ly, overlay.info.height, card_h)
     .Some(OverlayPlacement {
         overlay_index: index
         window_id: overlay.window_id
@@ -389,10 +377,6 @@ priv fn ms_display_fullscreen_box(layout: MultiScreenLayout, overlay_index: u64)
     .Some(layout.overlays[overlay_index].virtual_box)
 }
 
-// Public entry points delegate to private implementations. Sibling tests
-// exercise the implementations directly so binary-package `unwired_export`
-// stays quiet until the editor wires these entry points into production.
-
 /// Validates displays, requires integer 1x/2x backing scales, and constructs
 /// one top-left virtual overlay per display.
 pub fn build_multiscreen_layout(displays: [capture.DisplayInfo]) -> Option<MultiScreenLayout> {
@@ -421,22 +405,10 @@ pub fn project_box_to_overlay(overlay: DisplayOverlay, area: capture.Box) -> Opt
     ms_project_box_to_overlay(overlay, area)
 }
 
-/// Returns the overlay index containing the virtual point, or `.None` in a hole.
-pub fn overlay_index_at_virtual_point(layout: MultiScreenLayout, vx: i64, vy: i64) -> Option<u64> {
-    ms_overlay_index_at_virtual_point(layout, vx, vy)
-}
-
 /// Returns the containing overlay, or the nearest overlay by Manhattan distance
 /// in dead-corner holes. Ties keep the earlier overlay index.
 pub fn nearest_overlay_index_for_virtual_point(layout: MultiScreenLayout, vx: i64, vy: i64) -> Option<u64> {
     ms_nearest_overlay_index_for_virtual_point(layout, vx, vy)
-}
-
-/// Picks the overlay that should host a selection: the screen containing the
-/// selection's bottom-right point, or the screen with the largest intersection
-/// area when that point falls in a hole. Ties keep the earlier overlay index.
-pub fn best_overlay_for_area(layout: MultiScreenLayout, area: capture.Box) -> Option<u64> {
-    ms_best_overlay_for_area(layout, area)
 }
 
 /// Places the toolbar in local overlay coordinates following the same priority

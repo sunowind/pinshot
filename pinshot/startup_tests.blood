@@ -223,3 +223,45 @@ test "should_run_shell selects persistent Shell for standalone modes and ephemer
     assert !should_run_shell(.Command, saved_standalone)
     assert !should_run_shell(.Worker { idle_ms: 20000i32 }, saved_standalone)
 }
+
+test "quick save failure is distinct from dialog cancellation and the selection can be retried" {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, pinclip.PngNative, std.sys.MemFs() } {
+        let s = editor()
+        let area = capture.Box { x0: 4, y0: 4, x1: 20, y1: 20 }
+        s.area = .Some(area)
+        s.quick_save = true
+        let frame = frame_for_test()
+        desktop_ui.MemoryCtrl.set_quick_save_ok(false)
+        act(mut s, .Save)
+        assert (try save_selection(frame, mut s)) is .Err(.WriteFailed { .. })
+        assert s.output.is_none() && s.area == .Some(area)
+        desktop_ui.MemoryCtrl.set_quick_save_ok(true)
+        act(mut s, .Save)
+        assert save_selection(frame, mut s)?
+        assert desktop_ui.MemoryCtrl.quick_save_count() == 2
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
+}
+
+test "queued fullscreen capture keeps its mode across clipboard and repeated capture requests" {
+    assert worker_action(launch.WORKER_CMD_OPEN_SETTINGS).is_none()
+    assert desktop_action(desktop_ui.EVENT_CAPTURE_DELAY_3).is_none()
+    assert worker_action(launch.WORKER_CMD_CAPTURE) == .Some(.Capture)
+    assert worker_action(launch.WORKER_CMD_PIN_CLIPBOARD) == .Some(.PinClipboard)
+    assert desktop_action(desktop_ui.EVENT_CAPTURE) == .Some(.Capture)
+    assert desktop_action(desktop_ui.EVENT_CLIPBOARD) == .Some(.PinClipboard)
+    let .Some(full) = worker_action(launch.WORKER_CMD_CAPTURE_FULLSCREEN) else { assert false; return }
+    assert full == .CaptureFullscreen && desktop_action(desktop_ui.EVENT_CAPTURE_FULLSCREEN) == .Some(full)
+    let q = launch.new(.Command)
+    assert admit(mut q, 2)
+    assert launch.submit(mut q, full) is .Queued { .. }
+    assert admit(mut q, 2)
+    assert launch.complete(mut q, 1) is .Next { request: launch.Request { id: 2, kind: .CaptureFullscreen } }
+    assert launch.submit(mut q, .Capture) is .Reused { id: 2 }
+    assert q.active == .Some(launch.Request { id: 2, kind: .CaptureFullscreen })
+    assert launch.complete(mut q, 2) is .Next { request: launch.Request { id: 3, kind: .PinClipboard } }
+    assert launch.complete(mut q, 3) == .Idle
+    assert admit(mut q, 1)
+    assert launch.submit(mut q, full) is .Reused { id: 4 }
+    assert q.active == .Some(launch.Request { id: 4, kind: .Capture })
+}

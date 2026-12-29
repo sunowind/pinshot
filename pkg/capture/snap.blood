@@ -26,13 +26,17 @@ pub enum SnapMode {
     Off
 }
 
+priv fn window_contains(b: Box, x: i64, y: i64) -> bool {
+    x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1
+}
+
 /// Returns all unique visible window rectangles containing `(x, y)` in front-to-back Z-order.
 pub fn window_candidates_at(windows: [WindowRect], x: i64, y: i64) -> Vec<Box> {
     let out: Vec<Box> = Vec.new()
     let i: u64 = 0u64
     while i < windows.len() {
         let b: Box = windows[i].area
-        if b.x1 > b.x0 && b.y1 > b.y0 && x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1 {
+        if window_contains(b, x, y) {
             let dup: bool = false
             let j: u64 = 0u64
             while j < out.len() {
@@ -53,6 +57,13 @@ pub fn window_candidates_at(windows: [WindowRect], x: i64, y: i64) -> Vec<Box> {
 
 /// Returns the hovered window rectangle at `(x, y)` for the given Tab cycle `depth`.
 pub fn window_hit(windows: [WindowRect], x: i64, y: i64, depth: u64) -> Option<Box> {
+    // Ordinary pointer motion only needs the frontmost hit. Tab needs the full list.
+    if depth == 0u64 {
+        for window in windows {
+            if window_contains(window.area, x, y) { return .Some(window.area) }
+        }
+        return .None
+    }
     let cands: Vec<Box> = window_candidates_at(windows, x, y)
     if cands.is_empty() {
         return .None

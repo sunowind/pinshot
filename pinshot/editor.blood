@@ -147,7 +147,6 @@ struct Editor {
     pressed: Option<Action> = .None
     hovered: Option<Action> = .None
     last_click_mark: Option<u64> = .None
-    redo_steps: u64 = 0
     output: Option<Action> = .None
     failed: bool = false
     history: edit.History
@@ -162,7 +161,8 @@ fn has_native_source(s: Editor) -> bool {
 }
 
 fn sync_multiscreen_scale(mut s: Editor) {
-    if !s.history.marks.is_empty() { return }
+    // Undo/redo entries retain their original pixel coordinates even with no visible marks.
+    if !s.history.marks.is_empty() || edit.can_redo(s.history) || edit.can_undo(s.history) { return }
     let .Some(b) = s.area else { return }
     if s.screens is .Some(set) {
         if capture.output_scale_for_native_area(set, b) is .Some(sc) {
@@ -476,13 +476,11 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
             let updated = edit.Mark { kind: next_kind, param: next_param, ..m }
             if edit.update_at(mut s.history, idx, updated) {
                 s.rev += 1
-                s.redo_steps = 0
             }
         } else if kind == .Solid {
             let updated = edit.Mark { ink: next_ink(m.ink), ..m }
             if edit.update_at(mut s.history, idx, updated) {
                 s.rev += 1
-                s.redo_steps = 0
             }
         } else {
             let mode = if kind == .Pixelate { CensorMode.Pixelate } else { CensorMode.Blur }
@@ -494,7 +492,6 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
             let updated = edit.Mark { param: censor_param(mode, next_lv, s.scale), ..m }
             if edit.update_at(mut s.history, idx, updated) {
                 s.rev += 1
-                s.redo_steps = 0
             }
         }
         return true
@@ -505,7 +502,6 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
         let updated = edit.Mark { param: highlight_alpha(next), ..m }
         if edit.update_at(mut s.history, idx, updated) {
             s.rev += 1
-            s.redo_steps = 0
             s.highlight_level = next
         }
         return true
@@ -515,7 +511,6 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
             let updated = edit.Mark { ink: next_ink(m.ink), ..m }
             if edit.update_at(mut s.history, idx, updated) {
                 s.rev += 1
-                s.redo_steps = 0
             }
             return true
         }
@@ -523,7 +518,6 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
         let updated = edit.Mark { param: loupe_mag_value(next), ..m }
         if edit.update_at(mut s.history, idx, updated) {
             s.rev += 1
-            s.redo_steps = 0
             s.loupe_mag = next
         }
         return true
@@ -539,7 +533,6 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
     }
     if edit.update_at(mut s.history, idx, updated) {
         s.rev += 1
-        s.redo_steps = 0
     }
     true
 }
@@ -623,7 +616,6 @@ fn commit_freeform(mut s: Editor) {
     let passes: u32 = if s.tool == .Pencil { 2u32 } else { 1u32 }
     if edit.add_freeform(mut s.history, pts.view_of(), kind, thickness, s.style.ink, passes) {
         s.rev += 1
-        s.redo_steps = 0
         s.last_click_mark = if single_point && !s.history.marks.is_empty() {
             edit.mark_id(s.history, s.history.marks.len() - 1u64)
         } else { .None }
@@ -695,14 +687,12 @@ fn act(mut s: Editor, action: Action) {
         .Undo => {
             if edit.undo(mut s.history) {
                 s.rev += 1
-                s.redo_steps += 1
             }
             sync_selected(mut s)
         }
         .Redo => {
             if edit.redo(mut s.history) {
                 s.rev += 1
-                if s.redo_steps > 0 { s.redo_steps -= 1 }
             }
             sync_selected(mut s)
         }
@@ -768,7 +758,6 @@ fn change(mut s: Editor, input: Input) {
             if selected_index(s) is .Some(idx) {
                 if edit.delete_at(mut s.history, idx) {
                     s.rev += 1
-                    s.redo_steps = 0
                 }
                 s.selected = .None
             }
@@ -781,7 +770,6 @@ fn change(mut s: Editor, input: Input) {
                 let moved = edit.translate_mark(s.history.marks[idx], dx * k, dy * k, s.width * k, s.height * k)
                 if edit.update_at(mut s.history, idx, moved) {
                     s.rev += 1
-                    s.redo_steps = 0
                 }
             }
         }
@@ -804,8 +792,10 @@ fn change(mut s: Editor, input: Input) {
             s.shift = shift
             s.opt = opt
             s.failed = false
-            s.pressed = button_at(s, x, y)
-            if s.pressed.is_some() {
+            let (on_toolbar, button) = toolbar_hit(s, x, y)
+            s.pressed = button
+            if on_toolbar {
+                if s.tool == .Eyedropper { clear_eyedropper_sample(mut s) }
                 s.last_click_mark = .None
                 s.hovered = s.pressed
                 return
@@ -892,8 +882,7 @@ fn change(mut s: Editor, input: Input) {
                 }
                 s.selected = .None
                 if s.tool == .Text {
-                    s.start_x = std.num.max(0i64, std.num.min(x, s.width - 150))
-                    s.start_y = std.num.max(0i64, std.num.min(y, s.height - 48))
+                    // Only the input field needs edge clearance. Keep the ink at the click.
                     s.gesture = .Ignore
                     s.typing = true
                     return
@@ -903,7 +892,6 @@ fn change(mut s: Editor, input: Input) {
                     let t = (stroke(s.style) * k).to_u32()
                     if edit.add(mut s.history, edit.mark_number(px, py, t, s.style.ink, n)) {
                         s.rev += 1
-                        s.redo_steps = 0
                         if !s.history.marks.is_empty() {
                             s.last_click_mark = edit.mark_id(s.history, s.history.marks.len() - 1u64)
                         }
@@ -966,9 +954,10 @@ fn change(mut s: Editor, input: Input) {
                 return
             }
             if s.area.is_some() {
-                s.hovered = button_at(s, x, y)
+                let (on_toolbar, button) = toolbar_hit(s, x, y)
+                s.hovered = button
                 if s.tool == .Eyedropper {
-                    if s.hovered.is_none() {
+                    if !on_toolbar {
                         update_eyedropper_at(mut s, x, y)
                     } else {
                         clear_eyedropper_sample(mut s)
@@ -983,8 +972,12 @@ fn change(mut s: Editor, input: Input) {
             s.opt = opt
             if s.pressed is .Some(action) {
                 s.pressed = .None
-                if button_at(s, x, y) == .Some(action) { act(mut s, action) }
-                s.hovered = if s.area.is_some() { button_at(s, x, y) } else { .None }
+                s.hovered = button_at(s, x, y)
+                if s.hovered == .Some(action) {
+                    // The cancel button exits immediately. Escape first deselects a mark.
+                    if action == .Cancel { s.selected = .None }
+                    act(mut s, action)
+                }
                 return
             }
             if s.edit_mode != .None {
@@ -998,7 +991,6 @@ fn change(mut s: Editor, input: Input) {
                     if edit.find_id(s.history, target_id) is .Some(idx) {
                         if edit.update_at(mut s.history, idx, next) {
                             s.rev += 1
-                            s.redo_steps = 0
                         }
                     }
                 }
@@ -1022,7 +1014,6 @@ fn change(mut s: Editor, input: Input) {
                     if draw_box_from_endpoints(s) is .Some(b) {
                         if edit.add(mut s.history, mark(s, b)) {
                             s.rev += 1
-                            s.redo_steps = 0
                         }
                     }
                 }
@@ -1331,7 +1322,10 @@ fn write_selection_png(img: pinclip.RgbaImage, quick_save: bool) -> bool
     needs { ui.desktop.Host, std.sys.Fs, desktop_ui.Native, pinclip.PngNative } fails { pinclip.Error } {
     if quick_save {
         let png = pinclip.encode_rgba_png_native(img.pixels.view_of(), img.width, img.height)?
-        return desktop_ui.Native.quick_save_png(png.view_of()) == 1i32
+        if desktop_ui.Native.quick_save_png(png.view_of()) != 1i32 {
+            fail .WriteFailed { message: "failed to save PNG file" }
+        }
+        return true
     }
     pinclip.save_png_native(img.pixels.view_of(), img.width, img.height)?
 }
@@ -1448,6 +1442,14 @@ fn release_overlay_previews(mut r: ui.app.Runner<u64, Input>, mut s: Editor) nee
     }
 }
 
+fn upload_overlay_preview(mut r: ui.app.Runner<u64, Input>, window_id: u64, img: pinclip.RgbaImage) -> ui.ImageId needs { ui.WindowHost } {
+    let id = ui.ImageId.none()
+    let _ = r.with_window(window_id, |mut sh| {
+        id = sh.upload_image(img.pixels.view_of(), img.width.to_u64(), img.height.to_u64())
+    })
+    id
+}
+
 fn sync_overlay_previews(mut r: ui.app.Runner<u64, Input>, mut s: Editor) -> bool needs { ui.WindowHost, capture.ScreenNative } {
     if s.gesture != .Ignore || s.edit_mode != .None { return false }
     let .Some(b) = s.area else {
@@ -1481,19 +1483,17 @@ fn sync_overlay_previews(mut r: ui.app.Runner<u64, Input>, mut s: Editor) -> boo
         let vy0 = ov.virtual_box.y0 + local_b.y0
         let vx1 = ov.virtual_box.x0 + local_b.x1
         let vy1 = ov.virtual_box.y0 + local_b.y1
-        let .Some(slice_img) = capture.crop(
-            img,
-            sel_w,
-            sel_h,
-            (vx0 - b.x0).to_f64(),
-            (vy0 - b.y0).to_f64(),
-            (vx1 - b.x0).to_f64(),
-            (vy1 - b.y0).to_f64(),
-        ) else { continue }
-        let id = ui.ImageId.none()
-        let _ = r.with_window(ov.window_id, |mut sh| {
-            id = sh.upload_image(slice_img.pixels.view_of(), slice_img.width.to_u64(), slice_img.height.to_u64())
-        })
+        // Even a single monitor uses the overlay path. Only slice a partial intersection.
+        let id = if vx0 == b.x0 && vy0 == b.y0 && vx1 == b.x1 && vy1 == b.y1 {
+            upload_overlay_preview(mut r, ov.window_id, img)
+        } else {
+            let .Some(slice_img) = capture.crop(
+                img, sel_w, sel_h,
+                (vx0 - b.x0).to_f64(), (vy0 - b.y0).to_f64(),
+                (vx1 - b.x0).to_f64(), (vy1 - b.y0).to_f64(),
+            ) else { continue }
+            upload_overlay_preview(mut r, ov.window_id, slice_img)
+        }
         if !id.is_none() {
             s.overlay_previews.push(OverlayPreview {
                 window_id: ov.window_id
@@ -1619,7 +1619,6 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
             }
             if updated {
                 s.rev += 1
-                s.redo_steps = 0
                 r.invalidate_all()
             }
         }
@@ -1633,7 +1632,6 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
             }
             if committed {
                 s.rev += 1
-                s.redo_steps = 0
             }
             if !s.failed {
                 if s.pending_output is .Some(out_act) {
@@ -1673,7 +1671,7 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
                 }
                 r.invalidate_all()
             }
-            if sync_overlay_previews(mut r, mut s) { r.invalidate_all() }
+            if s.output.is_none() && sync_overlay_previews(mut r, mut s) { r.invalidate_all() }
         } else {
             if s.image.is_none() {
                 if s.native_handle != 0u64 {
@@ -1699,7 +1697,9 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
                 r.invalidate_all()
             }
             let prev_changed = false
-            let _ = r.with_window(1, |mut sh| { prev_changed = sync_preview(mut s, mut sh) })
+            if s.output.is_none() {
+                let _ = r.with_window(1, |mut sh| { prev_changed = sync_preview(mut s, mut sh) })
+            }
             if prev_changed { r.invalidate_all() }
         }
         if s.output == .Some(.Save) {

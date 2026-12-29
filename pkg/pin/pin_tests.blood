@@ -430,3 +430,31 @@ test "stale actions for a closed panel never touch a fresh panel" {
     assert s.panels[ix].rgba == pixels
     assert s.pending_copy.is_none() && s.pending_save.is_none() && s.pending_menu.is_none()
 }
+
+test "zoom preserves the pin center and respects a fit smaller than the usual minimum" {
+    let p = pin.new_panel(pin.PANEL_1_ID, 800, 400, 42, 0.0, 0.0)
+    pin.center_image(mut p, ui.Rect.new(-200.0, 0.0, 200.0, 200.0), 2.0)
+    let id = p.id
+    let fit = p.scale
+    assert fit < pin.MIN_SCALE
+    let s = pin.State { panels: [move p], pending_copy: .None }
+    pin.update_state(mut s, .Zoom { id, dy: 40.0 }, 0.0, 0.0)
+    assert s.panels[0].scale <= fit
+    pin.update_state(mut s, .Zoom { id, dy: -40.0 }, 0.0, 0.0)
+    assert near(s.panels[0].scale, fit * 1.1)
+    assert near(s.panels[0].origin_x + pin.panel_width(s, id) / 2.0, -100.0)
+    assert near(s.panels[0].origin_y + pin.panel_height(s, id) / 2.0, 100.0)
+    pin.update_state(mut s, .ResetScale { id }, 0.0, 0.0)
+    assert s.panels[0].scale == fit
+    assert near(s.panels[0].origin_x, -180.0) && near(s.panels[0].origin_y, 60.0)
+}
+
+test "zoom while dragging keeps the drag anchor in sync with the panel center" {
+    let s = pin.initial_state()
+    let id = pin.PANEL_1_ID
+    pin.update_state(mut s, .DragStart { id }, 10.0, 20.0)
+    pin.update_state(mut s, .Zoom { id, dy: -40.0 }, 10.0, 20.0)
+    pin.update_state(mut s, .DragEnd { id }, 30.0, 10.0)
+    assert near(s.panels[0].origin_x + pin.panel_width(s, id) / 2.0, 220.0)
+    assert near(s.panels[0].origin_y + pin.panel_height(s, id) / 2.0, 560.0)
+}
