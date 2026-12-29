@@ -11,7 +11,8 @@
 | `pkg/pin/` | 贴图窗口、交互状态、纹理上传与复制意图 |
 | `pkg/pinclip/` | 剪贴板 PNG 读写、RGBA8 编解码与 PNG 另存为 |
 | `pkg/launch/`、`spikes/launch/` | 跨进程命令、请求排队与退出策略，以及独立联调探针 |
-| `pkg/hotkey/` | Carbon 全局快捷键注册、冲突回退、按键队列与离线模型 |
+| `pkg/hotkey/` | Carbon 全局快捷键注册（支持通用 `KeySpec` 组合键与功能键）、冲突回退、按键队列与离线模型 |
+| `pkg/desktop_ui/` | 状态栏图标与菜单、按需创建的原生设置窗口、非抢焦 Toast 提示与录屏权限引导 |
 | `integrations/tinycast/` | Tinycast 薄适配扩展、固定命令打包与离线验证 |
 | `spikes/focus/` | 原生焦点和内存探针，仅用于验证，不进入 Pinshot.app |
 | `docs/` | 产品、交互、架构与验证记录 |
@@ -25,11 +26,15 @@
 
 ```sh
 scripts/verify.sh      # 门禁：check、lint、test、原生离线检查与原生构建
-scripts/build.sh       # 只构建 build/Pinshot.app
-open -g -n build/Pinshot.app
+scripts/build.sh       # 只构建 build/Pinshot.app（含 AppIcon.icns；可用 PINSHOT_CODESIGN_IDENTITY 指定签名证书）
+open build/Pinshot.app
 ```
 
-首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`，并将内置官方 Blood skill 链接到 `.agents/skills/blood/` 供 coding agent 使用。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，仅使用本地临时签名。未保存独立模式时，应用默认打开两张生成的测试图。可尝试拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
+首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`，并将内置官方 Blood skill 链接到 `.agents/skills/blood/` 供 coding agent 使用。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，默认使用本地临时签名（也可通过 `PINSHOT_CODESIGN_IDENTITY` 指定本机证书以在重编后保留屏幕录制权限）。
+
+直接双击或 `open build/Pinshot.app` 默认进入**独立常驻模式**：在顶部菜单栏显示图标，并自动注册全局快捷键（默认 **`⌘⇧X` 截图**、**`⌘⇧V` 剪贴板贴图**）。点击菜单栏图标可直接截图、贴图剪贴板、打开**快捷键与偏好设置**（支持点击录制任意组合键/功能键、切换独立/仅命令模式、查看录屏权限与开机自启动）或退出应用。剪贴板无图、复制/保存完成、快捷键冲突或缺少录屏权限时均会给出界面提示。
+
+如需查看两张生成测试图的离线演示，请显式运行 `open -g -n build/Pinshot.app --args --demo`。贴图可拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
 
 右键贴图可复制、另存为 PNG、恢复初始显示尺寸或关闭。恢复尺寸以当前贴图中心为准，保留 Retina 或剪贴板图片首次显示时的比例。
 

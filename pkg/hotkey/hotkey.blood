@@ -1,18 +1,23 @@
-/// Releasable macOS global hotkeys fixed to Command+Shift plus an uppercase ASCII letter.
+/// Releasable macOS global hotkeys through Carbon `RegisterEventHotKey`.
 ///
-/// The bridge uses Carbon `RegisterEventHotKey` and an application event handler, so it needs
-/// no keyboard event tap and no Accessibility permission. Calls are for the main UI thread.
+/// A 32-bit `KeySpec` packs `SPEC_VALID`, Carbon modifier bits (`MOD_*`) and a macOS Carbon
+/// virtual key code (`KEYCODE_MASK`). The bridge uses an application event handler, so it
+/// needs no keyboard event tap and no Accessibility permission. Calls are for the main UI
+/// thread.
 namespace hotkey
 
 /// Carbon-backed global hotkey service. Provide at the application root, or use the pure
-/// `Native.Memory` layer in offline tests.
+/// `Stub` layer in offline tests.
 pub extern service Native {
-    /// Registers Command+Shift+`capture` and Command+Shift+`clipboard` (`A`..`Z`, ASCII
-    /// uppercase). Returns 0 on success. Nonzero codes are `ERR_INVALID`, `ERR_DUPLICATE`,
-    /// `ERR_CONFLICT` or `ERR_SETUP`. Re-enabling the active pair is idempotent and keeps
-    /// queued presses. A failed change keeps the previous pair and its registrations. A
-    /// successful change clears presses queued under the old pair.
+    /// Legacy registration of Command+Shift+`capture` and Command+Shift+`clipboard`
+    /// (`A`..`Z`, ASCII uppercase). Returns 0 on success. Nonzero codes are `ERR_INVALID`,
+    /// `ERR_DUPLICATE`, `ERR_CONFLICT` or `ERR_SETUP`. Re-enabling the active pair is
+    /// idempotent and keeps queued presses. A failed change keeps the previous pair and its
+    /// registrations. A successful change clears presses queued under the old pair.
     fn enable(capture: i32, clipboard: i32) -> i32 = "pinshot_hotkey_enable"
+    /// Registers two `KeySpec` combinations. Semantics match `enable`, with validation and
+    /// duplicate checks over full specs rather than letters.
+    fn enable_spec(capture: i32, clipboard: i32) -> i32 = "pinshot_hotkey_enable_spec"
     /// Unregisters both hotkeys, removes the event handler and clears queued presses.
     fn disable() = "pinshot_hotkey_disable"
     /// Non-blocking dequeue. Returns 0 none, 1 capture, 2 clipboard. Key-repeat presses
@@ -22,11 +27,11 @@ pub extern service Native {
 
 /// `Native.enable` succeeded.
 pub const OK: i32 = 0i32
-/// A letter argument was not ASCII `A`..`Z`.
+/// A letter or key specification was invalid.
 pub const ERR_INVALID: i32 = 1i32
-/// Capture and clipboard were assigned the same letter.
+/// Capture and clipboard were assigned the same key combination.
 pub const ERR_DUPLICATE: i32 = 2i32
-/// Another application already owns at least one requested Command+Shift+letter hotkey.
+/// Another application already owns at least one requested hotkey combination.
 pub const ERR_CONFLICT: i32 = 3i32
 /// The Carbon event handler or hotkey registration could not be installed.
 pub const ERR_SETUP: i32 = 4i32
@@ -37,6 +42,26 @@ pub const NONE: i32 = 0i32
 pub const CAPTURE: i32 = 1i32
 /// `Native.poll` returned a clipboard press.
 pub const CLIPBOARD: i32 = 2i32
+
+/// Bit marking a valid `KeySpec`; no key code or modifiers are valid without it.
+pub const SPEC_VALID: i32 = 0x10000i32
+/// Command modifier bit in a `KeySpec`.
+pub const MOD_CMD: i32 = 0x100i32
+/// Shift modifier bit in a `KeySpec`.
+pub const MOD_SHIFT: i32 = 0x200i32
+/// Option modifier bit in a `KeySpec`.
+pub const MOD_OPT: i32 = 0x400i32
+/// Control modifier bit in a `KeySpec`.
+pub const MOD_CTRL: i32 = 0x800i32
+/// All modifier bits in a `KeySpec`.
+pub const MOD_MASK: i32 = 0x0F00i32
+/// Low byte holding the macOS Carbon virtual key code (`0`..`127`).
+pub const KEYCODE_MASK: i32 = 0xFFi32
+
+/// Default capture shortcut: Command+Shift+X (`kVK_ANSI_X = 7`).
+pub const DEFAULT_CAPTURE_SPEC: i32 = 66311i32
+/// Default clipboard shortcut: Command+Shift+V (`kVK_ANSI_V = 9`).
+pub const DEFAULT_CLIPBOARD_SPEC: i32 = 66313i32
 
 /// Maximum pending presses retained before new presses are dropped. Keep in sync with
 /// `PINSHOT_HOTKEY_QUEUE_CAP` in `native.m` and `STUB_QUEUE_CAPACITY` in `stub.blood`.
@@ -66,6 +91,192 @@ pub fn validate(capture: i32, clipboard: i32) -> i32 {
     }
 }
 
+priv fn key_ascii(keycode: i32) -> i32 {
+    if keycode == 0i32 { 65i32 }
+    else if keycode == 1i32 { 83i32 }
+    else if keycode == 2i32 { 68i32 }
+    else if keycode == 3i32 { 70i32 }
+    else if keycode == 4i32 { 72i32 }
+    else if keycode == 5i32 { 71i32 }
+    else if keycode == 6i32 { 90i32 }
+    else if keycode == 7i32 { 88i32 }
+    else if keycode == 8i32 { 67i32 }
+    else if keycode == 9i32 { 86i32 }
+    else if keycode == 11i32 { 66i32 }
+    else if keycode == 12i32 { 81i32 }
+    else if keycode == 13i32 { 87i32 }
+    else if keycode == 14i32 { 69i32 }
+    else if keycode == 15i32 { 82i32 }
+    else if keycode == 16i32 { 89i32 }
+    else if keycode == 17i32 { 84i32 }
+    else if keycode == 18i32 { 49i32 }
+    else if keycode == 19i32 { 50i32 }
+    else if keycode == 20i32 { 51i32 }
+    else if keycode == 21i32 { 52i32 }
+    else if keycode == 22i32 { 54i32 }
+    else if keycode == 23i32 { 53i32 }
+    else if keycode == 25i32 { 57i32 }
+    else if keycode == 26i32 { 55i32 }
+    else if keycode == 28i32 { 56i32 }
+    else if keycode == 29i32 { 48i32 }
+    else if keycode == 31i32 { 79i32 }
+    else if keycode == 32i32 { 85i32 }
+    else if keycode == 34i32 { 73i32 }
+    else if keycode == 35i32 { 80i32 }
+    else if keycode == 37i32 { 76i32 }
+    else if keycode == 38i32 { 74i32 }
+    else if keycode == 40i32 { 75i32 }
+    else if keycode == 45i32 { 78i32 }
+    else if keycode == 46i32 { 77i32 }
+    else { 0i32 }
+}
+
+priv fn is_function_keycode(keycode: i32) -> bool {
+    keycode == 122i32 || keycode == 120i32 || keycode == 99i32 || keycode == 118i32
+        || keycode == 96i32 || keycode == 97i32 || keycode == 98i32 || keycode == 100i32
+        || keycode == 101i32 || keycode == 109i32 || keycode == 103i32 || keycode == 111i32
+}
+
+priv fn is_symbol_keycode(keycode: i32) -> bool {
+    keycode == 27i32 || keycode == 24i32 || keycode == 33i32 || keycode == 30i32
+        || keycode == 42i32 || keycode == 41i32 || keycode == 39i32 || keycode == 43i32
+        || keycode == 47i32 || keycode == 44i32 || keycode == 50i32 || keycode == 49i32
+}
+
+priv fn is_supported_keycode(keycode: i32) -> bool {
+    key_ascii(keycode) != 0i32 || is_function_keycode(keycode) || is_symbol_keycode(keycode)
+}
+
+priv fn keycode_for_letter(letter: i32) -> i32 {
+    if letter == 65i32 { 0i32 }
+    else if letter == 66i32 { 11i32 }
+    else if letter == 67i32 { 8i32 }
+    else if letter == 68i32 { 2i32 }
+    else if letter == 69i32 { 14i32 }
+    else if letter == 70i32 { 3i32 }
+    else if letter == 71i32 { 5i32 }
+    else if letter == 72i32 { 4i32 }
+    else if letter == 73i32 { 34i32 }
+    else if letter == 74i32 { 38i32 }
+    else if letter == 75i32 { 40i32 }
+    else if letter == 76i32 { 37i32 }
+    else if letter == 77i32 { 46i32 }
+    else if letter == 78i32 { 45i32 }
+    else if letter == 79i32 { 31i32 }
+    else if letter == 80i32 { 35i32 }
+    else if letter == 81i32 { 12i32 }
+    else if letter == 82i32 { 15i32 }
+    else if letter == 83i32 { 1i32 }
+    else if letter == 84i32 { 17i32 }
+    else if letter == 85i32 { 32i32 }
+    else if letter == 86i32 { 9i32 }
+    else if letter == 87i32 { 13i32 }
+    else if letter == 88i32 { 7i32 }
+    else if letter == 89i32 { 16i32 }
+    else if letter == 90i32 { 6i32 }
+    else { -1i32 }
+}
+
+priv fn key_label(keycode: i32) -> str {
+    let ascii = key_ascii(keycode)
+    if ascii != 0i32 {
+        return std.text.from_scalar(ascii.to_u32())
+    }
+    if keycode == 122i32 { "F1" }
+    else if keycode == 120i32 { "F2" }
+    else if keycode == 99i32 { "F3" }
+    else if keycode == 118i32 { "F4" }
+    else if keycode == 96i32 { "F5" }
+    else if keycode == 97i32 { "F6" }
+    else if keycode == 98i32 { "F7" }
+    else if keycode == 100i32 { "F8" }
+    else if keycode == 101i32 { "F9" }
+    else if keycode == 109i32 { "F10" }
+    else if keycode == 103i32 { "F11" }
+    else if keycode == 111i32 { "F12" }
+    else if keycode == 27i32 { "-" }
+    else if keycode == 24i32 { "=" }
+    else if keycode == 33i32 { "[" }
+    else if keycode == 30i32 { "]" }
+    else if keycode == 42i32 { "\\" }
+    else if keycode == 41i32 { ";" }
+    else if keycode == 39i32 { "'" }
+    else if keycode == 43i32 { "," }
+    else if keycode == 47i32 { "." }
+    else if keycode == 44i32 { "/" }
+    else if keycode == 50i32 { "`" }
+    else if keycode == 49i32 { "Space" }
+    else { "" }
+}
+
+/// Builds the default Command+Shift+KeySpec for an uppercase ASCII letter, or `0` otherwise.
+pub fn spec_from_letter(letter: i32) -> i32 {
+    if !is_letter(letter) {
+        return 0i32
+    }
+    let keycode = keycode_for_letter(letter)
+    if keycode < 0i32 {
+        return 0i32
+    }
+    SPEC_VALID + MOD_CMD + MOD_SHIFT + keycode
+}
+
+/// True for a well-formed supported `KeySpec`: valid marker, no stray bits, a supported
+/// virtual key code, and a non-Shift modifier unless the key is F1..F12.
+pub fn is_valid_spec(spec: i32) -> bool {
+    if spec < SPEC_VALID || spec >= SPEC_VALID + 4096i32 {
+        return false
+    }
+    let low = spec - SPEC_VALID
+    let keycode = low % 256i32
+    let mods = low - keycode
+    if !is_supported_keycode(keycode) {
+        return false
+    }
+    if is_function_keycode(keycode) {
+        return true
+    }
+    let bits = mods / 256i32
+    bits % 2i32 == 1i32 || (bits / 4i32) % 2i32 == 1i32 || (bits / 8i32) % 2i32 == 1i32
+}
+
+/// Validates two `KeySpec` values. Returns `OK`, `ERR_INVALID` or `ERR_DUPLICATE`.
+pub fn validate_specs(capture: i32, clipboard: i32) -> i32 {
+    if !is_valid_spec(capture) || !is_valid_spec(clipboard) {
+        ERR_INVALID
+    } else if capture == clipboard {
+        ERR_DUPLICATE
+    } else {
+        OK
+    }
+}
+
+/// Human-readable label for a `KeySpec`, e.g. `"⇧⌘X"`, `"⌥A"` or `"F1"`.
+/// Modifiers appear in macOS order `⌃⌥⇧⌘`; invalid specs return `""`.
+pub fn spec_label(spec: i32) -> str {
+    if !is_valid_spec(spec) {
+        return ""
+    }
+    let low = spec - SPEC_VALID
+    let keycode = low % 256i32
+    let bits = low / 256i32
+    let parts: Vec<str> = []
+    if (bits / 8i32) % 2i32 == 1i32 {
+        parts.push("⌃")
+    }
+    if (bits / 4i32) % 2i32 == 1i32 {
+        parts.push("⌥")
+    }
+    if (bits / 2i32) % 2i32 == 1i32 {
+        parts.push("⇧")
+    }
+    if bits % 2i32 == 1i32 {
+        parts.push("⌘")
+    }
+    parts.push(key_label(keycode))
+    std.text.join(parts, "")
+}
+
 /// Decodes a `Native.poll` code into an action. Unknown codes defensively yield `.None`.
 pub fn action_from_poll(code: i32) -> Option<Action> {
     if code == CAPTURE {
@@ -77,7 +288,7 @@ pub fn action_from_poll(code: i32) -> Option<Action> {
     }
 }
 
-/// Validated enable wrapper. Invalid or duplicate pairs are rejected without calling
+/// Validated legacy enable wrapper. Invalid or duplicate pairs are rejected without calling
 /// `Native.enable`, preserving any active hotkeys.
 pub fn enable(capture: i32, clipboard: i32) -> i32 needs { Native } {
     let check = validate(capture, clipboard)
@@ -85,6 +296,16 @@ pub fn enable(capture: i32, clipboard: i32) -> i32 needs { Native } {
         return check
     }
     Native.enable(capture, clipboard)
+}
+
+/// Validated `KeySpec` enable wrapper. Invalid or duplicate specs are rejected without
+/// calling `Native.enable_spec`, preserving any active hotkeys.
+pub fn enable_spec(capture: i32, clipboard: i32) -> i32 needs { Native } {
+    let check = validate_specs(capture, clipboard)
+    if check != OK {
+        return check
+    }
+    Native.enable_spec(capture, clipboard)
 }
 
 /// Releases the global hotkeys and clears queued presses.

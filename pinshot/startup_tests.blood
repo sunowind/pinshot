@@ -2,7 +2,10 @@ namespace pinshot
 
 test "startup distinguishes generated scenes and explicit desktop requests" {
     provide { std.sys.Env.Test } {
+        assert startup() == .Default
+        std.sys.Env.Test.push_arg("--demo")
         assert startup() == .Demo
+        std.sys.Env.Test.clear_args()
         std.sys.Env.Test.push_arg("--edit")
         assert startup() == .Edit
         std.sys.Env.Test.clear_args()
@@ -47,7 +50,7 @@ test "native admission rejects unknown and full commands without losing the edit
 }
 
 test "clipboard command appends and centers only the new pin and preserves clipboard" {
-    provide { ui.desktop.Host.Memory, std.sys.Host } {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, std.sys.Host } {
         let pins = pin.initial_state()
         let center: Option<u64> = .None
         let pixels = pin.test_image(48, 32, 7)
@@ -57,6 +60,17 @@ test "clipboard command appends and centers only the new pin and preserves clipb
         assert center == .Some(pins.panels[2].id)
         assert pins.panels[2].rgba == pixels
         assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().len() == 1
+        assert desktop_ui.MemoryCtrl.toast_history().is_empty()
+    }
+}
+
+test "clipboard command shows toast when clipboard has no image" {
+    provide { ui.desktop.Host.Memory, desktop_ui.Native.Memory, std.sys.Host } {
+        let pins = pin.initial_state()
+        let center: Option<u64> = .None
+        let status = append_clipboard(mut pins, mut center)
+        assert status == 4 && pins.panels.len() == 2 && center.is_none()
+        assert desktop_ui.MemoryCtrl.toast_history() == [desktop_ui.TOAST_NO_CLIPBOARD_IMAGE]
     }
 }
 
@@ -88,4 +102,38 @@ test "saved shortcuts survive command mode and malformed preferences use default
     assert saved_pair(keys) == keys && saved_pair(0 - keys) == keys
     assert !valid_pair(65 * 256 + 65)
     assert saved_pair(0) == saved_pair(-2147483648i32)
+}
+
+test "shell events open settings, trigger capture/clipboard and quit cleanly" {
+    provide { desktop_ui.Native.Memory, std.sys.Host } {
+        let q = launch.new(.Standalone)
+        let shell = ShellState {}
+        desktop_ui.MemoryCtrl.set_screen_permission(1i32)
+        sync_tray(q, mut shell)
+        assert desktop_ui.MemoryCtrl.tray_visible() && shell.tray_active
+        assert desktop_ui.MemoryCtrl.tray_capture_spec() == hotkey.DEFAULT_CAPTURE_SPEC
+        assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == hotkey.DEFAULT_CLIPBOARD_SPEC
+
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_OPEN_SETTINGS)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CLIPBOARD)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_QUIT)
+
+        // Poll events directly via desktop_ui.Native.Memory without touching launch sockets.
+        let ev1 = desktop_ui.Native.poll()
+        assert ev1 == desktop_ui.EVENT_OPEN_SETTINGS
+        desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, 1i32, desktop_ui.Native.has_screen_permission())
+        assert desktop_ui.MemoryCtrl.settings_visible()
+
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE
+        assert admit(mut q, 1)
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_CLIPBOARD
+        assert admit(mut q, 2)
+        assert q.active.is_some() && q.queue.len() == 1
+
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_QUIT
+        desktop_ui.Native.settings_close()
+        desktop_ui.Native.tray_hide()
+        assert !desktop_ui.MemoryCtrl.settings_visible() && !desktop_ui.MemoryCtrl.tray_visible()
+    }
 }

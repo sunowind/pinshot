@@ -1,0 +1,423 @@
+/// Lightweight macOS desktop shell for Pinshot: status bar item, on-demand native
+/// settings window, non-activating toast notifications and screen recording permission
+/// inspection/guidance. Provide `Native.Memory` in offline tests to avoid AppKit.
+namespace desktop_ui
+
+/// KeySpec valid marker bit (bit 16). A KeySpec packs a Carbon virtual key code in
+/// bits 0..7, modifiers in bits 8..11 and this valid marker in bit 16.
+pub const SPEC_VALID: i32 = 0x10000i32
+/// KeySpec Command modifier bit.
+pub const MOD_CMD: i32 = 0x100i32
+/// KeySpec Shift modifier bit.
+pub const MOD_SHIFT: i32 = 0x200i32
+/// KeySpec Option modifier bit.
+pub const MOD_OPT: i32 = 0x400i32
+/// KeySpec Control modifier bit.
+pub const MOD_CTRL: i32 = 0x800i32
+
+/// Default capture shortcut: ⇧⌘X (virtual key code 7).
+pub const DEFAULT_CAPTURE_SPEC: i32 = SPEC_VALID | MOD_CMD | MOD_SHIFT | 7i32
+/// Default clipboard-pin shortcut: ⇧⌘V (virtual key code 9).
+pub const DEFAULT_CLIPBOARD_SPEC: i32 = SPEC_VALID | MOD_CMD | MOD_SHIFT | 9i32
+
+/// `Native.poll` found no pending action.
+pub const EVENT_NONE: i32 = 0i32
+/// Menu item “截取屏幕” was selected.
+pub const EVENT_CAPTURE: i32 = 1i32
+/// Menu item “贴图剪贴板” was selected.
+pub const EVENT_CLIPBOARD: i32 = 2i32
+/// Menu item “快捷键与偏好设置…” was selected.
+pub const EVENT_OPEN_SETTINGS: i32 = 3i32
+/// Menu item “退出 Pinshot” was selected.
+pub const EVENT_QUIT: i32 = 4i32
+/// The settings window confirmed a new shortcut pair; read both pending specs.
+pub const EVENT_APPLY_HOTKEYS: i32 = 5i32
+/// The settings window switched to command / Tinycast mode.
+pub const EVENT_SWITCH_COMMAND: i32 = 6i32
+/// The settings window switched to standalone menu bar mode.
+pub const EVENT_SWITCH_STANDALONE: i32 = 7i32
+
+/// Toast: no image is available on the clipboard.
+pub const TOAST_NO_CLIPBOARD_IMAGE: i32 = 1i32
+/// Toast: image copied to the clipboard.
+pub const TOAST_COPIED: i32 = 2i32
+/// Toast: PNG image saved.
+pub const TOAST_SAVED: i32 = 3i32
+/// Toast: shortcuts updated successfully.
+pub const TOAST_HOTKEYS_UPDATED: i32 = 4i32
+/// Toast: Pinshot is running in the menu bar.
+pub const TOAST_RUNNING_IN_MENUBAR: i32 = 5i32
+/// Toast: shortcut combination conflicts with another application.
+pub const TOAST_HOTKEY_CONFLICT: i32 = 6i32
+/// Toast: screen capture failed.
+pub const TOAST_CAPTURE_FAILED: i32 = 7i32
+/// Toast: clipboard image could not be read.
+pub const TOAST_CLIPBOARD_ERROR: i32 = 8i32
+/// Toast: copying to the clipboard failed.
+pub const TOAST_COPY_FAILED: i32 = 9i32
+/// Toast: saving the image failed.
+pub const TOAST_SAVE_FAILED: i32 = 10i32
+
+/// Settings shortcut error code: no error.
+pub const SETTINGS_ERR_NONE: i32 = 0i32
+/// Settings shortcut error code: invalid shortcut combination.
+pub const SETTINGS_ERR_INVALID: i32 = 1i32
+/// Settings shortcut error code: capture and clipboard shortcuts are identical.
+pub const SETTINGS_ERR_DUPLICATE: i32 = 2i32
+/// Settings shortcut error code: combination conflicts with another application.
+pub const SETTINGS_ERR_CONFLICT: i32 = 3i32
+/// Settings shortcut error code: registration failed.
+pub const SETTINGS_ERR_SETUP: i32 = 4i32
+
+/// AppKit-backed desktop shell interface. Production code uses `Native.Live`
+/// (backed by the `NativeSys` C entry points); offline tests provide `Native.Memory`.
+pub service Native default Native.Live {
+    /// Creates or updates the status bar item. `standalone` is 0 for command mode
+    /// and nonzero for standalone mode; `has_perm` is 0 when screen recording is not
+    /// authorized.
+    fn tray_sync(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32)
+    /// Removes the status bar item and releases its menu.
+    fn tray_hide()
+    /// Non-blocking dequeue of one `EVENT_*` action, or `EVENT_NONE`.
+    fn poll() -> i32
+    /// Capture shortcut pending confirmation after `EVENT_APPLY_HOTKEYS`.
+    fn pending_capture_spec() -> i32
+    /// Clipboard shortcut pending confirmation after `EVENT_APPLY_HOTKEYS`.
+    fn pending_clipboard_spec() -> i32
+    /// Creates the settings window on first use, or updates and raises it.
+    fn settings_open(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32)
+    /// Updates the settings window's red error label: 0 clears, 1 invalid,
+    /// 2 duplicate, 3 conflict, 4 registration failed.
+    fn settings_set_error(code: i32)
+    /// Closes and releases the settings window.
+    fn settings_close()
+    /// Shows a brief non-activating toast for a `TOAST_*` kind.
+    fn toast(kind: i32)
+    /// Read-only screen recording permission check. Never prompts.
+    fn has_screen_permission() -> i32
+    /// Explains the screen recording permission and offers a button to open the
+    /// relevant System Settings privacy page.
+    fn prompt_screen_permission()
+}
+
+/// Low-level AppKit/CoreGraphics/ServiceManagement C ABI backing `Native.Live`.
+/// All calls run on the main UI thread.
+pub extern service NativeSys {
+    fn tray_sync(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) = "pinshot_ui_tray_sync"
+    fn tray_hide() = "pinshot_ui_tray_hide"
+    fn poll() -> i32 = "pinshot_ui_poll"
+    fn pending_capture_spec() -> i32 = "pinshot_ui_pending_capture_spec"
+    fn pending_clipboard_spec() -> i32 = "pinshot_ui_pending_clipboard_spec"
+    fn settings_open(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) = "pinshot_ui_settings_open"
+    fn settings_set_error(code: i32) = "pinshot_ui_settings_set_error"
+    fn settings_close() = "pinshot_ui_settings_close"
+    fn toast(kind: i32) = "pinshot_ui_toast"
+    fn has_screen_permission() -> i32 = "pinshot_ui_has_screen_permission"
+    fn prompt_screen_permission() = "pinshot_ui_prompt_screen_permission"
+}
+
+/// Production macOS layer forwarding to the native Objective-C bridge.
+pub layer Native.Live: Native needs { NativeSys } {
+    fn tray_sync(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) {
+        NativeSys.tray_sync(capture_spec, clipboard_spec, standalone, has_perm)
+    }
+
+    fn tray_hide() {
+        NativeSys.tray_hide()
+    }
+
+    fn poll() -> i32 {
+        NativeSys.poll()
+    }
+
+    fn pending_capture_spec() -> i32 {
+        NativeSys.pending_capture_spec()
+    }
+
+    fn pending_clipboard_spec() -> i32 {
+        NativeSys.pending_clipboard_spec()
+    }
+
+    fn settings_open(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) {
+        NativeSys.settings_open(capture_spec, clipboard_spec, standalone, has_perm)
+    }
+
+    fn settings_set_error(code: i32) {
+        NativeSys.settings_set_error(code)
+    }
+
+    fn settings_close() {
+        NativeSys.settings_close()
+    }
+
+    fn toast(kind: i32) {
+        NativeSys.toast(kind)
+    }
+
+    fn has_screen_permission() -> i32 {
+        NativeSys.has_screen_permission()
+    }
+
+    fn prompt_screen_permission() {
+        NativeSys.prompt_screen_permission()
+    }
+}
+
+priv struct MemoryState {
+    priv events: Vec<i32>,
+    priv toasts: Vec<i32>,
+    priv capture_spec: i32,
+    priv clipboard_spec: i32,
+    priv pending_capture: i32,
+    priv pending_clipboard: i32,
+    priv standalone: i32,
+    priv has_perm: i32,
+    priv tray_visible: bool,
+    priv tray_sync_count: u64,
+    priv tray_hide_count: u64,
+    priv settings_visible: bool,
+    priv settings_open_count: u64,
+    priv settings_close_count: u64,
+    priv settings_error: i32,
+    priv permission_prompts: u64,
+}
+
+priv fn empty_memory_state() -> MemoryState {
+    MemoryState {
+        events: [],
+        toasts: [],
+        capture_spec: DEFAULT_CAPTURE_SPEC,
+        clipboard_spec: DEFAULT_CLIPBOARD_SPEC,
+        pending_capture: DEFAULT_CAPTURE_SPEC,
+        pending_clipboard: DEFAULT_CLIPBOARD_SPEC,
+        standalone: 1i32,
+        has_perm: 0i32,
+        tray_visible: false,
+        tray_sync_count: 0u64,
+        tray_hide_count: 0u64,
+        settings_visible: false,
+        settings_open_count: 0u64,
+        settings_close_count: 0u64,
+        settings_error: 0i32,
+        permission_prompts: 0u64,
+    }
+}
+
+priv fn valid_event(code: i32) -> bool {
+    code >= EVENT_CAPTURE && code <= EVENT_SWITCH_STANDALONE
+}
+
+priv fn valid_toast(kind: i32) -> bool {
+    kind >= TOAST_NO_CLIPBOARD_IMAGE && kind <= TOAST_SAVE_FAILED
+}
+
+/// Inspection and event-injection control paired with `Native.Memory`.
+pub service MemoryCtrl {
+    /// Queues a simulated `EVENT_*` action. `EVENT_NONE` and unknown codes are ignored.
+    fn push_event(code: i32)
+    /// Sets the pending shortcut pair as though recorded in the settings window.
+    fn set_pending_specs(capture_spec: i32, clipboard_spec: i32)
+    /// Sets the permission result returned by `has_screen_permission`.
+    fn set_screen_permission(has_perm: i32)
+    /// Clears all queues, counters and recorded state.
+    fn reset()
+    /// Returns queued events without removing them.
+    fn events() -> Vec<i32>
+    /// Returns all toasts shown in order.
+    fn toast_history() -> Vec<i32>
+    /// True while the status bar item is visible.
+    fn tray_visible() -> bool
+    /// Number of `tray_sync` calls.
+    fn tray_sync_count() -> u64
+    /// Number of `tray_hide` calls.
+    fn tray_hide_count() -> u64
+    /// Last capture shortcut passed to `tray_sync`.
+    fn tray_capture_spec() -> i32
+    /// Last clipboard shortcut passed to `tray_sync`.
+    fn tray_clipboard_spec() -> i32
+    /// Last mode passed to `tray_sync` or `settings_open`.
+    fn standalone() -> i32
+    /// Last permission value passed to `tray_sync` or `settings_open`.
+    fn has_permission() -> i32
+    /// True while the settings window is open.
+    fn settings_visible() -> bool
+    /// Number of `settings_open` calls.
+    fn settings_open_count() -> u64
+    /// Number of `settings_close` calls.
+    fn settings_close_count() -> u64
+    /// Current settings error code.
+    fn settings_error() -> i32
+    /// Number of screen recording permission guidance prompts.
+    fn permission_prompt_count() -> u64
+}
+
+/// Pure in-memory `Native` layer for offline tests. Never touches AppKit, the
+/// menu bar, windows, dialogs or the screen recording authorization system.
+pub layer Native.Memory: Native, MemoryCtrl {
+    let state: Shared<Mutex<MemoryState>> = Shared.new_mutex(empty_memory_state())
+
+    fn tray_sync(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) {
+        state.with_mutex { mut st =>
+            st.capture_spec = capture_spec
+            st.clipboard_spec = clipboard_spec
+            st.pending_capture = capture_spec
+            st.pending_clipboard = clipboard_spec
+            st.standalone = standalone
+            st.has_perm = has_perm
+            st.tray_visible = true
+            st.tray_sync_count += 1u64
+        }
+    }
+
+    fn tray_hide() {
+        state.with_mutex { mut st =>
+            st.tray_visible = false
+            st.tray_hide_count += 1u64
+        }
+    }
+
+    fn poll() -> i32 {
+        state.with_mutex { mut st =>
+            if st.events.is_empty() {
+                EVENT_NONE
+            } else {
+                st.events.try_remove(0) ?? EVENT_NONE
+            }
+        }
+    }
+
+    fn pending_capture_spec() -> i32 {
+        state.with_mutex { mut st => st.pending_capture }
+    }
+
+    fn pending_clipboard_spec() -> i32 {
+        state.with_mutex { mut st => st.pending_clipboard }
+    }
+
+    fn settings_open(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) {
+        state.with_mutex { mut st =>
+            st.capture_spec = capture_spec
+            st.clipboard_spec = clipboard_spec
+            st.pending_capture = capture_spec
+            st.pending_clipboard = clipboard_spec
+            st.standalone = standalone
+            st.has_perm = has_perm
+            st.settings_visible = true
+            st.settings_open_count += 1u64
+            st.settings_error = SETTINGS_ERR_NONE
+        }
+    }
+
+    fn settings_set_error(code: i32) {
+        state.with_mutex { mut st =>
+            if code == SETTINGS_ERR_NONE {
+                st.capture_spec = st.pending_capture
+                st.clipboard_spec = st.pending_clipboard
+            } else {
+                st.pending_capture = st.capture_spec
+                st.pending_clipboard = st.clipboard_spec
+            }
+            st.settings_error = code
+        }
+    }
+
+    fn settings_close() {
+        state.with_mutex { mut st =>
+            st.settings_visible = false
+            st.settings_close_count += 1u64
+        }
+    }
+
+    fn toast(kind: i32) {
+        if !valid_toast(kind) {
+            return
+        }
+        state.with_mutex { mut st => st.toasts.push(kind) }
+    }
+
+    fn has_screen_permission() -> i32 {
+        state.with_mutex { mut st => if st.has_perm != 0i32 { 1i32 } else { 0i32 } }
+    }
+
+    fn prompt_screen_permission() {
+        state.with_mutex { mut st => st.permission_prompts += 1u64 }
+    }
+
+    fn push_event(code: i32) {
+        if !valid_event(code) {
+            return
+        }
+        state.with_mutex { mut st => st.events.push(code) }
+    }
+
+    fn set_pending_specs(capture_spec: i32, clipboard_spec: i32) {
+        state.with_mutex { mut st =>
+            st.pending_capture = capture_spec
+            st.pending_clipboard = clipboard_spec
+        }
+    }
+
+    fn set_screen_permission(has_perm: i32) {
+        state.with_mutex { mut st => st.has_perm = has_perm }
+    }
+
+    fn reset() {
+        state.with_mutex { mut st => st = empty_memory_state() }
+    }
+
+    fn events() -> Vec<i32> {
+        state.with_mutex { mut st => st.events.clone() }
+    }
+
+    fn toast_history() -> Vec<i32> {
+        state.with_mutex { mut st => st.toasts.clone() }
+    }
+
+    fn tray_visible() -> bool {
+        state.with_mutex { mut st => st.tray_visible }
+    }
+
+    fn tray_sync_count() -> u64 {
+        state.with_mutex { mut st => st.tray_sync_count }
+    }
+
+    fn tray_hide_count() -> u64 {
+        state.with_mutex { mut st => st.tray_hide_count }
+    }
+
+    fn tray_capture_spec() -> i32 {
+        state.with_mutex { mut st => st.capture_spec }
+    }
+
+    fn tray_clipboard_spec() -> i32 {
+        state.with_mutex { mut st => st.clipboard_spec }
+    }
+
+    fn standalone() -> i32 {
+        state.with_mutex { mut st => st.standalone }
+    }
+
+    fn has_permission() -> i32 {
+        state.with_mutex { mut st => st.has_perm }
+    }
+
+    fn settings_visible() -> bool {
+        state.with_mutex { mut st => st.settings_visible }
+    }
+
+    fn settings_open_count() -> u64 {
+        state.with_mutex { mut st => st.settings_open_count }
+    }
+
+    fn settings_close_count() -> u64 {
+        state.with_mutex { mut st => st.settings_close_count }
+    }
+
+    fn settings_error() -> i32 {
+        state.with_mutex { mut st => st.settings_error }
+    }
+
+    fn permission_prompt_count() -> u64 {
+        state.with_mutex { mut st => st.permission_prompts }
+    }
+}

@@ -33,20 +33,35 @@ priv fn stub_has(codes: Vec<i32>, code: i32) -> bool {
     false
 }
 
-priv fn stub_letter_blocked(conflicts: Vec<i32>, letter: i32, old_capture: i32, old_clipboard: i32) -> bool {
-    if letter == old_capture || letter == old_clipboard {
+priv fn stub_spec_blocked(conflicts: Vec<i32>, spec: i32, old_capture: i32, old_clipboard: i32) -> bool {
+    if spec == old_capture || spec == old_clipboard {
         return false
     }
-    stub_has(conflicts, letter)
+    stub_has(conflicts, spec)
 }
 
-/// Marks an uppercase letter as owned by another application until cleared.
+priv fn stub_legacy_letter(spec: i32) -> Option<i32> {
+    let letter: i32 = 65i32
+    while letter <= 90i32 {
+        if spec_from_letter(letter) == spec {
+            return .Some(letter)
+        }
+        letter += 1i32
+    }
+    .None
+}
+
+/// Marks an uppercase letter or valid `KeySpec` as owned by another application until cleared.
 pub fn Stub.conflict(mut s: Stub, code: i32) {
-    if !is_letter(code) {
+    let spec = if is_letter(code) {
+        spec_from_letter(code)
+    } else if is_valid_spec(code) {
+        code
+    } else {
         return
     }
-    if !stub_has(s.conflicts, code) {
-        s.conflicts.push(code)
+    if !stub_has(s.conflicts, spec) {
+        s.conflicts.push(spec)
     }
 }
 
@@ -64,9 +79,9 @@ pub fn Stub.set_next_enable_error(mut s: Stub, code: i32) {
     }
 }
 
-/// Mirrors `Native.enable`: validates, applies atomically and keeps the old pair on failure.
-pub fn Stub.enable(mut s: Stub, capture: i32, clipboard: i32) -> i32 {
-    let invalid = validate(capture, clipboard)
+/// Mirrors `Native.enable_spec`: validates, applies atomically and keeps the old pair on failure.
+pub fn Stub.enable_spec(mut s: Stub, capture: i32, clipboard: i32) -> i32 {
+    let invalid = validate_specs(capture, clipboard)
     if invalid != OK {
         return invalid
     }
@@ -82,8 +97,8 @@ pub fn Stub.enable(mut s: Stub, capture: i32, clipboard: i32) -> i32 {
     }
     let old_capture = if s.active { s.capture } else { 0i32 }
     let old_clipboard = if s.active { s.clipboard } else { 0i32 }
-    if stub_letter_blocked(s.conflicts, capture, old_capture, old_clipboard)
-        || stub_letter_blocked(s.conflicts, clipboard, old_capture, old_clipboard) {
+    if stub_spec_blocked(s.conflicts, capture, old_capture, old_clipboard)
+        || stub_spec_blocked(s.conflicts, clipboard, old_capture, old_clipboard) {
         return ERR_CONFLICT
     }
     s.active = true
@@ -94,6 +109,17 @@ pub fn Stub.enable(mut s: Stub, capture: i32, clipboard: i32) -> i32 {
     s.clipboard_pressed = false
     s.change_calls += 1u64
     OK
+}
+
+/// Mirrors legacy `Native.enable`: validates letters, converts to default specs and applies.
+pub fn Stub.enable(mut s: Stub, capture: i32, clipboard: i32) -> i32 {
+    let invalid = validate(capture, clipboard)
+    if invalid != OK {
+        return invalid
+    }
+    let capture_spec = spec_from_letter(capture)
+    let clipboard_spec = spec_from_letter(clipboard)
+    s.enable_spec(capture_spec, clipboard_spec)
 }
 
 /// Mirrors `Native.disable`: releases configuration and clears queued presses.
@@ -147,13 +173,24 @@ pub fn Stub.release_clipboard(mut s: Stub) {
     s.clipboard_pressed = false
 }
 
-/// Active capture letter, or `.None` while disabled.
+/// Legacy active capture letter for the default Command+Shift pair, or `.None` while disabled
+/// or while a non-legacy `KeySpec` is active.
 pub fn Stub.active_capture(s: Stub) -> Option<i32> {
+    if s.active { stub_legacy_letter(s.capture) } else { .None }
+}
+
+/// Legacy active clipboard letter for the default Command+Shift pair, or `.None`.
+pub fn Stub.active_clipboard(s: Stub) -> Option<i32> {
+    if s.active { stub_legacy_letter(s.clipboard) } else { .None }
+}
+
+/// Active capture `KeySpec`, or `.None` while disabled.
+pub fn Stub.active_capture_spec(s: Stub) -> Option<i32> {
     if s.active { .Some(s.capture) } else { .None }
 }
 
-/// Active clipboard letter, or `.None` while disabled.
-pub fn Stub.active_clipboard(s: Stub) -> Option<i32> {
+/// Active clipboard `KeySpec`, or `.None` while disabled.
+pub fn Stub.active_clipboard_spec(s: Stub) -> Option<i32> {
     if s.active { .Some(s.clipboard) } else { .None }
 }
 

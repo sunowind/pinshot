@@ -3,12 +3,13 @@
 #include <stdint.h>
 #include <string.h>
 
-// Releasable Command+Shift+letter global hotkeys for Pinshot.
+// Releasable macOS global hotkeys for Pinshot.
 //
+// A 32-bit KeySpec packs a validity marker, Carbon modifier bits and a macOS virtual key code.
 // Registration goes through Carbon's RegisterEventHotKey and the application event target, so
 // no keyboard event tap, Input Monitoring permission, or Accessibility permission is involved.
-// Nothing registers at load time: only an explicit pinshot_hotkey_enable() call touches Carbon.
-// All three entry points run on the main thread (the UI event loop).
+// Nothing registers at load time: only an explicit pinshot_hotkey_enable*() call touches
+// Carbon. All entry points run on the main thread (the UI event loop).
 
 #define PINSHOT_HOTKEY_SIGNATURE ((UInt32)0x50534854u) // 'PSHT'
 #define PINSHOT_HOTKEY_QUEUE_CAP 32u
@@ -23,8 +24,16 @@
 #define PINSHOT_HOTKEY_CAPTURE 1
 #define PINSHOT_HOTKEY_CLIPBOARD 2
 
+#define PINSHOT_HOTKEY_SPEC_VALID 0x10000
+#define PINSHOT_HOTKEY_MOD_CMD 0x100
+#define PINSHOT_HOTKEY_MOD_SHIFT 0x200
+#define PINSHOT_HOTKEY_MOD_OPT 0x400
+#define PINSHOT_HOTKEY_MOD_CTRL 0x800
+#define PINSHOT_HOTKEY_MOD_MASK 0x0F00
+#define PINSHOT_HOTKEY_KEYCODE_MASK 0xFF
+
 typedef struct PinshotHotkeyRegistration {
-    int32_t letter; // 0 when unused
+    int32_t spec; // 0 when unused; valid specs always carry SPEC_VALID
     EventHotKeyRef ref;
     int32_t pressed;
 } PinshotHotkeyRegistration;
@@ -33,8 +42,8 @@ static struct {
     EventHandlerRef handler;
     int handler_installed;
     int active;
-    int32_t capture_letter;
-    int32_t clipboard_letter;
+    int32_t capture_spec;
+    int32_t clipboard_spec;
     PinshotHotkeyRegistration regs[2];
     int32_t queue[PINSHOT_HOTKEY_QUEUE_CAP];
     size_t queue_head;
@@ -78,16 +87,132 @@ static int pinshot_is_letter(int32_t code) {
     return code >= 'A' && code <= 'Z';
 }
 
-static int32_t pinshot_action_for(int32_t letter) {
+static int pinshot_is_function_keycode(int32_t keycode) {
+    switch (keycode) {
+        case kVK_F1:
+        case kVK_F2:
+        case kVK_F3:
+        case kVK_F4:
+        case kVK_F5:
+        case kVK_F6:
+        case kVK_F7:
+        case kVK_F8:
+        case kVK_F9:
+        case kVK_F10:
+        case kVK_F11:
+        case kVK_F12:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int pinshot_is_supported_keycode(int32_t keycode) {
+    switch (keycode) {
+        case kVK_ANSI_A:
+        case kVK_ANSI_B:
+        case kVK_ANSI_C:
+        case kVK_ANSI_D:
+        case kVK_ANSI_E:
+        case kVK_ANSI_F:
+        case kVK_ANSI_G:
+        case kVK_ANSI_H:
+        case kVK_ANSI_I:
+        case kVK_ANSI_J:
+        case kVK_ANSI_K:
+        case kVK_ANSI_L:
+        case kVK_ANSI_M:
+        case kVK_ANSI_N:
+        case kVK_ANSI_O:
+        case kVK_ANSI_P:
+        case kVK_ANSI_Q:
+        case kVK_ANSI_R:
+        case kVK_ANSI_S:
+        case kVK_ANSI_T:
+        case kVK_ANSI_U:
+        case kVK_ANSI_V:
+        case kVK_ANSI_W:
+        case kVK_ANSI_X:
+        case kVK_ANSI_Y:
+        case kVK_ANSI_Z:
+        case kVK_ANSI_0:
+        case kVK_ANSI_1:
+        case kVK_ANSI_2:
+        case kVK_ANSI_3:
+        case kVK_ANSI_4:
+        case kVK_ANSI_5:
+        case kVK_ANSI_6:
+        case kVK_ANSI_7:
+        case kVK_ANSI_8:
+        case kVK_ANSI_9:
+        case kVK_ANSI_Minus:
+        case kVK_ANSI_Equal:
+        case kVK_ANSI_LeftBracket:
+        case kVK_ANSI_RightBracket:
+        case kVK_ANSI_Backslash:
+        case kVK_ANSI_Semicolon:
+        case kVK_ANSI_Quote:
+        case kVK_ANSI_Comma:
+        case kVK_ANSI_Period:
+        case kVK_ANSI_Slash:
+        case kVK_ANSI_Grave:
+        case kVK_Space:
+        case kVK_F1:
+        case kVK_F2:
+        case kVK_F3:
+        case kVK_F4:
+        case kVK_F5:
+        case kVK_F6:
+        case kVK_F7:
+        case kVK_F8:
+        case kVK_F9:
+        case kVK_F10:
+        case kVK_F11:
+        case kVK_F12:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int pinshot_is_valid_spec(int32_t spec) {
+    if (spec < PINSHOT_HOTKEY_SPEC_VALID
+        || spec >= PINSHOT_HOTKEY_SPEC_VALID + 4096) {
+        return 0;
+    }
+    int32_t low = spec - PINSHOT_HOTKEY_SPEC_VALID;
+    int32_t keycode = low % 256;
+    int32_t mods = low - keycode;
+    if (!pinshot_is_supported_keycode(keycode)) {
+        return 0;
+    }
+    if (pinshot_is_function_keycode(keycode)) {
+        return 1;
+    }
+    return (mods & (PINSHOT_HOTKEY_MOD_CMD | PINSHOT_HOTKEY_MOD_OPT
+                    | PINSHOT_HOTKEY_MOD_CTRL)) != 0;
+}
+
+static UInt32 pinshot_carbon_modifiers(int32_t spec) {
+    int32_t mods = spec & PINSHOT_HOTKEY_MOD_MASK;
+    UInt32 modifiers = 0;
+    if ((mods & PINSHOT_HOTKEY_MOD_CMD) != 0) modifiers |= cmdKey;
+    if ((mods & PINSHOT_HOTKEY_MOD_SHIFT) != 0) modifiers |= shiftKey;
+    if ((mods & PINSHOT_HOTKEY_MOD_OPT) != 0) modifiers |= optionKey;
+    if ((mods & PINSHOT_HOTKEY_MOD_CTRL) != 0) modifiers |= controlKey;
+    return modifiers;
+}
+
+static int32_t pinshot_action_for(int32_t spec) {
     if (!g_hotkey.active) return PINSHOT_HOTKEY_NONE;
-    if (letter == g_hotkey.capture_letter) return PINSHOT_HOTKEY_CAPTURE;
-    if (letter == g_hotkey.clipboard_letter) return PINSHOT_HOTKEY_CLIPBOARD;
+    if (spec == g_hotkey.capture_spec) return PINSHOT_HOTKEY_CAPTURE;
+    if (spec == g_hotkey.clipboard_spec) return PINSHOT_HOTKEY_CLIPBOARD;
     return PINSHOT_HOTKEY_NONE;
 }
 
-static PinshotHotkeyRegistration *pinshot_find_reg(int32_t letter) {
+static PinshotHotkeyRegistration *pinshot_find_reg(int32_t spec) {
     for (size_t i = 0u; i < 2u; i++) {
-        if (g_hotkey.regs[i].letter == letter && g_hotkey.regs[i].ref != NULL) {
+        if (g_hotkey.regs[i].spec == spec && g_hotkey.regs[i].ref != NULL) {
             return &g_hotkey.regs[i];
         }
     }
@@ -96,7 +221,7 @@ static PinshotHotkeyRegistration *pinshot_find_reg(int32_t letter) {
 
 static PinshotHotkeyRegistration *pinshot_free_reg(void) {
     for (size_t i = 0u; i < 2u; i++) {
-        if (g_hotkey.regs[i].letter == 0) {
+        if (g_hotkey.regs[i].spec == 0) {
             return &g_hotkey.regs[i];
         }
     }
@@ -135,8 +260,8 @@ static OSStatus pinshot_hotkey_handler(EventHandlerCallRef call_ref, EventRef ev
     }
     if (hotkey_id.signature != PINSHOT_HOTKEY_SIGNATURE) return eventNotHandledErr;
 
-    int32_t letter = (int32_t)hotkey_id.id;
-    PinshotHotkeyRegistration *reg = pinshot_find_reg(letter);
+    int32_t spec = (int32_t)hotkey_id.id;
+    PinshotHotkeyRegistration *reg = pinshot_find_reg(spec);
     if (!reg) return noErr;
 
     if (kind == kEventHotKeyReleased) {
@@ -144,7 +269,7 @@ static OSStatus pinshot_hotkey_handler(EventHandlerCallRef call_ref, EventRef ev
         return noErr;
     }
 
-    int32_t action = pinshot_action_for(letter);
+    int32_t action = pinshot_action_for(spec);
     if (action == PINSHOT_HOTKEY_NONE) return noErr;
     if (reg->pressed) return noErr;
     reg->pressed = 1;
@@ -181,15 +306,17 @@ static void pinshot_remove_handler(void) {
     g_hotkey.handler_installed = 0;
 }
 
-static int32_t pinshot_register_letter(int32_t letter, EventHotKeyRef *out_ref) {
+static int32_t pinshot_register_spec(int32_t spec, EventHotKeyRef *out_ref) {
     EventHotKeyID hotkey_id;
     hotkey_id.signature = PINSHOT_HOTKEY_SIGNATURE;
-    // The registration id is the letter, independent of its current capture/clipboard role, so
-    // swapping roles can reuse one registration without unregistering and racing other apps.
-    hotkey_id.id = (UInt32)letter;
+    // The registration id is the full KeySpec, independent of its current capture/clipboard
+    // role, so swapping roles can reuse one registration without unregistering and racing
+    // other apps.
+    hotkey_id.id = (UInt32)spec;
     EventHotKeyRef ref = NULL;
-    OSStatus status = RegisterEventHotKey((UInt32)pinshot_key_code(letter),
-                                          (UInt32)(cmdKey | shiftKey),
+    int32_t keycode = spec & PINSHOT_HOTKEY_KEYCODE_MASK;
+    OSStatus status = RegisterEventHotKey((UInt32)keycode,
+                                          pinshot_carbon_modifiers(spec),
                                           hotkey_id,
                                           GetApplicationEventTarget(),
                                           0,
@@ -204,20 +331,17 @@ static int32_t pinshot_register_letter(int32_t letter, EventHotKeyRef *out_ref) 
     return PINSHOT_HOTKEY_OK;
 }
 
-int32_t pinshot_hotkey_enable(int32_t capture, int32_t clipboard) {
-    if (!pinshot_is_letter(capture) || !pinshot_is_letter(clipboard)) {
+int32_t pinshot_hotkey_enable_spec(int32_t capture_spec, int32_t clipboard_spec) {
+    if (!pinshot_is_valid_spec(capture_spec) || !pinshot_is_valid_spec(clipboard_spec)) {
         return PINSHOT_HOTKEY_ERR_INVALID;
     }
-    if (capture == clipboard) {
+    if (capture_spec == clipboard_spec) {
         return PINSHOT_HOTKEY_ERR_DUPLICATE;
-    }
-    if (pinshot_key_code(capture) < 0 || pinshot_key_code(clipboard) < 0) {
-        return PINSHOT_HOTKEY_ERR_INVALID;
     }
 
     // Repeated enable with the already active pair is idempotent and leaves queued presses.
-    if (g_hotkey.active && g_hotkey.capture_letter == capture
-        && g_hotkey.clipboard_letter == clipboard) {
+    if (g_hotkey.active && g_hotkey.capture_spec == capture_spec
+        && g_hotkey.clipboard_spec == clipboard_spec) {
         return PINSHOT_HOTKEY_OK;
     }
 
@@ -228,23 +352,23 @@ int32_t pinshot_hotkey_enable(int32_t capture, int32_t clipboard) {
 
     // Keep old registrations alive until every newly requested key is registered, so a
     // conflict leaves the previous configuration untouched.
-    int32_t new_ref_letters[2] = {0, 0};
+    int32_t new_ref_specs[2] = {0, 0};
     EventHotKeyRef new_refs[2] = {NULL, NULL};
     size_t new_ref_count = 0u;
-    int32_t wanted[2] = {capture, clipboard};
+    int32_t wanted[2] = {capture_spec, clipboard_spec};
     int32_t failed_code = PINSHOT_HOTKEY_OK;
     for (size_t i = 0u; i < 2u; i++) {
-        int32_t letter = wanted[i];
-        if (pinshot_find_reg(letter) != NULL) {
+        int32_t spec = wanted[i];
+        if (pinshot_find_reg(spec) != NULL) {
             continue; // already registered by the old configuration; reuse it
         }
         EventHotKeyRef ref = NULL;
-        int32_t code = pinshot_register_letter(letter, &ref);
+        int32_t code = pinshot_register_spec(spec, &ref);
         if (code != PINSHOT_HOTKEY_OK) {
             failed_code = code;
             break;
         }
-        new_ref_letters[new_ref_count] = letter;
+        new_ref_specs[new_ref_count] = spec;
         new_refs[new_ref_count] = ref;
         new_ref_count += 1u;
     }
@@ -262,8 +386,8 @@ int32_t pinshot_hotkey_enable(int32_t capture, int32_t clipboard) {
     // Release keys that the new pair no longer uses.
     for (size_t i = 0u; i < 2u; i++) {
         PinshotHotkeyRegistration *reg = &g_hotkey.regs[i];
-        if (reg->letter == 0 || reg->ref == NULL) continue;
-        if (reg->letter == capture || reg->letter == clipboard) continue;
+        if (reg->spec == 0 || reg->ref == NULL) continue;
+        if (reg->spec == capture_spec || reg->spec == clipboard_spec) continue;
         (void)UnregisterEventHotKey(reg->ref);
         memset(reg, 0, sizeof(*reg));
     }
@@ -275,18 +399,36 @@ int32_t pinshot_hotkey_enable(int32_t capture, int32_t clipboard) {
             (void)UnregisterEventHotKey(new_refs[i]);
             continue;
         }
-        slot->letter = new_ref_letters[i];
+        slot->spec = new_ref_specs[i];
         slot->ref = new_refs[i];
         slot->pressed = 0;
     }
 
     // A swapped pair keeps each key's registration and pressed state; the handler maps the
-    // letter to its current role when the next event arrives.
+    // spec to its current role when the next event arrives.
     g_hotkey.active = 1;
-    g_hotkey.capture_letter = capture;
-    g_hotkey.clipboard_letter = clipboard;
+    g_hotkey.capture_spec = capture_spec;
+    g_hotkey.clipboard_spec = clipboard_spec;
     pinshot_queue_clear();
     return PINSHOT_HOTKEY_OK;
+}
+
+int32_t pinshot_hotkey_enable(int32_t capture, int32_t clipboard) {
+    if (!pinshot_is_letter(capture) || !pinshot_is_letter(clipboard)) {
+        return PINSHOT_HOTKEY_ERR_INVALID;
+    }
+    if (capture == clipboard) {
+        return PINSHOT_HOTKEY_ERR_DUPLICATE;
+    }
+    int32_t capture_key = pinshot_key_code(capture);
+    int32_t clipboard_key = pinshot_key_code(clipboard);
+    if (capture_key < 0 || clipboard_key < 0) {
+        return PINSHOT_HOTKEY_ERR_INVALID;
+    }
+    int32_t base = PINSHOT_HOTKEY_SPEC_VALID | PINSHOT_HOTKEY_MOD_CMD | PINSHOT_HOTKEY_MOD_SHIFT;
+    int32_t capture_spec = base | (capture_key & PINSHOT_HOTKEY_KEYCODE_MASK);
+    int32_t clipboard_spec = base | (clipboard_key & PINSHOT_HOTKEY_KEYCODE_MASK);
+    return pinshot_hotkey_enable_spec(capture_spec, clipboard_spec);
 }
 
 void pinshot_hotkey_disable(void) {
@@ -300,8 +442,8 @@ void pinshot_hotkey_disable(void) {
     }
     pinshot_remove_handler();
     g_hotkey.active = 0;
-    g_hotkey.capture_letter = 0;
-    g_hotkey.clipboard_letter = 0;
+    g_hotkey.capture_spec = 0;
+    g_hotkey.clipboard_spec = 0;
 }
 
 int32_t pinshot_hotkey_poll(void) {

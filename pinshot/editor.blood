@@ -193,15 +193,16 @@ fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     })
 }
 
-fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, AnnotationNative } {
+fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let w = WIDTH.to_u64() * 2
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
-    edit_frame(frame, editor(), mut q)
+    let shell = ShellState {}
+    edit_frame(frame, editor(), mut q, mut shell)
 }
 
-fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, AnnotationNative } {
+fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     s.style = decode_style(AnnotationNative.load())
     let saved = encode_style(s.style)
     let w = frame.width.to_u64()
@@ -213,7 +214,8 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State) -> 
     r.wake_now()
     while r.next(mut s, editor_shell, { _id, state, mut v => editor_draw(state, mut v) },
         editor_update) {
-        let _ = receive(mut q)
+        let _ = receive_with_shell(mut q, mut shell)
+        if shell.quit_requested { return .None }
         if encode_style(s.style) != saved {
             saved = encode_style(s.style)
             AnnotationNative.save(saved)
@@ -249,11 +251,15 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State) -> 
             let done = save_selection(frame, mut s) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: save failed. Retry or cancel.")
+                    desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
                     s.failed = true
                     false
                 }
             }
-            if done { return .None }
+            if done {
+                desktop_ui.Native.toast(desktop_ui.TOAST_SAVED)
+                return .None
+            }
             let _ = r.with_window(1, |mut sh| {
                 let _ = sh.set_window_level(if s.origin.is_some() { .Status } else { .Floating })
             })
@@ -269,15 +275,18 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State) -> 
                     oy = y
                 }
             })
+            let copying = s.output == .Some(.Copy)
             let result = finish(frame, s, ox, oy) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: export failed. Retry or cancel.")
+                    if copying { desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED) }
                     s.output = .None
                     s.failed = true
                     r.invalidate_all()
                     continue
                 }
             }
+            if copying { desktop_ui.Native.toast(desktop_ui.TOAST_COPIED) }
             return move result
         }
     }
@@ -300,11 +309,12 @@ fn screen_editor(screen: capture.Screen) -> Option<Editor> {
     .Some(move s)
 }
 
-fn edit_screen(screen: capture.Screen, mut q: launch.State) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, AnnotationNative } {
+fn edit_screen(screen: capture.Screen, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let .Some(s) = screen_editor(screen) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
+        desktop_ui.Native.toast(desktop_ui.TOAST_CAPTURE_FAILED)
         return .None
     }
-    edit_frame(screen.frame, move s, mut q)
+    edit_frame(screen.frame, move s, mut q, mut shell)
 }

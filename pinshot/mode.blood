@@ -3,9 +3,21 @@ namespace pinshot
 extern service ModeNative {
     fn load() -> i32 = "pinshot_mode_load"
     fn save(value: i32) = "pinshot_mode_save"
+    fn load_capture_spec() -> i32 = "pinshot_capture_spec_load"
+    fn save_capture_spec(value: i32) = "pinshot_capture_spec_save"
+    fn load_clipboard_spec() -> i32 = "pinshot_clipboard_spec_load"
+    fn save_clipboard_spec(value: i32) = "pinshot_clipboard_spec_save"
 }
 
-// Each pair is two ASCII virtual-key labels. The sign of the preference
+@derive(Copy)
+struct ShellState {
+    capture_spec: i32 = hotkey.DEFAULT_CAPTURE_SPEC
+    clipboard_spec: i32 = hotkey.DEFAULT_CLIPBOARD_SPEC
+    quit_requested: bool = false
+    tray_active: bool = false
+}
+
+// Each legacy pair is two ASCII virtual-key labels. The sign of the preference
 // remembers whether to reactivate the shortcuts on the next launch.
 fn valid_pair(pair: i32) -> bool {
     let a = pair / 256
@@ -26,6 +38,50 @@ fn letter(arg: str) -> i32 {
     ch
 }
 
+fn load_saved_specs() -> (i32, i32) needs { ModeNative } {
+    let cap = ModeNative.load_capture_spec()
+    let clip = ModeNative.load_clipboard_spec()
+    if hotkey.validate_specs(cap, clip) == hotkey.OK {
+        return (cap, clip)
+    }
+    let pair = saved_pair(ModeNative.load())
+    let a = hotkey.spec_from_letter(pair / 256)
+    let b = hotkey.spec_from_letter(pair % 256)
+    if hotkey.validate_specs(a, b) == hotkey.OK {
+        return (a, b)
+    }
+    (hotkey.DEFAULT_CAPTURE_SPEC, hotkey.DEFAULT_CLIPBOARD_SPEC)
+}
+
+fn sync_tray(q: launch.State, mut shell: ShellState) needs { desktop_ui.Native } {
+    if q.mode == .Standalone {
+        let perm = desktop_ui.Native.has_screen_permission()
+        desktop_ui.Native.tray_sync(shell.capture_spec, shell.clipboard_spec, 1i32, perm)
+        shell.tray_active = true
+    } else if shell.tray_active {
+        desktop_ui.Native.tray_hide()
+        shell.tray_active = false
+    }
+}
+
+fn apply_hotkey_specs(mut q: launch.State, mut shell: ShellState, cap: i32, clip: i32) -> i32
+    needs { ModeNative, hotkey.Native, desktop_ui.Native, std.sys.Stdio } {
+    let err = hotkey.enable_spec(cap, clip)
+    if err != hotkey.OK {
+        std.sys.Stdio.eprintln("Pinshot: shortcut registration failed ($err). Choose available shortcuts in Settings.")
+        return err
+    }
+    q.mode = .Standalone
+    shell.capture_spec = cap
+    shell.clipboard_spec = clip
+    ModeNative.save_capture_spec(cap)
+    ModeNative.save_clipboard_spec(clip)
+    let legacy = saved_pair(ModeNative.load())
+    ModeNative.save(legacy)
+    sync_tray(q, mut shell)
+    hotkey.OK
+}
+
 fn switch_mode(mut q: launch.State, code: i32) -> bool
     needs { ModeNative, hotkey.Native, std.sys.Stdio } {
     let saved = saved_pair(ModeNative.load())
@@ -35,13 +91,21 @@ fn switch_mode(mut q: launch.State, code: i32) -> bool
         ModeNative.save(0 - saved)
         return true
     }
-    let pair = if code == 3 { saved } else { code }
-    if !valid_pair(pair) { return false }
-    if hotkey.Native.enable(pair / 256, pair % 256) != 0 {
+    let (cap, clip) = if code == 3 {
+        load_saved_specs()
+    } else if valid_pair(code) {
+        (hotkey.spec_from_letter(code / 256), hotkey.spec_from_letter(code % 256))
+    } else {
+        return false
+    }
+    if hotkey.enable_spec(cap, clip) != hotkey.OK {
         std.sys.Stdio.eprintln("Pinshot: shortcut registration failed. Choose two available keys with --standalone X V.")
         return false
     }
     q.mode = .Standalone
-    ModeNative.save(pair)
+    ModeNative.save_capture_spec(cap)
+    ModeNative.save_clipboard_spec(clip)
+    let legacy = if valid_pair(code) { code } else { saved }
+    ModeNative.save(legacy)
     true
 }

@@ -22,3 +22,22 @@ int32_t pinshot_mode_load(void) {
 void pinshot_mode_save(int32_t value) {
     [NSUserDefaults.standardUserDefaults setInteger:value forKey:modeKey];
 }
+
+static NSString *const captureSpecKey = @"PinshotCaptureSpecV2";
+static NSString *const clipboardSpecKey = @"PinshotClipboardSpecV2";
+
+int32_t pinshot_capture_spec_load(void) {
+    return (int32_t)[NSUserDefaults.standardUserDefaults integerForKey:captureSpecKey];
+}
+
+void pinshot_capture_spec_save(int32_t value) {
+    [NSUserDefaults.standardUserDefaults setInteger:value forKey:captureSpecKey];
+}
+
+int32_t pinshot_clipboard_spec_load(void) {
+    return (int32_t)[NSUserDefaults.standardUserDefaults integerForKey:clipboardSpecKey];
+}
+
+void pinshot_clipboard_spec_save(int32_t value) {
+    [NSUserDefaults.standardUserDefaults setInteger:value forKey:clipboardSpecKey];
+}

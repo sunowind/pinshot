@@ -1,0 +1,234 @@
+/// Offline tests for `pkg/desktop_ui`: contract constants and the pure `Native.Memory`
+/// layer. No test provides or calls the native AppKit service, so no status item, window,
+/// toast, system dialog or screen recording permission check is triggered.
+namespace desktop_ui.tests
+
+priv const NEW_CAPTURE: i32 = desktop_ui.SPEC_VALID | desktop_ui.MOD_CMD | desktop_ui.MOD_OPT | desktop_ui.MOD_SHIFT | 8i32
+priv const NEW_CLIPBOARD: i32 = desktop_ui.SPEC_VALID | desktop_ui.MOD_CMD | desktop_ui.MOD_CTRL | 0i32
+
+test "key spec defaults match the contract encoding" {
+    assert desktop_ui.SPEC_VALID == 0x10000i32
+    assert desktop_ui.MOD_CMD == 0x100i32
+    assert desktop_ui.MOD_SHIFT == 0x200i32
+    assert desktop_ui.MOD_OPT == 0x400i32
+    assert desktop_ui.MOD_CTRL == 0x800i32
+    assert desktop_ui.DEFAULT_CAPTURE_SPEC == 0x10307i32
+    assert desktop_ui.DEFAULT_CLIPBOARD_SPEC == 0x10309i32
+    assert (desktop_ui.DEFAULT_CAPTURE_SPEC & desktop_ui.SPEC_VALID) != 0i32
+    assert (desktop_ui.DEFAULT_CAPTURE_SPEC & 0xFFi32) == 7i32
+    assert (desktop_ui.DEFAULT_CLIPBOARD_SPEC & 0xFFi32) == 9i32
+}
+
+test "event and toast constants match the contract" {
+    assert desktop_ui.EVENT_NONE == 0i32
+    assert desktop_ui.EVENT_CAPTURE == 1i32
+    assert desktop_ui.EVENT_CLIPBOARD == 2i32
+    assert desktop_ui.EVENT_OPEN_SETTINGS == 3i32
+    assert desktop_ui.EVENT_QUIT == 4i32
+    assert desktop_ui.EVENT_APPLY_HOTKEYS == 5i32
+    assert desktop_ui.EVENT_SWITCH_COMMAND == 6i32
+    assert desktop_ui.EVENT_SWITCH_STANDALONE == 7i32
+
+    assert desktop_ui.TOAST_NO_CLIPBOARD_IMAGE == 1i32
+    assert desktop_ui.TOAST_COPIED == 2i32
+    assert desktop_ui.TOAST_SAVED == 3i32
+    assert desktop_ui.TOAST_HOTKEYS_UPDATED == 4i32
+    assert desktop_ui.TOAST_RUNNING_IN_MENUBAR == 5i32
+    assert desktop_ui.TOAST_HOTKEY_CONFLICT == 6i32
+    assert desktop_ui.TOAST_CAPTURE_FAILED == 7i32
+    assert desktop_ui.TOAST_CLIPBOARD_ERROR == 8i32
+    assert desktop_ui.TOAST_COPY_FAILED == 9i32
+    assert desktop_ui.TOAST_SAVE_FAILED == 10i32
+}
+
+test "memory tray sync updates state and hide removes the item" {
+    provide { desktop_ui.Native.Memory } {
+        assert !desktop_ui.MemoryCtrl.tray_visible()
+        desktop_ui.Native.tray_sync(
+            desktop_ui.DEFAULT_CAPTURE_SPEC,
+            desktop_ui.DEFAULT_CLIPBOARD_SPEC,
+            1i32,
+            0i32,
+        )
+        assert desktop_ui.MemoryCtrl.tray_visible()
+        assert desktop_ui.MemoryCtrl.tray_sync_count() == 1u64
+        assert desktop_ui.MemoryCtrl.tray_hide_count() == 0u64
+        assert desktop_ui.MemoryCtrl.tray_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
+        assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
+        assert desktop_ui.MemoryCtrl.standalone() == 1i32
+        assert desktop_ui.MemoryCtrl.has_permission() == 0i32
+        assert desktop_ui.Native.pending_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
+        assert desktop_ui.Native.pending_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
+
+        desktop_ui.Native.tray_sync(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
+        assert desktop_ui.MemoryCtrl.tray_sync_count() == 2u64
+        assert desktop_ui.MemoryCtrl.standalone() == 0i32
+        assert desktop_ui.MemoryCtrl.has_permission() == 1i32
+        assert desktop_ui.MemoryCtrl.tray_capture_spec() == NEW_CAPTURE
+        assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == NEW_CLIPBOARD
+        assert desktop_ui.Native.pending_capture_spec() == NEW_CAPTURE
+        assert desktop_ui.Native.pending_clipboard_spec() == NEW_CLIPBOARD
+
+        desktop_ui.Native.tray_hide()
+        assert !desktop_ui.MemoryCtrl.tray_visible()
+        assert desktop_ui.MemoryCtrl.tray_hide_count() == 1u64
+    }
+}
+
+test "memory poll dequeues valid events in FIFO order and ignores invalid codes" {
+    provide { desktop_ui.Native.Memory } {
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
+
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_OPEN_SETTINGS)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_QUIT)
+        assert desktop_ui.MemoryCtrl.events().len() == 3u64
+
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_OPEN_SETTINGS
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_QUIT
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
+
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_NONE)
+        desktop_ui.MemoryCtrl.push_event(99i32)
+        desktop_ui.MemoryCtrl.push_event(-1i32)
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
+    }
+}
+
+test "memory settings apply flow reverts failed hotkeys and keeps success" {
+    provide { desktop_ui.Native.Memory } {
+        desktop_ui.Native.settings_open(
+            desktop_ui.DEFAULT_CAPTURE_SPEC,
+            desktop_ui.DEFAULT_CLIPBOARD_SPEC,
+            1i32,
+            1i32,
+        )
+        assert desktop_ui.MemoryCtrl.settings_visible()
+        assert desktop_ui.MemoryCtrl.settings_open_count() == 1u64
+        assert desktop_ui.MemoryCtrl.settings_error() == 0i32
+        assert desktop_ui.Native.has_screen_permission() == 1i32
+
+        desktop_ui.MemoryCtrl.set_pending_specs(NEW_CAPTURE, NEW_CLIPBOARD)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_APPLY_HOTKEYS)
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_APPLY_HOTKEYS
+        assert desktop_ui.Native.pending_capture_spec() == NEW_CAPTURE
+        assert desktop_ui.Native.pending_clipboard_spec() == NEW_CLIPBOARD
+
+        // Conflict: show the error and restore the active pair.
+        desktop_ui.Native.settings_set_error(desktop_ui.SETTINGS_ERR_CONFLICT)
+        assert desktop_ui.MemoryCtrl.settings_error() == desktop_ui.SETTINGS_ERR_CONFLICT
+        assert desktop_ui.Native.pending_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
+        assert desktop_ui.Native.pending_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
+
+        // Retry succeeds; clearing the error promotes the pending pair.
+        desktop_ui.MemoryCtrl.set_pending_specs(NEW_CAPTURE, NEW_CLIPBOARD)
+        desktop_ui.Native.settings_set_error(desktop_ui.SETTINGS_ERR_NONE)
+        assert desktop_ui.MemoryCtrl.settings_error() == 0i32
+        assert desktop_ui.Native.pending_capture_spec() == NEW_CAPTURE
+        assert desktop_ui.Native.pending_clipboard_spec() == NEW_CLIPBOARD
+
+        desktop_ui.Native.tray_sync(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
+        assert desktop_ui.MemoryCtrl.tray_capture_spec() == NEW_CAPTURE
+        assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == NEW_CLIPBOARD
+
+        desktop_ui.Native.settings_close()
+        assert !desktop_ui.MemoryCtrl.settings_visible()
+        assert desktop_ui.MemoryCtrl.settings_close_count() == 1u64
+    }
+}
+
+test "memory settings modes queue switch events" {
+    provide { desktop_ui.Native.Memory } {
+        desktop_ui.Native.settings_open(
+            desktop_ui.DEFAULT_CAPTURE_SPEC,
+            desktop_ui.DEFAULT_CLIPBOARD_SPEC,
+            1i32,
+            0i32,
+        )
+        assert desktop_ui.MemoryCtrl.standalone() == 1i32
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_SWITCH_COMMAND)
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_SWITCH_COMMAND
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_SWITCH_STANDALONE)
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_SWITCH_STANDALONE
+    }
+}
+
+test "memory toasts record only supported kinds" {
+    provide { desktop_ui.Native.Memory } {
+        let kinds: Vec<i32> = [
+            desktop_ui.TOAST_NO_CLIPBOARD_IMAGE,
+            desktop_ui.TOAST_COPIED,
+            desktop_ui.TOAST_SAVED,
+            desktop_ui.TOAST_HOTKEYS_UPDATED,
+            desktop_ui.TOAST_RUNNING_IN_MENUBAR,
+            desktop_ui.TOAST_HOTKEY_CONFLICT,
+            desktop_ui.TOAST_CAPTURE_FAILED,
+            desktop_ui.TOAST_CLIPBOARD_ERROR,
+            desktop_ui.TOAST_COPY_FAILED,
+            desktop_ui.TOAST_SAVE_FAILED,
+        ]
+        for kind in kinds {
+            desktop_ui.Native.toast(kind)
+        }
+        let history = desktop_ui.MemoryCtrl.toast_history()
+        assert history.len() == 10u64
+        for i in 0..kinds.len() {
+            assert history[i] == kinds[i]
+        }
+
+        desktop_ui.Native.toast(0i32)
+        desktop_ui.Native.toast(11i32)
+        desktop_ui.Native.toast(-1i32)
+        assert desktop_ui.MemoryCtrl.toast_history().len() == 10u64
+    }
+}
+
+test "memory permission check and prompt stay pure" {
+    provide { desktop_ui.Native.Memory } {
+        desktop_ui.MemoryCtrl.set_screen_permission(0i32)
+        assert desktop_ui.Native.has_screen_permission() == 0i32
+
+        desktop_ui.Native.prompt_screen_permission()
+        assert desktop_ui.MemoryCtrl.permission_prompt_count() == 1u64
+        // The prompt only records guidance; it never grants permission.
+        assert desktop_ui.Native.has_screen_permission() == 0i32
+
+        desktop_ui.MemoryCtrl.set_screen_permission(1i32)
+        assert desktop_ui.Native.has_screen_permission() == 1i32
+
+        desktop_ui.Native.prompt_screen_permission()
+        assert desktop_ui.MemoryCtrl.permission_prompt_count() == 2u64
+    }
+}
+
+test "memory reset clears queues counters and settings" {
+    provide { desktop_ui.Native.Memory } {
+        desktop_ui.Native.tray_sync(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE)
+        desktop_ui.Native.toast(desktop_ui.TOAST_COPIED)
+        desktop_ui.Native.settings_open(NEW_CAPTURE, NEW_CLIPBOARD, 0i32, 1i32)
+        desktop_ui.Native.settings_set_error(desktop_ui.SETTINGS_ERR_DUPLICATE)
+        desktop_ui.Native.prompt_screen_permission()
+        desktop_ui.MemoryCtrl.set_screen_permission(0i32)
+
+        desktop_ui.MemoryCtrl.reset()
+        assert !desktop_ui.MemoryCtrl.tray_visible()
+        assert desktop_ui.MemoryCtrl.tray_sync_count() == 0u64
+        assert desktop_ui.MemoryCtrl.tray_hide_count() == 0u64
+        assert desktop_ui.MemoryCtrl.tray_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
+        assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
+        assert desktop_ui.MemoryCtrl.standalone() == 1i32
+        assert desktop_ui.MemoryCtrl.has_permission() == 0i32
+        assert desktop_ui.MemoryCtrl.events().is_empty()
+        assert desktop_ui.MemoryCtrl.toast_history().is_empty()
+        assert !desktop_ui.MemoryCtrl.settings_visible()
+        assert desktop_ui.MemoryCtrl.settings_open_count() == 0u64
+        assert desktop_ui.MemoryCtrl.settings_close_count() == 0u64
+        assert desktop_ui.MemoryCtrl.settings_error() == 0i32
+        assert desktop_ui.MemoryCtrl.permission_prompt_count() == 0u64
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_NONE
+        assert desktop_ui.Native.pending_capture_spec() == desktop_ui.DEFAULT_CAPTURE_SPEC
+        assert desktop_ui.Native.pending_clipboard_spec() == desktop_ui.DEFAULT_CLIPBOARD_SPEC
+    }
+}

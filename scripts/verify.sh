@@ -19,6 +19,7 @@ spikes/launch/self-test.sh
 scripts/check-launch.sh
 scripts/check-mode-prefs.sh
 pkg/hotkey/check-native-stub.sh
+pkg/desktop_ui/check-native.sh
 scripts/build.sh app
 bin=build/Pinshot.app/Contents/MacOS/Pinshot
 usage=$("$bin" --help 2>&1)

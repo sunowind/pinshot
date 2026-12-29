@@ -10,6 +10,7 @@ case "${1:-app}" in
     focus) target=FocusProbe; entry=focus.main ;;
     *) echo 'usage: scripts/build.sh [app|focus]' >&2; exit 2 ;;
 esac
+identity=${PINSHOT_CODESIGN_IDENTITY:--}
 app="$root/build/$target.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
@@ -17,6 +18,15 @@ mkdir -p "$app/Contents/MacOS"
     blood pkg fetch
     blood --frozen build "$entry" -o "$app/Contents/MacOS/$target"
 )
+if [[ "$target" == Pinshot ]]; then
+    xcrun clang -fobjc-arc -Wall -Wextra -O2 -framework AppKit -framework CoreGraphics \
+        -framework Foundation -framework ImageIO scripts/make-icon.m -o build/make-icon
+    iconset="$root/build/Pinshot.iconset"
+    rm -rf "$iconset"
+    build/make-icon "$iconset"
+    mkdir -p "$app/Contents/Resources"
+    iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+fi
 plist="$app/Contents/Info.plist"
 cp packaging/Info.plist "$plist"
 if [[ "$target" == FocusProbe ]]; then
@@ -25,6 +35,6 @@ if [[ "$target" == FocusProbe ]]; then
     plutil -replace CFBundleIdentifier -string local.pinshot.focus "$plist"
 fi
 plutil -lint "$plist"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" "$app"
 codesign --verify --strict "$app"
 echo "$app"

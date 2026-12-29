@@ -202,3 +202,137 @@ test "stub reconfiguration reuses overlaps, swaps roles and rejects new conflict
     assert s.active_capture() is .Some(D)
     assert s.active_clipboard() is .Some(A)
 }
+
+test "KeySpec constants and encoding match the public contract" {
+    assert hotkey.SPEC_VALID == 65536i32
+    assert hotkey.MOD_CMD == 256i32
+    assert hotkey.MOD_SHIFT == 512i32
+    assert hotkey.MOD_OPT == 1024i32
+    assert hotkey.MOD_CTRL == 2048i32
+    assert hotkey.MOD_MASK == 3840i32
+    assert hotkey.KEYCODE_MASK == 255i32
+
+    assert hotkey.spec_from_letter(A) == 65536i32 + 256i32 + 512i32 + 0i32
+    assert hotkey.spec_from_letter(88i32) == 65536i32 + 256i32 + 512i32 + 7i32
+    assert hotkey.spec_from_letter(86i32) == 65536i32 + 256i32 + 512i32 + 9i32
+    assert hotkey.spec_from_letter(88i32) == hotkey.DEFAULT_CAPTURE_SPEC
+    assert hotkey.spec_from_letter(86i32) == hotkey.DEFAULT_CLIPBOARD_SPEC
+    assert hotkey.spec_from_letter(97i32) == 0i32
+    assert hotkey.spec_from_letter(64i32) == 0i32
+    assert hotkey.spec_from_letter(91i32) == 0i32
+    assert hotkey.spec_from_letter(0i32) == 0i32
+}
+
+test "is_valid_spec enforces marker, supported key codes and modifiers" {
+    let cmd_a = hotkey.SPEC_VALID + hotkey.MOD_CMD + 0i32
+    let opt_ctrl_letter = hotkey.SPEC_VALID + hotkey.MOD_OPT + hotkey.MOD_CTRL + 35i32
+    let cmd_digit = hotkey.SPEC_VALID + hotkey.MOD_CMD + 29i32
+    let cmd_space = hotkey.SPEC_VALID + hotkey.MOD_CMD + 49i32
+    let f1 = hotkey.SPEC_VALID + 122i32
+    let f1_shift = hotkey.SPEC_VALID + hotkey.MOD_SHIFT + 122i32
+    let f12_all = hotkey.SPEC_VALID + hotkey.MOD_MASK + 111i32
+
+    assert hotkey.is_valid_spec(cmd_a)
+    assert hotkey.is_valid_spec(opt_ctrl_letter)
+    assert hotkey.is_valid_spec(cmd_digit)
+    assert hotkey.is_valid_spec(cmd_space)
+    assert hotkey.is_valid_spec(f1)
+    assert hotkey.is_valid_spec(f1_shift)
+    assert hotkey.is_valid_spec(f12_all)
+
+    // Missing marker, negative, stray high bits and unsupported keys are rejected.
+    assert !hotkey.is_valid_spec(hotkey.MOD_CMD + 0i32)
+    assert !hotkey.is_valid_spec(0i32)
+    assert !hotkey.is_valid_spec(-1i32)
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + 4096i32 + hotkey.MOD_CMD)
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + hotkey.MOD_CMD + 127i32)
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + hotkey.MOD_CMD + 105i32)
+
+    // Non-function keys require Cmd, Opt or Ctrl, not Shift alone or no modifier.
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + 0i32)
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + hotkey.MOD_SHIFT + 0i32)
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + 29i32)
+    assert !hotkey.is_valid_spec(hotkey.SPEC_VALID + hotkey.MOD_SHIFT + 29i32)
+}
+
+test "validate_specs classifies invalid and duplicate specs" {
+    assert hotkey.validate_specs(hotkey.DEFAULT_CAPTURE_SPEC, hotkey.DEFAULT_CLIPBOARD_SPEC)
+        == hotkey.OK
+    assert hotkey.validate_specs(0i32, hotkey.DEFAULT_CLIPBOARD_SPEC) == hotkey.ERR_INVALID
+    assert hotkey.validate_specs(hotkey.DEFAULT_CAPTURE_SPEC, 0i32) == hotkey.ERR_INVALID
+    assert hotkey.validate_specs(hotkey.DEFAULT_CAPTURE_SPEC, hotkey.DEFAULT_CAPTURE_SPEC)
+        == hotkey.ERR_DUPLICATE
+    assert hotkey.validate_specs(0i32, 0i32) == hotkey.ERR_INVALID
+}
+
+test "spec_label renders macOS modifier order and key names" {
+    assert hotkey.spec_label(hotkey.DEFAULT_CAPTURE_SPEC) == "⇧⌘X"
+    assert hotkey.spec_label(hotkey.DEFAULT_CLIPBOARD_SPEC) == "⇧⌘V"
+    assert hotkey.spec_label(hotkey.SPEC_VALID + hotkey.MOD_OPT + 0i32) == "⌥A"
+    assert hotkey.spec_label(hotkey.SPEC_VALID + 122i32) == "F1"
+    assert hotkey.spec_label(hotkey.SPEC_VALID + hotkey.MOD_MASK + 111i32) == "⌃⌥⇧⌘F12"
+    assert hotkey.spec_label(hotkey.SPEC_VALID + hotkey.MOD_CMD + 29i32) == "⌘0"
+    assert hotkey.spec_label(hotkey.SPEC_VALID + hotkey.MOD_CMD + 27i32) == "⌘-"
+    assert hotkey.spec_label(hotkey.SPEC_VALID + hotkey.MOD_CMD + 49i32) == "⌘Space"
+    assert hotkey.spec_label(0i32) == ""
+    assert hotkey.spec_label(hotkey.SPEC_VALID + hotkey.MOD_SHIFT + 0i32) == ""
+}
+
+test "stub enable_spec supports defaults, modifiers, F keys and conflicts" {
+    let s = hotkey.Stub.new()
+    let f1 = hotkey.SPEC_VALID + 122i32
+    let opt_a = hotkey.SPEC_VALID + hotkey.MOD_OPT + 0i32
+    let cmd_a = hotkey.SPEC_VALID + hotkey.MOD_CMD + 0i32
+
+    let defaults = hotkey.Stub.new()
+    assert defaults.enable_spec(hotkey.DEFAULT_CAPTURE_SPEC, hotkey.DEFAULT_CLIPBOARD_SPEC)
+        == hotkey.OK
+    assert defaults.active_capture_spec() is .Some(hotkey.DEFAULT_CAPTURE_SPEC)
+    assert defaults.active_clipboard_spec() is .Some(hotkey.DEFAULT_CLIPBOARD_SPEC)
+    assert defaults.active_capture() is .Some(88i32)
+    assert defaults.active_clipboard() is .Some(86i32)
+    assert defaults.enable_calls() == 1u64 && defaults.change_calls() == 1u64
+
+    // Invalid and duplicate specs never consume the one-shot error or enable count.
+    assert s.enable_spec(0i32, f1) == hotkey.ERR_INVALID
+    assert s.enable_spec(f1, f1) == hotkey.ERR_DUPLICATE
+    assert s.enable_calls() == 0u64
+    s.set_next_enable_error(hotkey.ERR_SETUP)
+    assert s.enable_spec(0i32, f1) == hotkey.ERR_INVALID
+    assert s.enable_spec(f1, opt_a) == hotkey.ERR_SETUP
+    assert s.enable_spec(f1, opt_a) == hotkey.OK
+    assert (s.active_capture_spec() ?? -1i32) == f1
+    assert (s.active_clipboard_spec() ?? -1i32) == opt_a
+    assert s.active_capture() is .None
+    assert s.active_clipboard() is .None
+
+    // Idempotent spec enable preserves queued presses.
+    s.press_capture()
+    assert s.enable_spec(f1, opt_a) == hotkey.OK
+    assert s.queued() == 1u64
+    assert s.enable_calls() == 3u64 && s.change_calls() == 1u64
+    assert s.poll() == hotkey.CAPTURE
+    s.release_capture()
+
+    // Conflict rejects a change and keeps the old specs and queued press.
+    s.press_clipboard()
+    s.conflict(cmd_a)
+    assert s.enable_spec(cmd_a, f1) == hotkey.ERR_CONFLICT
+    assert (s.active_capture_spec() ?? -1i32) == f1
+    assert (s.active_clipboard_spec() ?? -1i32) == opt_a
+    assert s.queued() == 1u64
+    assert s.poll() == hotkey.CLIPBOARD
+    s.release_clipboard()
+    s.clear_conflicts()
+
+    // A generic spec swap keeps both active and maps later presses by role.
+    assert s.enable_spec(opt_a, f1) == hotkey.OK
+    assert (s.active_capture_spec() ?? -1i32) == opt_a
+    assert (s.active_clipboard_spec() ?? -1i32) == f1
+    assert s.queued() == 0u64
+    s.press_capture()
+    s.release_capture()
+    s.press_clipboard()
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.CLIPBOARD
+}
