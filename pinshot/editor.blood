@@ -5,7 +5,7 @@ const WIDTH: i64 = 720
 const HEIGHT: i64 = 440
 
 @derive(Copy, Eq)
-enum Action { Rectangle, Arrow, Text, Color, Size, Undo, Redo, Cancel, Pin, Copy }
+enum Action { Rectangle, Arrow, Text, Color, Size, Undo, Redo, Cancel, Save, Pin, Copy }
 
 enum Input {
     Edit(ui.FieldChange)
@@ -154,6 +154,16 @@ fn compose(frame: pinclip.RgbaImage, s: Editor) -> Option<pinclip.RgbaImage> {
     .Some(move img)
 }
 
+fn save_selection(frame: pinclip.RgbaImage, mut s: Editor) -> bool
+    needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
+    s.output = .None
+    s.failed = false
+    s.space = false
+    let result = compose(frame, s)
+    let .Some(img) = move result else { fail .InvalidInput { message: "Invalid selection" } }
+    pinclip.save_png(img.pixels.view_of(), img.width, img.height)?
+}
+
 fn finish(frame: pinclip.RgbaImage, s: Editor, ox: f32, oy: f32) -> Option<pin.Panel>
     needs { ui.desktop.Host } fails { pinclip.Error } {
     if s.output == .Some(.Cancel) { return .None }
@@ -164,6 +174,7 @@ fn finish(frame: pinclip.RgbaImage, s: Editor, ox: f32, oy: f32) -> Option<pin.P
         pinclip.copy_rgba_png(img.pixels.view_of(), img.width, img.height)?
         return .None
     }
+    if s.output != .Some(.Pin) { return .None }
     let p = pin.image_panel(move img)
     p.scale = 1.0 / s.scale.to_f32()
     p.origin_x = ox + b.x0.to_f32()
@@ -182,7 +193,7 @@ fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     })
 }
 
-fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, AnnotationNative } {
+fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, AnnotationNative } {
     let w = WIDTH.to_u64() * 2
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
@@ -190,7 +201,7 @@ fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std
 }
 
 fn edit_frame(frame: pinclip.RgbaImage, move s: Editor) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, AnnotationNative } {
     s.style = decode_style(AnnotationNative.load())
     let saved = encode_style(s.style)
     let w = frame.width.to_u64()
@@ -230,6 +241,23 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor) -> Option<pin.Panel>
                 return .None
             }
             r.invalidate_all()
+        }
+        if s.output == .Some(.Save) {
+            // Keep the modal save panel above the full-screen editor.
+            let _ = r.with_window(1, |mut sh| { let _ = sh.set_window_level(.Normal) })
+            let done = save_selection(frame, mut s) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("Pinshot: save failed. Retry or cancel.")
+                    s.failed = true
+                    false
+                }
+            }
+            if done { return .None }
+            let _ = r.with_window(1, |mut sh| {
+                let _ = sh.set_window_level(if s.origin.is_some() { .Status } else { .Floating })
+            })
+            r.invalidate_all()
+            continue
         }
         if s.output.is_some() {
             let ox: f32 = 0.0
@@ -272,7 +300,7 @@ fn screen_editor(screen: capture.Screen) -> Option<Editor> {
 }
 
 fn edit_screen(screen: capture.Screen) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, AnnotationNative } {
     let .Some(s) = screen_editor(screen) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
         return .None

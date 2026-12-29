@@ -3,7 +3,7 @@ Package {
     name: "pinshot"
     version: "0.1.0"
     entry: "pinshot.main"
-    caps: [.Env, .Stdio]
+    caps: [.Env, .Stdio, .Fs]
     ffi: Ffi {
         symbols: ["pinshot_text_draw", "pinshot_style_load", "pinshot_style_save"]
         macos: Link {

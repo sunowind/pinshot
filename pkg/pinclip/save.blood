@@ -1,0 +1,22 @@
+/// User-confirmed PNG export (`namespace pinclip`): encode RGBA8 pixels and atomically write
+/// the encoded bytes only to the path selected in the system save dialog.
+namespace pinclip
+
+/// Encodes straight RGBA8 pixels as PNG, asks the user where to save it, and atomically
+/// replaces exactly the selected path with the encoded bytes. Returns `false` when the user
+/// cancels and `true` after the atomic write succeeds. No path or image bytes are logged.
+pub fn save_png(pixels: [u8], width: u32, height: u32) -> bool needs { ui.desktop.Host, std.sys.Fs } fails { Error } {
+    let png: Vec<u8> = encode_rgba_png(pixels, width, height)?
+    let opts: ui.desktop.SaveFileOptions = ui.desktop.SaveFileOptions {
+        default_name: .Some("Pinshot.png"),
+        allowed_extensions: ["png"],
+    }
+    let chosen: Option<str> = ui.desktop.save_file(opts) catch {
+        _ => fail .WriteFailed { message: "failed to open PNG save dialog" }
+    }
+    let .Some(path) = move chosen else { return false }
+    std.sys.Fs.write_atomic(path, png) catch {
+        std.sys.IoError { .. } => fail .WriteFailed { message: "failed to write PNG file" }
+    }
+    true
+}

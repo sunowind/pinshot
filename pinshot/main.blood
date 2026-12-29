@@ -16,7 +16,7 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
 }
 
 fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, pin.Native, capture.ScreenNative, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, pin.Native, capture.ScreenNative, AnnotationNative } {
     state.pending_capture = false
     let hosts: Vec<u64> = []
     let next_id: u64 = 1
@@ -35,7 +35,18 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
     }
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native, capture.ScreenNative, AnnotationNative } {
+fn flush_save(mut state: pin.State) needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
+    let .Some(id) = state.pending_save else { return }
+    state.pending_save = .None
+    for p in state.panels {
+        if p.id == id {
+            let _ = pinclip.save_png(p.rgba.view_of(), p.px_w.to_u32(), p.px_h.to_u32())?
+            return
+        }
+    }
+}
+
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, pin.Native, capture.ScreenNative, AnnotationNative } {
     let arg = std.sys.Env.arg(0)
     let from_clipboard = arg == .Some("--clipboard")
     let state = if from_clipboard {
@@ -102,8 +113,16 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             r.invalidate_all()
         }
         sync_pinch(mut r, state)
+        if state.pending_menu.is_some() {
+            pin.choose_menu(mut state, pin.Native.context_menu())
+            r.invalidate_all()
+            r.wake_now()
+        }
         if (try pin.flush_copy(mut state)) is .Err(_) {
             std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
+        }
+        if (try flush_save(mut state)) is .Err(_) {
+            std.sys.Stdio.eprintln("Pinshot: save failed. The panel is still open.")
         }
         if state.pending_capture { capture_again(mut r, mut state) }
     }

@@ -103,3 +103,84 @@ test "double click closes only the hit panel" {
     w.input_with(mut s, .Down { x: 40.0, y: 30.0 }, test_draw, test_on)
     assert s.panels.len() == 1 && s.panels[0].id == pin.PANEL_2_ID
 }
+
+fn near(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) <= 0.001
+}
+
+test "Cmd+S requests save for the focused panel" {
+    let s = pin.initial_state()
+    let w = ui.Scene.open<pin.Msg>(64u64, 160.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 115u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.pending_save == .Some(pin.PANEL_1_ID)
+    assert s.pending_copy.is_none()
+}
+
+test "restore initial display size keeps center for generated and Retina clipboard panels" {
+    let s = pin.initial_state()
+    let id = pin.PANEL_1_ID
+    pin.update_state(mut s, .Zoom { id, dy: -40.0 }, 0.0, 0.0)
+    assert s.panels[0u64].scale > 1.09
+    let cx = s.panels[0u64].origin_x + pin.panel_width(s, id) / 2.0
+    let cy = s.panels[0u64].origin_y + pin.panel_height(s, id) / 2.0
+    pin.update_state(mut s, .ResetScale { id }, 0.0, 0.0)
+    assert s.panels[0u64].scale == 1.0
+    assert near(s.panels[0u64].origin_x + pin.panel_width(s, id) / 2.0, cx)
+    assert near(s.panels[0u64].origin_y + pin.panel_height(s, id) / 2.0, cy)
+
+    let pixels = pin.test_image(160u64, 100u64, 42u8)
+    let img = pinclip.RgbaImage { width: 160u32, height: 100u32, pixels }
+    let p = pin.image_panel(move img)
+    pin.center_image(mut p, ui.Rect.new(-1000.0, 20.0, 1000.0, 800.0), 2.0)
+    assert p.scale == 0.5
+    let s2 = pin.State { panels: [move p], pending_copy: .None }
+    pin.update_state(mut s2, .Zoom { id: pin.PANEL_1_ID, dy: 40.0 }, 0.0, 0.0)
+    assert s2.panels[0u64].scale < 0.5
+    let cx2 = s2.panels[0u64].origin_x + pin.panel_width(s2, pin.PANEL_1_ID) / 2.0
+    let cy2 = s2.panels[0u64].origin_y + pin.panel_height(s2, pin.PANEL_1_ID) / 2.0
+    pin.update_state(mut s2, .ResetScale { id: pin.PANEL_1_ID }, 0.0, 0.0)
+    assert s2.panels[0u64].scale == 0.5
+    assert near(s2.panels[0u64].origin_x + pin.panel_width(s2, pin.PANEL_1_ID) / 2.0, cx2)
+    assert near(s2.panels[0u64].origin_y + pin.panel_height(s2, pin.PANEL_1_ID) / 2.0, cy2)
+}
+
+test "right click opens the pin menu and its actions route copy, save, reset and close" {
+    let s = pin.initial_state()
+    let w = ui.Scene.open<pin.Msg>(128u64, 240.0, 240.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    let click_x: f32 = 40.0
+    let click_y: f32 = 30.0
+    let ax: i32 = (click_x * 16.0).to_i32()
+    let ay: i32 = (click_y * 16.0).to_i32()
+    let ok = ui.engine.dispatch_host_event_with(
+        ui.engine.HostEvent {
+            kind: ui.engine.EV_DOWN
+            mods: 1u32 << ui.engine.BUTTON_SHIFT
+            a: ax
+            b: ay
+            t_ns: 1u64
+        },
+        mut w, mut s, test_draw, test_on
+    )
+    assert ok
+    let id = pin.PANEL_1_ID
+    assert s.pending_menu == .Some(id)
+    pin.choose_menu(mut s, 0)
+    assert s.pending_menu.is_none() && s.panels.len() == 2
+    assert s.pending_copy.is_none() && s.pending_save.is_none()
+    for pick in 1..=4i32 {
+        pin.update_state(mut s, .OpenMenu { id }, 0.0, 0.0)
+        if pick == 3 { pin.update_state(mut s, .Zoom { id, dy: 40.0 }, 0.0, 0.0) }
+        pin.choose_menu(mut s, pick)
+        assert s.pending_menu.is_none()
+        if pick == 1 { assert s.pending_copy == .Some(id) }
+        if pick == 2 { assert s.pending_save == .Some(id) }
+        if pick == 3 { assert s.panels[0].scale == 1.0 }
+    }
+    assert s.panels.len() == 1 && s.panels[0].id == pin.PANEL_2_ID
+}

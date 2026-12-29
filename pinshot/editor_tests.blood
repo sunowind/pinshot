@@ -32,9 +32,9 @@ test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
         w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, editor_draw, dispatch)
         assert s.history.marks.len() == 1
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        let key = ui.Id.root().child("editor").child("button-8").child("chip")
+        let key = ui.Id.root().child("editor").child("button-9").child("chip")
         let .Some(rect) = w.rect_of(key) else { assert false; return }
-        assert rect.x == 372.0 && rect.y == 248.0 && rect.w == 45.0 && rect.h == 34.0
+        assert rect.x == 373.0 && rect.y == 248.0 && rect.w == 40.0 && rect.h == 34.0
         drag_in(mut w, mut s, 390.0, 260.0, 390.0, 260.0)
         assert s.output == .Some(.Pin)
         let result = finish(frame_for_test(), s, -800.0, 50.0)?
@@ -247,4 +247,52 @@ test "style presets round trip, change only future annotations and Escape discar
     change(mut s, .Down { x: 80, y: 80 })
     change(mut s, .Discard)
     assert !s.typing && s.output.is_none() && s.history.marks.len() == 2
+}
+
+test "cancel and failed save preserve annotations for a full resolution retry" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs() } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
+        drag_in(mut w, mut s, 50.0, 60.0, 140.0, 120.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 350.0, 260.0, 350.0, 260.0)
+        assert s.output == .Some(.Save)
+        let frame = frame_for_test()
+        assert !save_selection(frame, mut s)?
+        assert s.output.is_none() && s.history.marks.len() == 1
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "dialog" }))
+        act(mut s, .Save)
+        assert (try save_selection(frame, mut s)) is .Err(_)
+        assert s.output.is_none() && s.history.marks.len() == 1
+        w.input_with(mut s, .Key { key: .Char { ch: 115 }, mods: ui.Mods { cmd: true } }, editor_draw, dispatch)
+        assert s.output == .Some(.Save)
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/result.png"))
+        assert save_selection(frame, mut s)?
+        let img = pinclip.decode_png(std.sys.Fs.read_regular_bounded("/result.png", 4000000)?.view_of())?
+        assert img.width == 800 && img.height == 400
+        assert img.pixels[(40 * 800 + 40) * 4] == 255 && img.pixels[0] == 85
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
+}
+
+test "save targets the requested pin once at original resolution" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs() } {
+        let state = pin.initial_state()
+        state.panels[1].scale = 0.25
+        state.pending_save = .Some(pin.PANEL_2_ID)
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/pin.png"))
+        flush_save(mut state)?
+        flush_save(mut state)?
+        assert state.pending_save.is_none() && state.panels.len() == 2
+        assert ui.desktop.MemoryDesktopCtrl.save_calls().len() == 1
+        let img = pinclip.decode_png(std.sys.Fs.read_regular_bounded("/pin.png", 4000000)?.view_of())?
+        assert img.width.to_u64() == state.panels[1].px_w
+        assert img.height.to_u64() == state.panels[1].px_h
+        assert img.pixels == state.panels[1].rgba
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
 }

@@ -1,0 +1,133 @@
+namespace pinclip.save_tests
+
+priv fn rgba_fixture() -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    pixels.push_bytes([
+        255u8, 0u8, 0u8, 255u8,
+        0u8, 255u8, 0u8, 128u8,
+        0u8, 0u8, 255u8, 0u8,
+        255u8, 255u8, 255u8, 255u8,
+    ])
+    pixels
+}
+
+priv fn expected_save_options() -> ui.desktop.SaveFileOptions {
+    ui.desktop.SaveFileOptions {
+        default_name: .Some("Pinshot.png"),
+        allowed_extensions: ["png"],
+    }
+}
+
+test "save_png atomically writes encoded bytes to the selected path with PNG dialog limits" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        let marker: Vec<u8> = [1u8, 2u8, 3u8]
+        std.sys.Fs.write("/existing.png", marker)?
+
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/Pinshot.png"))
+        let rgba: Vec<u8> = rgba_fixture()
+        assert pinclip.save_png(rgba, 2u32, 2u32)?
+
+        let calls: Vec<ui.desktop.SaveFileOptions> = ui.desktop.MemoryDesktopCtrl.save_calls()
+        assert calls.len() == 1u64
+        assert calls[0u64] == expected_save_options()
+
+        let expected: Vec<u8> = pinclip.encode_rgba_png(rgba, 2u32, 2u32)?
+        let written: Vec<u8> = std.sys.Fs.read("/Pinshot.png")?
+        assert written == expected
+        assert std.sys.Fs.read("/existing.png")? == marker
+    }
+}
+
+test "save_png replaces an existing selected file and leaves sibling paths intact" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/exports")?
+        let old: Vec<u8> = [9u8, 9u8, 9u8, 9u8, 9u8]
+        std.sys.Fs.write("/exports/picture.png", old)?
+        let sibling: Vec<u8> = [4u8, 5u8, 6u8]
+        std.sys.Fs.write("/exports/other.png", sibling)?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/exports/picture.png"))
+
+        let rgba: Vec<u8> = rgba_fixture()
+        assert pinclip.save_png(rgba, 2u32, 2u32)?
+        let expected: Vec<u8> = pinclip.encode_rgba_png(rgba, 2u32, 2u32)?
+        assert std.sys.Fs.read("/exports/picture.png")? == expected
+        assert std.sys.Fs.read("/exports/other.png")? == sibling
+    }
+}
+
+test "save_png writes exactly the selected path without adding an extension" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/exports")?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/exports/custom-name"))
+        let rgba: Vec<u8> = rgba_fixture()
+
+        assert pinclip.save_png(rgba, 2u32, 2u32)?
+        assert std.sys.Fs.exists("/exports/custom-name")?
+        assert !(std.sys.Fs.exists("/exports/custom-name.png")?)
+        assert std.sys.Fs.read("/exports/custom-name")? == pinclip.encode_rgba_png(rgba, 2u32, 2u32)?
+    }
+}
+
+test "save_png cancel returns false without writing or replacing files" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        let marker: Vec<u8> = [7u8, 8u8]
+        std.sys.Fs.write("/Pinshot.png", marker)?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.None)
+        let rgba: Vec<u8> = rgba_fixture()
+
+        assert !(pinclip.save_png(rgba, 2u32, 2u32)?)
+        assert ui.desktop.MemoryDesktopCtrl.save_calls().len() == 1u64
+        assert ui.desktop.MemoryDesktopCtrl.save_calls()[0u64] == expected_save_options()
+        assert std.sys.Fs.read("/Pinshot.png")? == marker
+    }
+}
+
+test "save_png rejects invalid pixels before opening the dialog or writing" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        let rgba: Vec<u8> = rgba_fixture()
+        assert (try pinclip.save_png(rgba, 0u32, 2u32)) is .Err(.InvalidInput { .. })
+        assert (try pinclip.save_png(rgba, 2u32, 1u32)) is .Err(.InvalidInput { .. })
+        assert ui.desktop.MemoryDesktopCtrl.save_calls().is_empty()
+        assert !(std.sys.Fs.exists("/Pinshot.png")?)
+    }
+}
+
+test "save_png maps dialog failure to WriteFailed without writing" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        let marker: Vec<u8> = [3u8, 2u8, 1u8]
+        std.sys.Fs.write("/keep.png", marker)?
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(ui.desktop.Error.Failed { message: "/private/keep.png" }))
+        let rgba: Vec<u8> = rgba_fixture()
+
+        assert (try pinclip.save_png(rgba, 2u32, 2u32)) == .Err(.WriteFailed { message: "failed to open PNG save dialog" })
+        assert std.sys.Fs.read("/keep.png")? == marker
+        assert !(std.sys.Fs.exists("/Pinshot.png")?)
+    }
+}
+
+test "save_png maps atomic write failure to WriteFailed and preserves other files" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        let marker: Vec<u8> = [11u8, 12u8]
+        std.sys.Fs.write("/keep.png", marker)?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/missing/out.png"))
+        let rgba: Vec<u8> = rgba_fixture()
+
+        assert (try pinclip.save_png(rgba, 2u32, 2u32)) is .Err(.WriteFailed { .. })
+        assert std.sys.Fs.read("/keep.png")? == marker
+        assert !(std.sys.Fs.exists("/missing/out.png")?)
+    }
+}
+
+test "save_png write failure message omits path and image bytes" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/secret/folder/out.png"))
+        let rgba: Vec<u8> = rgba_fixture()
+
+        if (try pinclip.save_png(rgba, 2u32, 2u32)) is .Err(.WriteFailed { message }) {
+            assert !message.contains("/secret")
+            assert !message.contains("out.png")
+        } else {
+            assert false
+        }
+    }
+}

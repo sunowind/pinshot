@@ -37,4 +37,5 @@ pub fn center_image(mut p: Panel, area: ui.Rect, backing: f32) {
     p.scale = std.num.min(1.0 / std.num.max(1.0, backing), 0.8 * std.num.min(area.w / w, area.h / h))
     p.origin_x = area.x + (area.w - w * p.scale) / 2.0
     p.origin_y = area.y + (area.h - h * p.scale) / 2.0
+    p.initial_scale = .None
 }

@@ -1,7 +1,7 @@
 namespace pinshot
 
-const CELL: i64 = 46
-const BUTTONS: i64 = 10
+const CELL: i64 = 41
+const BUTTONS: i64 = 11
 const BAR_H: i64 = 34
 
 fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
@@ -27,7 +27,8 @@ fn button_at(s: Editor, x: i64, y: i64) -> Option<Action> {
         5 => .Some(.Undo)
         6 => .Some(.Redo)
         7 => .Some(.Cancel)
-        8 => .Some(.Pin)
+        8 => .Some(.Save)
+        9 => .Some(.Pin)
         _ => .Some(.Copy)
     }
 }
@@ -134,6 +135,7 @@ fn text_preview(s: Editor, mut v: ui.View<Input>, b: capture.Box, m: edit.Mark, 
 
 fn shortcuts(mut v: ui.View<Input>) {
     v.key(.Escape, ui.Mods {}, .Run { action: .Cancel })
+    v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
     v.key(.Enter, ui.Mods {}, .Run { action: .Copy })
     v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Run { action: .Copy })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Run { action: .Undo })
@@ -143,7 +145,8 @@ fn shortcuts(mut v: ui.View<Input>) {
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
     if s.typing {
         v.key(.Escape, ui.Mods {}, .Discard)
-        v.key(.Enter, ui.Mods {}, .Confirm)
+        v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
+    v.key(.Enter, ui.Mods {}, .Confirm)
     } else { shortcuts(mut v) }
     let size = ui.Size { w: s.width.to_f32(), h: s.height.to_f32() }
     let dark = ui.Color.srgb(24, 30, 44, 0.96)
@@ -195,12 +198,12 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
             } else if s.gesture == .Ignore {
                 let name = match s.style.ink { .Red => "红", .Blue => "蓝", .Green => "绿", .Yellow => "黄" }
                 let weight = if s.tool == .Text { "${font_size(s.style)}pt" } else { "${stroke(s.style)}pt" }
-                let labels: Vec<str> = ["矩形", "箭头", "文字", name, weight, "撤销", "重做", "取消", "置顶", "复制"]
+                let labels: Vec<str> = ["矩形", "箭头", "文字", name, weight, "撤销", "重做", "取消", "保存", "置顶", "复制"]
                 for i in 0..labels.len() {
                     let left = x + i.to_i64() * CELL
                     let action = button_at(s, left, y)
                     let active = action == .Some(s.tool) || s.pressed == action
-                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else if i == 9 { ui.Color.srgb(12, 98, 221, 1.0) } else { dark }
+                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else if action == .Some(.Copy) { ui.Color.srgb(12, 98, 221, 1.0) } else { dark }
                     chip(mut v, "button-$i", labels[i], left, y, CELL - 1, BAR_H, bg)
                 }
             }

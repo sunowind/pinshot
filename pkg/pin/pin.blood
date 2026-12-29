@@ -11,6 +11,9 @@ pub enum Msg {
     Capture
     Close { id: u64 }
     Copy { id: u64 }
+    Save { id: u64 }
+    ResetScale { id: u64 }
+    OpenMenu { id: u64 }
     Zoom { id: u64, dy: f32 }
     DragStart { id: u64 }
     DragMove { id: u64 }
@@ -32,12 +35,15 @@ pub struct Panel {
     pub drag_pointer_x: f32
     pub drag_pointer_y: f32
     pub dragging: bool
+    pub initial_scale: Option<f32> = .None
 }
 
 pub struct State {
     pub panels: Vec<Panel>
     pub pending_capture: bool = false
     pub pending_copy: Option<u64>
+    pub pending_menu: Option<u64> = .None
+    pub pending_save: Option<u64> = .None
 }
 
 /// Generates straight-alpha sRGB RGBA8 test pixels (gradient plus 16 px checker).
@@ -116,6 +122,24 @@ pub fn clamp_scale(scale: f32) -> f32 {
     if scale < MIN_SCALE { MIN_SCALE } else if scale > MAX_SCALE { MAX_SCALE } else { scale }
 }
 
+fn reset_initial_scale(mut p: Panel) {
+    let .Some(target) = p.initial_scale else { return }
+    let delta = (p.scale - target) / 2.0
+    p.origin_x += p.px_w.to_f32() * delta
+    p.origin_y += p.px_h.to_f32() * delta
+    p.scale = target
+}
+
+fn context_action(id: u64, pick: i32) -> Option<Msg> {
+    match pick {
+        1 => .Some(.Copy { id })
+        2 => .Some(.Save { id })
+        3 => .Some(.ResetScale { id })
+        4 => .Some(.Close { id })
+        _ => .None
+    }
+}
+
 pub fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     let i: u64 = 0u64
     while i < s.panels.len() {
@@ -146,6 +170,7 @@ pub fn draw_panel(id: u64, s: State, mut v: ui.View<Msg>) {
     let dh = panel_height(s, id)
     let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 24u8, 30u8, 1.0)), clip_children: true })
     v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }, Msg.Copy { id })
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, Msg.Save { id })
     v.key(ui.KeyIn.Char { ch: 110 }, ui.Mods { cmd: true }, Msg.Capture)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Close { id })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
@@ -156,6 +181,7 @@ pub fn draw_panel(id: u64, s: State, mut v: ui.View<Msg>) {
         .Move => .Some(Msg.DragMove { id })
         .End | .Cancel => .Some(Msg.DragEnd { id })
     } }
+    v.on_right_click(Msg.OpenMenu { id })
     v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down), { move e =>
         match e.kind {
             .Down { button: .Left, clicks: 2 } => .Send(Msg.Close { id })
@@ -188,10 +214,25 @@ pub fn update_state(mut s: State, move msg: Msg, pointer_x: f32, pointer_y: f32)
                 .None => ()
             }
         }
+        .Save { id } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    s.pending_save = .Some(id)
+                }
+                .None => ()
+            }
+        }
+        .ResetScale { id } => {
+            if find_panel(s, id) is .Some(ix) { reset_initial_scale(mut s.panels[ix]) }
+        }
+        .OpenMenu { id } => s.pending_menu = .Some(id)
         .Zoom { id, dy } => {
             match find_panel(s, id) {
                 .Some(ix) => {
                     if dy != 0.0 {
+                        if s.panels[ix].initial_scale.is_none() {
+                            s.panels[ix].initial_scale = .Some(s.panels[ix].scale)
+                        }
                         // One discrete wheel notch is 40 pt; trackpad and pinch deltas scale
                         // proportionally so both feel continuous instead of stepping.
                         let step = std.num.clamp(dy, -40.0, 40.0)
@@ -245,6 +286,14 @@ pub fn move_dragged(mut s: State, id: u64, pointer_x: f32, pointer_y: f32) {
             }
         }
         .None => ()
+    }
+}
+
+pub fn choose_menu(mut s: State, pick: i32) {
+    let .Some(id) = s.pending_menu else { return }
+    s.pending_menu = .None
+    if context_action(id, pick) is .Some(action) {
+        update_state(mut s, move action, 0.0, 0.0)
     }
 }
 
