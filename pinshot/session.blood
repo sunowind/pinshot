@@ -57,6 +57,8 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
                 if cmd == launch.WORKER_CMD_OPEN_SETTINGS_CONFLICT {
                     desktop_ui.Native.settings_set_error(hotkey.ERR_CONFLICT)
                 }
+            } else if cmd == launch.WORKER_CMD_OPEN_ABOUT {
+                desktop_ui.Native.about_open()
             } else if cmd == launch.WORKER_CMD_PREFS_SYNC {
                 shell.prefs = desktop_ui.decode_prefs(desktop_ui.Native.prefs_load())
             } else if cmd == launch.WORKER_CMD_SWITCH_COMMAND {
@@ -72,7 +74,25 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
             let ev = desktop_ui.Native.poll()
             if ev == desktop_ui.EVENT_NONE { break }
             shell.worker_idle_since_ns = 0u64
-            if ev == desktop_ui.EVENT_APPLY_HOTKEYS {
+            if ev == desktop_ui.EVENT_CAPTURE {
+                shell.fullscreen_capture = false
+                if admit(mut q, 1i32) { count += 1 }
+            } else if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN {
+                shell.fullscreen_capture = true
+                if admit(mut q, 1i32) { count += 1 }
+            } else if ev == desktop_ui.EVENT_CLIPBOARD {
+                shell.fullscreen_capture = false
+                if admit(mut q, 2i32) { count += 1 }
+            } else if ev == desktop_ui.EVENT_OPEN_SETTINGS {
+                let (cap, clip) = load_saved_specs()
+                shell.capture_spec = cap
+                shell.clipboard_spec = clip
+                let perm = desktop_ui.Native.has_screen_permission()
+                let standalone = if shell.worker_command_mode { 0i32 } else { 1i32 }
+                desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, standalone, perm)
+            } else if ev == desktop_ui.EVENT_OPEN_ABOUT {
+                desktop_ui.Native.about_open()
+            } else if ev == desktop_ui.EVENT_APPLY_HOTKEYS {
                 let cap = desktop_ui.Native.pending_capture_spec()
                 let clip = desktop_ui.Native.pending_clipboard_spec()
                 let err = launch.WorkerNative.worker_ctrl_call(launch.CTRL_EVT_APPLY_HOTKEYS, cap, clip)
@@ -170,6 +190,8 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
             let perm = desktop_ui.Native.has_screen_permission()
             let standalone = if q.mode == .Standalone { 1i32 } else { 0i32 }
             desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, standalone, perm)
+        } else if ev == desktop_ui.EVENT_OPEN_ABOUT {
+            desktop_ui.Native.about_open()
         } else if ev == desktop_ui.EVENT_APPLY_HOTKEYS {
             let cap = desktop_ui.Native.pending_capture_spec()
             let clip = desktop_ui.Native.pending_clipboard_spec()

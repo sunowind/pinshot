@@ -115,6 +115,7 @@ test "shell events open settings, trigger capture/clipboard and quit cleanly" {
         assert desktop_ui.MemoryCtrl.tray_clipboard_spec() == hotkey.DEFAULT_CLIPBOARD_SPEC
 
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_OPEN_SETTINGS)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_OPEN_ABOUT)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CLIPBOARD)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_QUIT)
@@ -125,6 +126,10 @@ test "shell events open settings, trigger capture/clipboard and quit cleanly" {
         desktop_ui.Native.settings_open(shell.capture_spec, shell.clipboard_spec, 1i32, desktop_ui.Native.has_screen_permission())
         assert desktop_ui.MemoryCtrl.settings_visible()
 
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_OPEN_ABOUT
+        desktop_ui.Native.about_open()
+        assert desktop_ui.MemoryCtrl.about_visible()
+
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE
         assert admit(mut q, 1)
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_CLIPBOARD
@@ -134,7 +139,7 @@ test "shell events open settings, trigger capture/clipboard and quit cleanly" {
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_QUIT
         desktop_ui.Native.settings_close()
         desktop_ui.Native.tray_hide()
-        assert !desktop_ui.MemoryCtrl.settings_visible() && !desktop_ui.MemoryCtrl.tray_visible()
+        assert !desktop_ui.MemoryCtrl.settings_visible() && !desktop_ui.MemoryCtrl.about_visible() && !desktop_ui.MemoryCtrl.tray_visible()
     }
 }
 

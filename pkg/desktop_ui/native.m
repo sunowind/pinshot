@@ -41,6 +41,7 @@
 #define PINSHOT_UI_EVENT_TOGGLE_SHOW_SIZE 13
 #define PINSHOT_UI_EVENT_PREFS_CHANGED 14
 #define PINSHOT_UI_EVENT_RELAUNCH 15
+#define PINSHOT_UI_EVENT_OPEN_ABOUT 16
 
 #define PINSHOT_UI_TOAST_NO_CLIPBOARD_IMAGE 1
 #define PINSHOT_UI_TOAST_COPIED 2
@@ -75,11 +76,13 @@ static NSString *const kPinshotSaveDirKey = @"PinshotSaveDirV1";
 #define PINSHOT_UI_TOAST_LIFETIME 1.8
 
 @class PinshotSettingsController;
+@class PinshotAboutController;
 
 static NSStatusItem *g_status_item = nil;
 static id g_menu_target = nil;
 static BOOL g_tray_menu_open = NO;
 static PinshotSettingsController *g_settings = nil;
+static PinshotAboutController *g_about = nil;
 static NSPanel *g_toast_panel = nil;
 static NSTimer *g_toast_timer = nil;
 
@@ -120,7 +123,7 @@ void pinshot_ui_post_wakeup(void) {
 }
 
 static void pinshot_ui_event_push(int32_t code) {
-    if (code < PINSHOT_UI_EVENT_CAPTURE || code > PINSHOT_UI_EVENT_RELAUNCH) {
+    if (code < PINSHOT_UI_EVENT_CAPTURE || code > PINSHOT_UI_EVENT_OPEN_ABOUT) {
         return;
     }
     if (g_event_count >= PINSHOT_UI_EVENT_CAPACITY) {
@@ -232,6 +235,77 @@ static NSString *pinshot_ui_save_dir(void) {
 
 static void pinshot_ui_populate_tray_menu(NSMenu *menu);
 static void pinshot_ui_rebuild_tray_menu(void);
+static void pinshot_ui_install_main_menu(void);
+static void pinshot_ui_sync_activation_policy(void);
+static void pinshot_ui_enter_regular_mode(void);
+void pinshot_ui_toast(int32_t kind);
+
+static NSString *pinshot_ui_short_version(void) {
+    id value = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if ([value isKindOfClass:[NSString class]] && ((NSString *)value).length > 0) {
+        return (NSString *)value;
+    }
+    return @"";
+}
+
+static NSString *pinshot_ui_build_version(void) {
+    id value = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"];
+    if ([value isKindOfClass:[NSString class]] && ((NSString *)value).length > 0) {
+        return (NSString *)value;
+    }
+    return @"";
+}
+
+static NSString *pinshot_ui_version_summary(void) {
+    NSString *shortVer = pinshot_ui_short_version();
+    NSString *buildVer = pinshot_ui_build_version();
+    if (shortVer.length > 0 && buildVer.length > 0) {
+        return [NSString stringWithFormat:@"版本 %@ (%@)", shortVer, buildVer];
+    }
+    if (shortVer.length > 0) {
+        return [NSString stringWithFormat:@"版本 %@", shortVer];
+    }
+    if (buildVer.length > 0) {
+        return [NSString stringWithFormat:@"Build %@", buildVer];
+    }
+    return @"开发构建";
+}
+
+static NSString *pinshot_ui_version_clipboard_text(void) {
+    NSString *shortVer = pinshot_ui_short_version();
+    NSString *buildVer = pinshot_ui_build_version();
+    NSString *osVer = [NSProcessInfo processInfo].operatingSystemVersionString ?: @"macOS";
+    if (shortVer.length > 0 && buildVer.length > 0) {
+        return [NSString stringWithFormat:@"Pinshot %@ (%@) — macOS %@", shortVer, buildVer, osVer];
+    }
+    if (shortVer.length > 0) {
+        return [NSString stringWithFormat:@"Pinshot %@ — macOS %@", shortVer, osVer];
+    }
+    return [NSString stringWithFormat:@"Pinshot — macOS %@", osVer];
+}
+
+static void pinshot_ui_copy_version_info(void) {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    if (!pb) {
+        return;
+    }
+    [pb clearContents];
+    if ([pb setString:pinshot_ui_version_clipboard_text() forType:NSPasteboardTypeString]) {
+        pinshot_ui_toast(PINSHOT_UI_TOAST_COPIED);
+    }
+}
+
+static NSImage *pinshot_ui_app_icon_image(void) {
+    NSImage *icon = NSApp.applicationIconImage;
+    if (icon) {
+        return icon;
+    }
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+    if (bundlePath.length > 0) {
+        return [[NSWorkspace sharedWorkspace] iconForFile:bundlePath];
+    }
+    return nil;
+}
 
 static void pinshot_ui_open_screen_recording_settings(void) {
     NSURL *url = [NSURL URLWithString:
@@ -497,6 +571,7 @@ static NSImage *pinshot_ui_tray_image(void) {
 - (void)menuToggleShowSize:(id)sender;
 - (void)menuOpenSaveDir:(id)sender;
 - (void)menuOpenSettings:(id)sender;
+- (void)menuOpenAbout:(id)sender;
 - (void)menuOpenPermission:(id)sender;
 - (void)menuRevealApp:(id)sender;
 - (void)menuRelaunch:(id)sender;
@@ -556,6 +631,10 @@ void pinshot_ui_open_save_dir(void);
     (void)sender;
     pinshot_ui_event_push(PINSHOT_UI_EVENT_OPEN_SETTINGS);
 }
+- (void)menuOpenAbout:(id)sender {
+    (void)sender;
+    pinshot_ui_event_push(PINSHOT_UI_EVENT_OPEN_ABOUT);
+}
 - (void)menuOpenPermission:(id)sender {
     (void)sender;
     pinshot_ui_prompt_screen_permission();
@@ -590,7 +669,14 @@ static NSImage *pinshot_ui_symbol_or(NSString *name, NSString *fallback) {
     return image;
 }
 
+static void pinshot_ui_ensure_menu_target(void) {
+    if (!g_menu_target) {
+        g_menu_target = [[PinshotMenuItemTarget alloc] init];
+    }
+}
+
 static NSMenuItem *pinshot_ui_menu_item(NSString *title, SEL action, int32_t spec) {
+    pinshot_ui_ensure_menu_target();
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
     item.target = g_menu_target;
     item.enabled = YES;
@@ -607,6 +693,114 @@ static NSMenuItem *pinshot_ui_menu_item(NSString *title, SEL action, int32_t spe
         }
     }
     return item;
+}
+
+static NSMenuItem *pinshot_ui_std_menu_item(NSString *title,
+                                            SEL action,
+                                            id target,
+                                            NSString *keyEquivalent,
+                                            NSEventModifierFlags mask) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
+                                                  action:action
+                                           keyEquivalent:keyEquivalent ?: @""];
+    item.target = target;
+    if (keyEquivalent.length > 0) {
+        item.keyEquivalentModifierMask = mask;
+    }
+    return item;
+}
+
+static void pinshot_ui_install_main_menu(void) {
+    NSApplication *app = [NSApplication sharedApplication];
+    if (!app) {
+        return;
+    }
+    pinshot_ui_ensure_menu_target();
+
+    NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"MainMenu"];
+
+    // 1. Pinshot application menu (top-left bold app menu).
+    NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:@"Pinshot" action:nil keyEquivalent:@""];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Pinshot"];
+    [appMenu addItem:pinshot_ui_menu_item(@"关于 Pinshot", @selector(menuOpenAbout:), -1)];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *settingsItem = pinshot_ui_menu_item(@"偏好设置…", @selector(menuOpenSettings:), -1);
+    settingsItem.keyEquivalent = @",";
+    settingsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    [appMenu addItem:settingsItem];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+
+    [appMenu addItem:pinshot_ui_std_menu_item(@"隐藏 Pinshot", @selector(hide:), app,
+                                              @"h", NSEventModifierFlagCommand)];
+    [appMenu addItem:pinshot_ui_std_menu_item(@"隐藏其他", @selector(hideOtherApplications:), app,
+                                              @"h", NSEventModifierFlagCommand | NSEventModifierFlagOption)];
+    [appMenu addItem:pinshot_ui_std_menu_item(@"全部显示", @selector(unhideAllApplications:), app,
+                                              @"", 0)];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+
+    [appMenu addItem:pinshot_ui_menu_item(@"重启 Pinshot", @selector(menuRelaunch:), -1)];
+    NSMenuItem *quitItem = pinshot_ui_menu_item(@"退出 Pinshot", @selector(menuQuit:), -1);
+    quitItem.keyEquivalent = @"q";
+    quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    [appMenu addItem:quitItem];
+
+    appMenuItem.submenu = appMenu;
+    [mainMenu addItem:appMenuItem];
+
+    // 2. Capture & file actions menu (avoid binding global Carbon shortcuts as keyEquivalents
+    //    so pressing them never triggers both Carbon and AppKit simultaneously).
+    NSMenuItem *actionMenuItem = [[NSMenuItem alloc] initWithTitle:@"操作" action:nil keyEquivalent:@""];
+    NSMenu *actionMenu = [[NSMenu alloc] initWithTitle:@"操作"];
+    [actionMenu addItem:pinshot_ui_menu_item(
+        [NSString stringWithFormat:@"截取区域（%@）", pinshot_ui_format_spec(g_tray_capture_spec)],
+        @selector(menuCapture:), -1)];
+    [actionMenu addItem:pinshot_ui_menu_item(@"截取全屏", @selector(menuCaptureFullscreen:), -1)];
+    [actionMenu addItem:pinshot_ui_menu_item(
+        [NSString stringWithFormat:@"贴图剪贴板（%@）", pinshot_ui_format_spec(g_tray_clipboard_spec)],
+        @selector(menuClipboard:), -1)];
+    [actionMenu addItem:[NSMenuItem separatorItem]];
+    [actionMenu addItem:pinshot_ui_menu_item(@"打开截图保存目录", @selector(menuOpenSaveDir:), -1)];
+    [actionMenu addItem:[NSMenuItem separatorItem]];
+    [actionMenu addItem:pinshot_ui_std_menu_item(@"关闭窗口", @selector(performClose:), nil,
+                                                 @"w", NSEventModifierFlagCommand)];
+    actionMenuItem.submenu = actionMenu;
+    [mainMenu addItem:actionMenuItem];
+
+    // 3. Standard Edit menu for responder-chain shortcuts inside windows.
+    NSMenuItem *editMenuItem = [[NSMenuItem alloc] initWithTitle:@"编辑" action:nil keyEquivalent:@""];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+    [editMenu addItem:pinshot_ui_std_menu_item(@"撤销", @selector(undo:), nil,
+                                               @"z", NSEventModifierFlagCommand)];
+    [editMenu addItem:pinshot_ui_std_menu_item(@"重做", @selector(redo:), nil,
+                                               @"Z", NSEventModifierFlagCommand | NSEventModifierFlagShift)];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [editMenu addItem:pinshot_ui_std_menu_item(@"剪切", @selector(cut:), nil,
+                                               @"x", NSEventModifierFlagCommand)];
+    [editMenu addItem:pinshot_ui_std_menu_item(@"复制", @selector(copy:), nil,
+                                               @"c", NSEventModifierFlagCommand)];
+    [editMenu addItem:pinshot_ui_std_menu_item(@"粘贴", @selector(paste:), nil,
+                                               @"v", NSEventModifierFlagCommand)];
+    [editMenu addItem:pinshot_ui_std_menu_item(@"全选", @selector(selectAll:), nil,
+                                               @"a", NSEventModifierFlagCommand)];
+    editMenuItem.submenu = editMenu;
+    [mainMenu addItem:editMenuItem];
+
+    // 4. Standard Window menu.
+    NSMenuItem *windowMenuItem = [[NSMenuItem alloc] initWithTitle:@"窗口" action:nil keyEquivalent:@""];
+    NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"窗口"];
+    [windowMenu addItem:pinshot_ui_std_menu_item(@"最小化", @selector(performMiniaturize:), nil,
+                                                 @"m", NSEventModifierFlagCommand)];
+    [windowMenu addItem:pinshot_ui_std_menu_item(@"关闭", @selector(performClose:), nil,
+                                                 @"w", NSEventModifierFlagCommand)];
+    [windowMenu addItem:[NSMenuItem separatorItem]];
+    [windowMenu addItem:pinshot_ui_std_menu_item(@"前置全部窗口", @selector(arrangeInFront:), app,
+                                                 @"", 0)];
+    windowMenuItem.submenu = windowMenu;
+    [mainMenu addItem:windowMenuItem];
+
+    app.mainMenu = mainMenu;
+    app.windowsMenu = windowMenu;
 }
 
 static void pinshot_ui_populate_tray_menu(NSMenu *menu) {
@@ -660,6 +854,14 @@ static void pinshot_ui_populate_tray_menu(NSMenu *menu) {
     settingsItem.image = pinshot_ui_symbol(@"gearshape");
     [menu addItem:settingsItem];
 
+    NSString *shortVer = pinshot_ui_short_version();
+    NSString *aboutTitle = (shortVer.length > 0)
+        ? [NSString stringWithFormat:@"关于 Pinshot（%@）", shortVer]
+        : @"关于 Pinshot";
+    NSMenuItem *aboutItem = pinshot_ui_menu_item(aboutTitle, @selector(menuOpenAbout:), -1);
+    aboutItem.image = pinshot_ui_symbol(@"info.circle");
+    [menu addItem:aboutItem];
+
     if (g_has_perm == 0) {
         NSMenuItem *permItem = pinshot_ui_menu_item(@"授予屏幕录制权限…", @selector(menuOpenPermission:), -1);
         permItem.image = pinshot_ui_symbol(@"exclamationmark.triangle");
@@ -687,9 +889,7 @@ static void pinshot_ui_rebuild_tray_menu(void) {
     if (!g_status_item) {
         return;
     }
-    if (!g_menu_target) {
-        g_menu_target = [[PinshotMenuItemTarget alloc] init];
-    }
+    pinshot_ui_ensure_menu_target();
     NSMenu *menu = g_status_item.menu;
     if (!menu) {
         menu = [[NSMenu alloc] initWithTitle:@""];
@@ -953,6 +1153,7 @@ static NSScreen *pinshot_ui_screen_under_mouse(void) {
 - (NSView *)buildShortcutsPane;
 - (NSView *)buildCapturePane;
 - (NSView *)buildAnnotationsPane;
+- (NSView *)buildAboutPane;
 - (void)toolbarItemActivated:(id)sender;
 - (void)showPaneWithIdentifier:(NSString *)identifier;
 @end
@@ -1071,11 +1272,13 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
     NSView *shortcutsPane = [self buildShortcutsPane];
     NSView *capturePane = [self buildCapturePane];
     NSView *annotationsPane = [self buildAnnotationsPane];
+    NSView *aboutPane = [self buildAboutPane];
     self.panes = @{
         @"general": generalPane,
         @"shortcuts": shortcutsPane,
         @"capture": capturePane,
         @"annotations": annotationsPane,
+        @"about": aboutPane,
     };
 
     toolbar.selectedItemIdentifier = @"general";
@@ -1333,6 +1536,81 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
     return pane;
 }
 
+- (NSView *)buildAboutPane {
+    NSView *pane = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 520.0, 400.0)];
+
+    NSBox *heroCard = pinshot_ui_card(NSMakeRect(20.0, 210.0, 480.0, 172.0));
+    NSView *hc = heroCard.contentView;
+
+    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(22.0, 74.0, 64.0, 64.0)];
+    iconView.image = pinshot_ui_app_icon_image();
+    iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [hc addSubview:iconView];
+
+    NSTextField *nameLabel = [NSTextField labelWithString:@"Pinshot"];
+    nameLabel.frame = NSMakeRect(102.0, 114.0, 356.0, 24.0);
+    nameLabel.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold];
+    nameLabel.textColor = [NSColor labelColor];
+    [hc addSubview:nameLabel];
+
+    NSTextField *verLabel = [NSTextField labelWithString:pinshot_ui_version_summary()];
+    verLabel.frame = NSMakeRect(102.0, 91.0, 356.0, 18.0);
+    verLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    verLabel.textColor = [NSColor secondaryLabelColor];
+    [hc addSubview:verLabel];
+
+    [hc addSubview:pinshot_ui_hint_label(
+        @"面向 Apple Silicon macOS 的轻量原生截图、标注与贴图工具。",
+        NSMakeRect(102.0, 56.0, 356.0, 30.0))];
+
+    [hc addSubview:pinshot_ui_push_button(@"复制版本信息", NSMakeRect(102.0, 16.0, 126.0, 28.0),
+                                          self, @selector(copyVersionInfo:))];
+    [hc addSubview:pinshot_ui_push_button(@"打开独立关于窗口", NSMakeRect(236.0, 16.0, 148.0, 28.0),
+                                          self, @selector(openAboutWindow:))];
+    [pane addSubview:heroCard];
+
+    NSBox *infoCard = pinshot_ui_card(NSMakeRect(20.0, 18.0, 480.0, 178.0));
+    NSView *ic = infoCard.contentView;
+    [ic addSubview:pinshot_ui_section_label(@"应用与环境信息", NSMakeRect(16.0, 146.0, 448.0, 18.0))];
+
+    NSString *bundleId = [NSBundle mainBundle].bundleIdentifier ?: @"local.pinshot";
+    NSString *osVer = [NSProcessInfo processInfo].operatingSystemVersionString ?: @"macOS";
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath ?: @"未打包运行";
+
+    [ic addSubview:pinshot_ui_row_label(@"标识符", NSMakeRect(16.0, 116.0, 88.0, 18.0))];
+    NSTextField *idVal = [NSTextField labelWithString:bundleId];
+    idVal.frame = NSMakeRect(110.0, 116.0, 354.0, 18.0);
+    idVal.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    idVal.textColor = [NSColor secondaryLabelColor];
+    idVal.lineBreakMode = NSLineBreakByTruncatingTail;
+    [ic addSubview:idVal];
+
+    [ic addSubview:pinshot_ui_row_label(@"系统版本", NSMakeRect(16.0, 88.0, 88.0, 18.0))];
+    NSTextField *osVal = [NSTextField labelWithString:osVer];
+    osVal.frame = NSMakeRect(110.0, 88.0, 354.0, 18.0);
+    osVal.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    osVal.textColor = [NSColor secondaryLabelColor];
+    osVal.lineBreakMode = NSLineBreakByTruncatingTail;
+    [ic addSubview:osVal];
+
+    [ic addSubview:pinshot_ui_row_label(@"安装位置", NSMakeRect(16.0, 60.0, 88.0, 18.0))];
+    NSTextField *pathVal = [NSTextField labelWithString:bundlePath];
+    pathVal.frame = NSMakeRect(110.0, 60.0, 354.0, 18.0);
+    pathVal.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    pathVal.textColor = [NSColor secondaryLabelColor];
+    pathVal.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    pathVal.toolTip = bundlePath;
+    [ic addSubview:pathVal];
+
+    [ic addSubview:pinshot_ui_push_button(@"在 Finder 中显示", NSMakeRect(16.0, 16.0, 134.0, 28.0),
+                                          self, @selector(revealAppInFinder:))];
+    [ic addSubview:pinshot_ui_push_button(@"打开截图保存目录", NSMakeRect(158.0, 16.0, 140.0, 28.0),
+                                          self, @selector(openSaveDir:))];
+    [pane addSubview:infoCard];
+
+    return pane;
+}
+
 - (NSToolbarItem *)toolbar:(NSToolbar *)toolbar
     itemForItemIdentifier:(NSToolbarItemIdentifier)itemIdentifier
 willBeInsertedIntoToolbar:(BOOL)flag {
@@ -1357,6 +1635,10 @@ willBeInsertedIntoToolbar:(BOOL)flag {
         label = @"标注默认";
         symbol = @"pencil.and.outline";
         fallback = @"pencil";
+    } else if ([itemIdentifier isEqualToString:@"about"]) {
+        label = @"关于";
+        symbol = @"info.circle";
+        fallback = @"info.circle";
     } else {
         return nil;
     }
@@ -1372,17 +1654,17 @@ willBeInsertedIntoToolbar:(BOOL)flag {
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
     (void)toolbar;
-    return @[@"general", @"shortcuts", @"capture", @"annotations"];
+    return @[@"general", @"shortcuts", @"capture", @"annotations", @"about"];
 }
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
     (void)toolbar;
-    return @[@"general", @"shortcuts", @"capture", @"annotations"];
+    return @[@"general", @"shortcuts", @"capture", @"annotations", @"about"];
 }
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarSelectableItemIdentifiers:(NSToolbar *)toolbar {
     (void)toolbar;
-    return @[@"general", @"shortcuts", @"capture", @"annotations"];
+    return @[@"general", @"shortcuts", @"capture", @"annotations", @"about"];
 }
 
 - (void)toolbarItemActivated:(id)sender {
@@ -1569,6 +1851,16 @@ willBeInsertedIntoToolbar:(BOOL)flag {
 - (void)relaunchApp:(id)sender {
     (void)sender;
     pinshot_ui_event_push(PINSHOT_UI_EVENT_RELAUNCH);
+}
+
+- (void)copyVersionInfo:(id)sender {
+    (void)sender;
+    pinshot_ui_copy_version_info();
+}
+
+- (void)openAboutWindow:(id)sender {
+    (void)sender;
+    pinshot_ui_event_push(PINSHOT_UI_EVENT_OPEN_ABOUT);
 }
 
 - (void)refreshAutoLaunch {
@@ -1801,6 +2093,7 @@ willBeInsertedIntoToolbar:(BOOL)flag {
 }
 
 - (void)present {
+    pinshot_ui_enter_regular_mode();
     [self.window center];
     self.window.collectionBehavior = self.window.collectionBehavior
         | NSWindowCollectionBehaviorMoveToActiveSpace;
@@ -1814,6 +2107,11 @@ willBeInsertedIntoToolbar:(BOOL)flag {
     if (code == 0) {
         self.activeCaptureSpec = self.pendingCaptureSpec;
         self.activeClipboardSpec = self.pendingClipboardSpec;
+        g_tray_capture_spec = self.activeCaptureSpec;
+        g_tray_clipboard_spec = self.activeClipboardSpec;
+        if (NSApp.mainMenu) {
+            pinshot_ui_install_main_menu();
+        }
     } else {
         self.pendingCaptureSpec = self.activeCaptureSpec;
         self.pendingClipboardSpec = self.activeClipboardSpec;
@@ -1849,6 +2147,7 @@ willBeInsertedIntoToolbar:(BOOL)flag {
         (void)keepAlive;
         g_settings = nil;
     }
+    pinshot_ui_sync_activation_policy();
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -1863,24 +2162,196 @@ willBeInsertedIntoToolbar:(BOOL)flag {
         (void)keepAlive;
         g_settings = nil;
     }
+    pinshot_ui_sync_activation_policy();
     pinshot_ui_post_wakeup();
 }
 @end
 
+@interface PinshotAboutWindow : NSWindow
+@end
+
+@implementation PinshotAboutWindow
+- (void)cancelOperation:(id)sender {
+    (void)sender;
+    [self performClose:nil];
+}
+@end
+
+@interface PinshotAboutController : NSObject <NSWindowDelegate>
+@property (nonatomic, strong) NSWindow *window;
+- (void)present;
+- (void)closeFromNative;
+@end
+
+@implementation PinshotAboutController
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) {
+        return nil;
+    }
+    NSRect contentRect = NSMakeRect(0.0, 0.0, 340.0, 268.0);
+    PinshotAboutWindow *window = [[PinshotAboutWindow alloc] initWithContentRect:contentRect
+                                                                       styleMask:(NSWindowStyleMaskTitled
+                                                                                  | NSWindowStyleMaskClosable)
+                                                                         backing:NSBackingStoreBuffered
+                                                                           defer:NO];
+    window.title = @"关于 Pinshot";
+    window.releasedWhenClosed = NO;
+    window.delegate = self;
+    window.tabbingMode = NSWindowTabbingModeDisallowed;
+    window.contentMinSize = contentRect.size;
+    window.contentMaxSize = contentRect.size;
+    _window = window;
+
+    NSView *content = window.contentView;
+    if (!content) {
+        return nil;
+    }
+
+    NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(138.0, 184.0, 64.0, 64.0)];
+    iconView.image = pinshot_ui_app_icon_image();
+    iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [content addSubview:iconView];
+
+    NSTextField *titleLabel = [NSTextField labelWithString:@"Pinshot"];
+    titleLabel.frame = NSMakeRect(20.0, 152.0, 300.0, 24.0);
+    titleLabel.alignment = NSTextAlignmentCenter;
+    titleLabel.font = [NSFont systemFontOfSize:18.0 weight:NSFontWeightSemibold];
+    titleLabel.textColor = [NSColor labelColor];
+    [content addSubview:titleLabel];
+
+    NSTextField *verLabel = [NSTextField labelWithString:pinshot_ui_version_summary()];
+    verLabel.frame = NSMakeRect(20.0, 130.0, 300.0, 18.0);
+    verLabel.alignment = NSTextAlignmentCenter;
+    verLabel.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+    verLabel.textColor = [NSColor secondaryLabelColor];
+    [content addSubview:verLabel];
+
+    NSTextField *descLabel = [NSTextField wrappingLabelWithString:@"轻量原生 macOS 截图、标注与贴图工具"];
+    descLabel.frame = NSMakeRect(28.0, 96.0, 284.0, 26.0);
+    descLabel.alignment = NSTextAlignmentCenter;
+    descLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    descLabel.textColor = [NSColor secondaryLabelColor];
+    [content addSubview:descLabel];
+
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath ?: @"";
+    NSTextField *pathLabel = [NSTextField labelWithString:bundlePath];
+    pathLabel.frame = NSMakeRect(24.0, 66.0, 292.0, 16.0);
+    pathLabel.alignment = NSTextAlignmentCenter;
+    pathLabel.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+    pathLabel.textColor = [NSColor tertiaryLabelColor];
+    pathLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    pathLabel.toolTip = bundlePath;
+    [content addSubview:pathLabel];
+
+    NSButton *copyBtn = pinshot_ui_push_button(@"复制版本信息", NSMakeRect(38.0, 20.0, 126.0, 28.0),
+                                               self, @selector(copyVersionInfo:));
+    [content addSubview:copyBtn];
+
+    NSButton *settingsBtn = pinshot_ui_push_button(@"偏好设置…", NSMakeRect(176.0, 20.0, 126.0, 28.0),
+                                                   self, @selector(openSettings:));
+    [content addSubview:settingsBtn];
+
+    return self;
+}
+
+- (void)copyVersionInfo:(id)sender {
+    (void)sender;
+    pinshot_ui_copy_version_info();
+}
+
+- (void)openSettings:(id)sender {
+    (void)sender;
+    pinshot_ui_event_push(PINSHOT_UI_EVENT_OPEN_SETTINGS);
+}
+
+- (void)present {
+    pinshot_ui_enter_regular_mode();
+    [self.window center];
+    self.window.collectionBehavior = self.window.collectionBehavior
+        | NSWindowCollectionBehaviorMoveToActiveSpace;
+    pinshot_ui_activate_app_strong();
+    [self.window deminiaturize:nil];
+    [self.window makeKeyAndOrderFront:nil];
+    [self.window orderFrontRegardless];
+}
+
+- (void)closeFromNative {
+    NSWindow *window = self.window;
+    if (window) {
+        if (window.delegate == self) {
+            [window close];
+        } else {
+            [window orderOut:nil];
+        }
+    }
+    if (g_about == self) {
+        PinshotAboutController *keepAlive = self;
+        (void)keepAlive;
+        g_about = nil;
+    }
+    pinshot_ui_sync_activation_policy();
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    self.window.delegate = nil;
+    if (g_about == self) {
+        PinshotAboutController *keepAlive = self;
+        (void)keepAlive;
+        g_about = nil;
+    }
+    pinshot_ui_sync_activation_policy();
+    pinshot_ui_post_wakeup();
+}
+@end
+
+static BOOL pinshot_ui_has_foreground_window(void) {
+    BOOL settingsOpen = (g_settings != nil && g_settings.window != nil && g_settings.window.visible);
+    BOOL aboutOpen = (g_about != nil && g_about.window != nil && g_about.window.visible);
+    return settingsOpen || aboutOpen;
+}
+
+static void pinshot_ui_enter_regular_mode(void) {
+    NSApplication *app = [NSApplication sharedApplication];
+    if (!app) {
+        return;
+    }
+    pinshot_ui_install_main_menu();
+    if ([app activationPolicy] != NSApplicationActivationPolicyRegular) {
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+    }
+}
+
+static void pinshot_ui_sync_activation_policy(void) {
+    NSApplication *app = [NSApplication sharedApplication];
+    if (!app) {
+        return;
+    }
+    if (pinshot_ui_has_foreground_window()) {
+        pinshot_ui_install_main_menu();
+        if ([app activationPolicy] != NSApplicationActivationPolicyRegular) {
+            [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        }
+    } else {
+        if ([app activationPolicy] != NSApplicationActivationPolicyAccessory) {
+            [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        }
+    }
+}
+
 int32_t pinshot_ui_settings_is_open(void) {
-    return (g_settings != nil && g_settings.window != nil && g_settings.window.visible) ? 1 : 0;
+    return pinshot_ui_has_foreground_window() ? 1 : 0;
 }
 
 void pinshot_ui_tray_sync(int32_t capture_spec, int32_t clipboard_spec, int32_t standalone, int32_t has_perm) {
     @autoreleasepool {
-        NSApplication *app = [NSApplication sharedApplication];
         g_tray_capture_spec = capture_spec;
         g_tray_clipboard_spec = clipboard_spec;
         g_standalone = standalone;
         g_has_perm = has_perm;
-        if ([app activationPolicy] != NSApplicationActivationPolicyAccessory) {
-            [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        }
+        pinshot_ui_sync_activation_policy();
         if (!g_status_item) {
             g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
             if (g_status_item) {
@@ -1913,7 +2384,9 @@ void pinshot_ui_tray_hide(void) {
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status_item];
             g_status_item = nil;
         }
-        g_menu_target = nil;
+        if (!pinshot_ui_has_foreground_window()) {
+            g_menu_target = nil;
+        }
     }
 }
 
@@ -1939,6 +2412,8 @@ int32_t pinshot_ui_pending_clipboard_spec(void) {
 
 void pinshot_ui_settings_open(int32_t capture_spec, int32_t clipboard_spec, int32_t standalone, int32_t has_perm) {
     @autoreleasepool {
+        g_tray_capture_spec = capture_spec;
+        g_tray_clipboard_spec = clipboard_spec;
         g_pending_capture_spec = capture_spec;
         g_pending_clipboard_spec = clipboard_spec;
         if (!g_settings) {
@@ -1974,6 +2449,21 @@ void pinshot_ui_settings_close(void) {
     @autoreleasepool {
         if (g_settings) {
             [g_settings closeFromNative];
+        }
+        if (g_about) {
+            [g_about closeFromNative];
+        }
+        pinshot_ui_sync_activation_policy();
+    }
+}
+
+void pinshot_ui_about_open(void) {
+    @autoreleasepool {
+        if (!g_about) {
+            g_about = [[PinshotAboutController alloc] init];
+        }
+        if (g_about) {
+            [g_about present];
         }
     }
 }

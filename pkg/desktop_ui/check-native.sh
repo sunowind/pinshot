@@ -21,6 +21,7 @@ symbols=(
     pinshot_ui_settings_open
     pinshot_ui_settings_set_error
     pinshot_ui_settings_close
+    pinshot_ui_about_open
     pinshot_ui_toast
     pinshot_ui_has_screen_permission
     pinshot_ui_prompt_screen_permission

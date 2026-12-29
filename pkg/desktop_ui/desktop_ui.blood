@@ -52,6 +52,8 @@ pub const EVENT_TOGGLE_SHOW_SIZE: i32 = 13i32
 pub const EVENT_PREFS_CHANGED: i32 = 14i32
 /// User requested relaunching Pinshot (e.g. after granting screen recording permission).
 pub const EVENT_RELAUNCH: i32 = 15i32
+/// Menu item “关于 Pinshot” was selected.
+pub const EVENT_OPEN_ABOUT: i32 = 16i32
 
 /// Toast: no image is available on the clipboard.
 pub const TOAST_NO_CLIPBOARD_IMAGE: i32 = 1i32
@@ -195,7 +197,7 @@ pub service Native default Native.Live {
     /// Waits up to `timeout_ms` milliseconds (negative waits indefinitely) for
     /// native application events, dispatching them before returning.
     fn app_wait(timeout_ms: i32)
-    /// Returns 1 while the native settings window is open and visible, else 0.
+    /// Returns 1 while the native settings or about window is open and visible, else 0.
     fn settings_is_open() -> i32
     /// Capture shortcut pending confirmation after `EVENT_APPLY_HOTKEYS`.
     fn pending_capture_spec() -> i32
@@ -206,8 +208,10 @@ pub service Native default Native.Live {
     /// Updates the settings window's red error label: 0 clears, 1 invalid,
     /// 2 duplicate, 3 conflict, 4 registration failed.
     fn settings_set_error(code: i32)
-    /// Closes and releases the settings window.
+    /// Closes and releases the settings and about windows.
     fn settings_close()
+    /// Opens or raises the native About Pinshot window.
+    fn about_open()
     /// Shows a brief non-activating toast for a `TOAST_*` kind.
     fn toast(kind: i32)
     /// Read-only screen recording permission check. Never prompts.
@@ -241,6 +245,7 @@ pub extern service NativeSys {
     fn settings_open(capture_spec: i32, clipboard_spec: i32, standalone: i32, has_perm: i32) = "pinshot_ui_settings_open"
     fn settings_set_error(code: i32) = "pinshot_ui_settings_set_error"
     fn settings_close() = "pinshot_ui_settings_close"
+    fn about_open() = "pinshot_ui_about_open"
     fn toast(kind: i32) = "pinshot_ui_toast"
     fn has_screen_permission() -> i32 = "pinshot_ui_has_screen_permission"
     fn prompt_screen_permission() = "pinshot_ui_prompt_screen_permission"
@@ -291,6 +296,10 @@ pub layer Native.Live: Native needs { NativeSys } {
 
     fn settings_close() {
         NativeSys.settings_close()
+    }
+
+    fn about_open() {
+        NativeSys.about_open()
     }
 
     fn toast(kind: i32) {
@@ -344,6 +353,8 @@ priv struct MemoryState {
     priv settings_open_count: u64,
     priv settings_close_count: u64,
     priv settings_error: i32,
+    priv about_visible: bool,
+    priv about_open_count: u64,
     priv permission_prompts: u64,
     priv prefs_bits: i32,
     priv relaunch_count: u64,
@@ -371,6 +382,8 @@ priv fn empty_memory_state() -> MemoryState {
         settings_open_count: 0u64,
         settings_close_count: 0u64,
         settings_error: 0i32,
+        about_visible: false,
+        about_open_count: 0u64,
         permission_prompts: 0u64,
         prefs_bits: encode_prefs(default_prefs()),
         relaunch_count: 0u64,
@@ -381,7 +394,7 @@ priv fn empty_memory_state() -> MemoryState {
 }
 
 priv fn valid_event(code: i32) -> bool {
-    code >= EVENT_CAPTURE && code <= EVENT_RELAUNCH
+    code >= EVENT_CAPTURE && code <= EVENT_OPEN_ABOUT
 }
 
 priv fn valid_toast(kind: i32) -> bool {
@@ -428,6 +441,10 @@ pub service MemoryCtrl {
     fn settings_close_count() -> u64
     /// Current settings error code.
     fn settings_error() -> i32
+    /// True while the About window is open.
+    fn about_visible() -> bool
+    /// Number of `about_open` calls.
+    fn about_open_count() -> u64
     /// Number of screen recording permission guidance prompts.
     fn permission_prompt_count() -> u64
     /// Current persisted preferences bitfield in memory.
@@ -487,7 +504,7 @@ pub layer Native.Memory: Native, MemoryCtrl {
     }
 
     fn settings_is_open() -> i32 {
-        state.with_mutex { mut st => if st.settings_visible { 1i32 } else { 0i32 } }
+        state.with_mutex { mut st => if st.settings_visible || st.about_visible { 1i32 } else { 0i32 } }
     }
 
     fn pending_capture_spec() -> i32 {
@@ -528,7 +545,15 @@ pub layer Native.Memory: Native, MemoryCtrl {
     fn settings_close() {
         state.with_mutex { mut st =>
             st.settings_visible = false
+            st.about_visible = false
             st.settings_close_count += 1u64
+        }
+    }
+
+    fn about_open() {
+        state.with_mutex { mut st =>
+            st.about_visible = true
+            st.about_open_count += 1u64
         }
     }
 
@@ -650,6 +675,14 @@ pub layer Native.Memory: Native, MemoryCtrl {
 
     fn settings_error() -> i32 {
         state.with_mutex { mut st => st.settings_error }
+    }
+
+    fn about_visible() -> bool {
+        state.with_mutex { mut st => st.about_visible }
+    }
+
+    fn about_open_count() -> u64 {
+        state.with_mutex { mut st => st.about_open_count }
     }
 
     fn permission_prompt_count() -> u64 {

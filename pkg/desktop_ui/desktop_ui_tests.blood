@@ -327,9 +327,21 @@ test "memory prefs relaunch and quick save actions stay pure" {
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_CAPTURE_DELAY_3)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_TOGGLE_WINDOW_SNAP)
         desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_RELAUNCH)
+        desktop_ui.MemoryCtrl.push_event(desktop_ui.EVENT_OPEN_ABOUT)
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE_FULLSCREEN
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_CAPTURE_DELAY_3
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP
         assert desktop_ui.Native.poll() == desktop_ui.EVENT_RELAUNCH
+        assert desktop_ui.Native.poll() == desktop_ui.EVENT_OPEN_ABOUT
+
+        assert !desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.Native.settings_is_open() == 0i32
+        desktop_ui.Native.about_open()
+        assert desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.MemoryCtrl.about_open_count() == 1u64
+        assert desktop_ui.Native.settings_is_open() == 1i32
+        desktop_ui.Native.settings_close()
+        assert !desktop_ui.MemoryCtrl.about_visible()
+        assert desktop_ui.Native.settings_is_open() == 0i32
     }
 }
