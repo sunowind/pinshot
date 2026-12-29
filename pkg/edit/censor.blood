@@ -1,0 +1,291 @@
+/// Pure RGBA8 censor and redaction algorithms: solid fill, pixelate, and 3-pass box blur.
+namespace edit
+
+priv fn check_dst(dst: pinclip.RgbaImage) -> bool {
+    if dst.width == 0u32 || dst.height == 0u32 {
+        return false
+    }
+    let count: u64 = dst.width.to_u64() * dst.height.to_u64()
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    dst.pixels.len() == count * 4u64
+}
+
+/// Fills the normalized half-open rectangle `[x0, x1) × [y0, y1)` with opaque `ink`.
+pub fn solid_ink(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, ink: Ink) -> bool {
+    if !check_dst(dst) || x0 == x1 || y0 == y1 {
+        return false
+    }
+    let min_x: i64 = std.num.min(x0, x1)
+    let max_x: i64 = std.num.max(x0, x1)
+    let min_y: i64 = std.num.min(y0, y1)
+    let max_y: i64 = std.num.max(y0, y1)
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = std.num.max(0i64, min_x)
+    let right: i64 = std.num.min(img_w, max_x)
+    let top: i64 = std.num.max(0i64, min_y)
+    let bottom: i64 = std.num.min(img_h, max_y)
+    if left >= right || top >= bottom {
+        return false
+    }
+    let (r, g, b) = rgb(ink)
+    let stride: u64 = dst.width.to_u64()
+    let py: i64 = top
+    while py < bottom {
+        let row_off: u64 = py.to_u64() * stride
+        let px: i64 = left
+        while px < right {
+            let off: u64 = (row_off + px.to_u64()) * 4u64
+            dst.pixels[off] = r
+            dst.pixels[off + 1u64] = g
+            dst.pixels[off + 2u64] = b
+            dst.pixels[off + 3u64] = 255u8
+            px += 1i64
+        }
+        py += 1i64
+    }
+    true
+}
+
+/// Applies block-averaged mosaic pixelation to `[x0, x1) × [y0, y1)`.
+/// The block grid is anchored at `(min(x0,x1), min(y0,y1))` so partial crop clipping
+/// stays phase-aligned with unclipped exports.
+pub fn pixelate(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, block_size: u32) -> bool {
+    if !check_dst(dst) || x0 == x1 || y0 == y1 {
+        return false
+    }
+    let min_x: i64 = std.num.min(x0, x1)
+    let max_x: i64 = std.num.max(x0, x1)
+    let min_y: i64 = std.num.min(y0, y1)
+    let max_y: i64 = std.num.max(y0, y1)
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = std.num.max(0i64, min_x)
+    let right: i64 = std.num.min(img_w, max_x)
+    let top: i64 = std.num.max(0i64, min_y)
+    let bottom: i64 = std.num.min(img_h, max_y)
+    if left >= right || top >= bottom {
+        return false
+    }
+    let bs: i64 = if block_size < 2u32 { 2i64 } else { block_size.to_i64() }
+    let stride: u64 = dst.width.to_u64()
+
+    // Align starting block index so blocks stay anchored to (min_x, min_y).
+    let start_by: i64 = ((top - min_y) / bs) * bs + min_y
+    let start_bx: i64 = ((left - min_x) / bs) * bs + min_x
+
+    let by: i64 = start_by
+    while by < bottom {
+        let y_lo: i64 = std.num.max(top, by)
+        let y_hi: i64 = std.num.min(bottom, by + bs)
+        let bx: i64 = start_bx
+        while bx < right {
+            let x_lo: i64 = std.num.max(left, bx)
+            let x_hi: i64 = std.num.min(right, bx + bs)
+            let sr: u64 = 0u64
+            let sg: u64 = 0u64
+            let sb: u64 = 0u64
+            let sa: u64 = 0u64
+            let cnt: u64 = 0u64
+            let py: i64 = y_lo
+            while py < y_hi {
+                let row: u64 = py.to_u64() * stride
+                let px: i64 = x_lo
+                while px < x_hi {
+                    let off: u64 = (row + px.to_u64()) * 4u64
+                    sr += dst.pixels[off].to_u64()
+                    sg += dst.pixels[off + 1u64].to_u64()
+                    sb += dst.pixels[off + 2u64].to_u64()
+                    sa += dst.pixels[off + 3u64].to_u64()
+                    cnt += 1u64
+                    px += 1i64
+                }
+                py += 1i64
+            }
+            if cnt > 0u64 {
+                let half: u64 = cnt / 2u64
+                let ar: u8 = ((sr + half) / cnt).to_u8()
+                let ag: u8 = ((sg + half) / cnt).to_u8()
+                let ab: u8 = ((sb + half) / cnt).to_u8()
+                let aa: u8 = ((sa + half) / cnt).to_u8()
+                let wy: i64 = y_lo
+                while wy < y_hi {
+                    let row: u64 = wy.to_u64() * stride
+                    let wx: i64 = x_lo
+                    while wx < x_hi {
+                        let off: u64 = (row + wx.to_u64()) * 4u64
+                        dst.pixels[off] = ar
+                        dst.pixels[off + 1u64] = ag
+                        dst.pixels[off + 2u64] = ab
+                        dst.pixels[off + 3u64] = aa
+                        wx += 1i64
+                    }
+                    wy += 1i64
+                }
+            }
+            bx += bs
+        }
+        by += bs
+    }
+    true
+}
+
+priv fn box_blur_h(src: [u8], mut out: Vec<u8>, w: i64, h: i64, r: i64) {
+    let win: u64 = (2i64 * r + 1i64).to_u64()
+    let half: u64 = win / 2u64
+    let wu: u64 = w.to_u64()
+    let y: i64 = 0i64
+    while y < h {
+        let row: u64 = y.to_u64() * wu
+        let sr: u64 = 0u64
+        let sg: u64 = 0u64
+        let sb: u64 = 0u64
+        let sa: u64 = 0u64
+        let k: i64 = -r
+        while k <= r {
+            let sx: i64 = std.num.clamp(k, 0i64, w - 1i64)
+            let off: u64 = (row + sx.to_u64()) * 4u64
+            sr += src[off].to_u64()
+            sg += src[off + 1u64].to_u64()
+            sb += src[off + 2u64].to_u64()
+            sa += src[off + 3u64].to_u64()
+            k += 1i64
+        }
+        let x: i64 = 0i64
+        while x < w {
+            let dst_off: u64 = (row + x.to_u64()) * 4u64
+            out[dst_off] = ((sr + half) / win).to_u8()
+            out[dst_off + 1u64] = ((sg + half) / win).to_u8()
+            out[dst_off + 2u64] = ((sb + half) / win).to_u8()
+            out[dst_off + 3u64] = ((sa + half) / win).to_u8()
+            let drop_x: i64 = std.num.clamp(x - r, 0i64, w - 1i64)
+            let add_x: i64 = std.num.clamp(x + r + 1i64, 0i64, w - 1i64)
+            let d_off: u64 = (row + drop_x.to_u64()) * 4u64
+            let a_off: u64 = (row + add_x.to_u64()) * 4u64
+            sr = sr + src[a_off].to_u64() - src[d_off].to_u64()
+            sg = sg + src[a_off + 1u64].to_u64() - src[d_off + 1u64].to_u64()
+            sb = sb + src[a_off + 2u64].to_u64() - src[d_off + 2u64].to_u64()
+            sa = sa + src[a_off + 3u64].to_u64() - src[d_off + 3u64].to_u64()
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+priv fn box_blur_v(src: [u8], mut out: Vec<u8>, w: i64, h: i64, r: i64) {
+    let win: u64 = (2i64 * r + 1i64).to_u64()
+    let half: u64 = win / 2u64
+    let wu: u64 = w.to_u64()
+    let x: i64 = 0i64
+    while x < w {
+        let xu: u64 = x.to_u64()
+        let sr: u64 = 0u64
+        let sg: u64 = 0u64
+        let sb: u64 = 0u64
+        let sa: u64 = 0u64
+        let k: i64 = -r
+        while k <= r {
+            let sy: i64 = std.num.clamp(k, 0i64, h - 1i64)
+            let off: u64 = (sy.to_u64() * wu + xu) * 4u64
+            sr += src[off].to_u64()
+            sg += src[off + 1u64].to_u64()
+            sb += src[off + 2u64].to_u64()
+            sa += src[off + 3u64].to_u64()
+            k += 1i64
+        }
+        let y: i64 = 0i64
+        while y < h {
+            let dst_off: u64 = (y.to_u64() * wu + xu) * 4u64
+            out[dst_off] = ((sr + half) / win).to_u8()
+            out[dst_off + 1u64] = ((sg + half) / win).to_u8()
+            out[dst_off + 2u64] = ((sb + half) / win).to_u8()
+            out[dst_off + 3u64] = ((sa + half) / win).to_u8()
+            let drop_y: i64 = std.num.clamp(y - r, 0i64, h - 1i64)
+            let add_y: i64 = std.num.clamp(y + r + 1i64, 0i64, h - 1i64)
+            let d_off: u64 = (drop_y.to_u64() * wu + xu) * 4u64
+            let a_off: u64 = (add_y.to_u64() * wu + xu) * 4u64
+            sr = sr + src[a_off].to_u64() - src[d_off].to_u64()
+            sg = sg + src[a_off + 1u64].to_u64() - src[d_off + 1u64].to_u64()
+            sb = sb + src[a_off + 2u64].to_u64() - src[d_off + 2u64].to_u64()
+            sa = sa + src[a_off + 3u64].to_u64() - src[d_off + 3u64].to_u64()
+            y += 1i64
+        }
+        x += 1i64
+    }
+}
+
+/// Applies a pure-Blood 3-pass separable box blur (Gaussian approximation) to `[x0, x1) × [y0, y1)`.
+/// Allocates only local buffers for the clipped ROI, never the full frame.
+pub fn blur(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, radius: u32) -> bool {
+    if !check_dst(dst) || x0 == x1 || y0 == y1 {
+        return false
+    }
+    let min_x: i64 = std.num.min(x0, x1)
+    let max_x: i64 = std.num.max(x0, x1)
+    let min_y: i64 = std.num.min(y0, y1)
+    let max_y: i64 = std.num.max(y0, y1)
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = std.num.max(0i64, min_x)
+    let right: i64 = std.num.min(img_w, max_x)
+    let top: i64 = std.num.max(0i64, min_y)
+    let bottom: i64 = std.num.min(img_h, max_y)
+    if left >= right || top >= bottom {
+        return false
+    }
+    let roi_w: i64 = right - left
+    let roi_h: i64 = bottom - top
+    let r: i64 = std.num.clamp(radius.to_i64(), 1i64, 48i64)
+    let n_bytes: u64 = roi_w.to_u64() * roi_h.to_u64() * 4u64
+    let buf_a: Vec<u8> = Vec.filled<u8>(n_bytes, 0u8)
+    let buf_b: Vec<u8> = Vec.filled<u8>(n_bytes, 0u8)
+    let dst_stride: u64 = dst.width.to_u64()
+    let roi_stride: u64 = roi_w.to_u64()
+
+    // Extract local ROI.
+    let y: i64 = 0i64
+    while y < roi_h {
+        let src_row: u64 = (top + y).to_u64() * dst_stride
+        let roi_row: u64 = y.to_u64() * roi_stride
+        let x: i64 = 0i64
+        while x < roi_w {
+            let si: u64 = (src_row + (left + x).to_u64()) * 4u64
+            let di: u64 = (roi_row + x.to_u64()) * 4u64
+            buf_a[di] = dst.pixels[si]
+            buf_a[di + 1u64] = dst.pixels[si + 1u64]
+            buf_a[di + 2u64] = dst.pixels[si + 2u64]
+            buf_a[di + 3u64] = dst.pixels[si + 3u64]
+            x += 1i64
+        }
+        y += 1i64
+    }
+
+    // 3 separable passes approximate a Gaussian kernel smoothly.
+    let pass: u32 = 0u32
+    while pass < 3u32 {
+        box_blur_h(buf_a.view_of(), mut buf_b, roi_w, roi_h, r)
+        box_blur_v(buf_b.view_of(), mut buf_a, roi_w, roi_h, r)
+        pass += 1u32
+    }
+
+    // Write back to dst.
+    let wy: i64 = 0i64
+    while wy < roi_h {
+        let dst_row: u64 = (top + wy).to_u64() * dst_stride
+        let roi_row: u64 = wy.to_u64() * roi_stride
+        let wx: i64 = 0i64
+        while wx < roi_w {
+            let si: u64 = (roi_row + wx.to_u64()) * 4u64
+            let di: u64 = (dst_row + (left + wx).to_u64()) * 4u64
+            dst.pixels[di] = buf_a[si]
+            dst.pixels[di + 1u64] = buf_a[si + 1u64]
+            dst.pixels[di + 2u64] = buf_a[si + 2u64]
+            dst.pixels[di + 3u64] = buf_a[si + 3u64]
+            wx += 1i64
+        }
+        wy += 1i64
+    }
+    true
+}

@@ -5,7 +5,29 @@ const WIDTH: i64 = 720
 const HEIGHT: i64 = 440
 
 @derive(Copy, Eq)
-enum Action { Select, Rectangle, Arrow, Text, Color, Size, Undo, Redo, Cancel, Save, Pin, Copy }
+enum Action {
+    Select
+    Rectangle
+    Ellipse
+    Line
+    Arrow
+    Pencil
+    Marker
+    Censor
+    Number
+    Text
+    Color
+    Size
+    Undo
+    Redo
+    Cancel
+    Save
+    Pin
+    Copy
+}
+
+@derive(Copy, Eq)
+enum CensorMode { Pixelate, Blur, Solid }
 
 @derive(Copy, Eq)
 enum EditMode {
@@ -14,13 +36,21 @@ enum EditMode {
     ResizeMark { id: u64, orig: edit.Mark, handle: edit.Handle }
 }
 
+@derive(Copy)
+struct PreviewTex {
+    id: ui.ImageId
+    area: capture.Box
+    rev: u64
+}
+
 enum Input {
     Edit(ui.FieldChange)
     Confirm
     Discard
-    Down { x: i64, y: i64 }
-    Move { x: i64, y: i64 }
-    Up { x: i64, y: i64 }
+    Down { x: i64, y: i64, shift: bool = false }
+    Move { x: i64, y: i64, shift: bool = false }
+    Up { x: i64, y: i64, shift: bool = false }
+    Shift { held: bool }
     Space { held: bool }
     DeleteSelected
     Nudge { dx: i64, dy: i64 }
@@ -35,6 +65,8 @@ struct Editor {
     origin: Option<ui.app.Point> = .None
     tool: Action = .Rectangle
     style: Preset = Preset {}
+    censor_mode: CensorMode = .Pixelate
+    censor_level: u32 = 1
     typing: bool = false
     confirm: bool = false
     field: ui.TextField = ui.TextField {}
@@ -42,8 +74,11 @@ struct Editor {
     texts: Vec<TextMeta> = []
     restyle: Option<PendingTextStyle> = .None
     image: ui.ImageId
+    preview: Option<PreviewTex> = .None
+    rev: u64 = 0
     area: Option<capture.Box> = .None
     draft: Option<capture.Box> = .None
+    free_pts: Vec<edit.Point> = []
     gesture: capture.Gesture = .Ignore
     start_x: i64 = 0
     start_y: i64 = 0
@@ -52,6 +87,7 @@ struct Editor {
     last_x: i64 = 0
     last_y: i64 = 0
     space: bool = false
+    shift: bool = false
     selected: Option<u64> = .None
     edit_mode: EditMode = .None
     live_mark: Option<edit.Mark> = .None
@@ -65,19 +101,70 @@ fn editor() -> Editor {
     Editor { image: ui.ImageId.none(), history: edit.history() }
 }
 
+fn is_tool_action(a: Action) -> bool {
+    match a {
+        .Select | .Rectangle | .Ellipse | .Line | .Arrow | .Pencil | .Marker | .Censor | .Number | .Text => true
+        _ => false
+    }
+}
+
+fn is_directional_tool(a: Action) -> bool {
+    a == .Arrow || a == .Line
+}
+
+fn is_freeform_tool(a: Action) -> bool {
+    a == .Pencil || a == .Marker
+}
+
+fn censor_param(mode: CensorMode, level: u32, scale: i64) -> u16 {
+    let base: i64 = match mode {
+        .Pixelate => match level { 0 => 4, 2 => 12, _ => 8 }
+        .Blur => match level { 0 => 4, 2 => 14, _ => 8 }
+        .Solid => 1
+    }
+    (base * scale).to_u16()
+}
+
+fn next_censor_mode(m: CensorMode) -> CensorMode {
+    match m { .Pixelate => .Blur, .Blur => .Solid, .Solid => .Pixelate }
+}
+
 fn mark(s: Editor, b: capture.Box) -> edit.Mark {
     let k = s.scale
     let t = (stroke(s.style) * k).to_u32()
-    if s.tool == .Arrow {
-        edit.mark_arrow(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
-    } else {
-        edit.mark_rect(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
+    match s.tool {
+        .Arrow => edit.mark_arrow(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
+        .Line => edit.mark_line(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
+        .Ellipse => edit.mark_ellipse(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
+        .Censor => match s.censor_mode {
+            .Pixelate => edit.mark_pixelate(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, censor_param(.Pixelate, s.censor_level, k))
+            .Blur => edit.mark_blur(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, censor_param(.Blur, s.censor_level, k))
+            .Solid => edit.mark_solid(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, s.style.ink)
+        }
+        _ => edit.mark_rect(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
     }
+}
+
+fn constrained_end(s: Editor, x: i64, y: i64) -> (i64, i64) {
+    let .Some(b) = s.area else { return (x, y) }
+    let cx = std.num.clamp(x, b.x0, b.x1)
+    let cy = std.num.clamp(y, b.y0, b.y1)
+    if !s.shift { return (cx, cy) }
+    if is_directional_tool(s.tool) {
+        let (sx, sy) = edit.snap_45(s.start_x, s.start_y, cx, cy)
+        return (std.num.clamp(sx, b.x0, b.x1), std.num.clamp(sy, b.y0, b.y1))
+    }
+    if is_freeform_tool(s.tool) {
+        let (sx, sy) = edit.snap_axis(s.start_x, s.start_y, cx, cy)
+        return (std.num.clamp(sx, b.x0, b.x1), std.num.clamp(sy, b.y0, b.y1))
+    }
+    let (sx, sy) = edit.snap_square(s.start_x, s.start_y, cx, cy)
+    (std.num.clamp(sx, b.x0, b.x1), std.num.clamp(sy, b.y0, b.y1))
 }
 
 fn draw_box_from_endpoints(s: Editor) -> Option<capture.Box> {
     let .Some(b) = s.area else { return .None }
-    if s.tool == .Arrow {
+    if is_directional_tool(s.tool) {
         let sx = std.num.clamp(s.start_x, b.x0, b.x1)
         let sy = std.num.clamp(s.start_y, b.y0, b.y1)
         let ex = std.num.clamp(s.end_x, b.x0, b.x1)
@@ -114,7 +201,6 @@ fn pan_draw_endpoints(mut s: Editor, x: i64, y: i64) {
     s.end_y += cdy
 }
 
-// Unlike a rectangle, an arrow retains drag direction and can be axis-aligned.
 fn dragged(s: Editor, x: i64, y: i64) -> Option<capture.Box> {
     if s.gesture == .Draw {
         return draw_box_from_endpoints(s)
@@ -174,7 +260,8 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
         return false
     }
     let m = s.history.marks[idx]
-    if edit.mark_kind(m) == .Text {
+    let kind = edit.mark_kind(m)
+    if kind == .Text {
         let cur_font: u32 = if m.tile is .Some(ti) {
             if ti < s.texts.len() { s.texts[ti].font } else { s.style.font }
         } else { s.style.font }
@@ -183,13 +270,75 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
         s.restyle = .Some(PendingTextStyle { id: sel_id, ink: next_c, font: next_f })
         return true
     }
+    if edit.is_censor(kind) {
+        if color_change {
+            let next_kind: edit.Kind = match kind {
+                .Pixelate => .Blur
+                .Blur => .Solid
+                _ => .Pixelate
+            }
+            let next_param: u16 = match next_kind {
+                .Pixelate => censor_param(.Pixelate, s.censor_level, s.scale)
+                .Blur => censor_param(.Blur, s.censor_level, s.scale)
+                _ => 1u16
+            }
+            let updated = edit.Mark { kind: next_kind, param: next_param, ..m }
+            if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+        } else if kind == .Solid {
+            let updated = edit.Mark { ink: next_ink(m.ink), ..m }
+            if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+        } else {
+            let mode = if kind == .Pixelate { CensorMode.Pixelate } else { CensorMode.Blur }
+            let next_lv: u32 = if m.param <= censor_param(mode, 0, s.scale) {
+                1u32
+            } else if m.param <= censor_param(mode, 1, s.scale) {
+                2u32
+            } else { 0u32 }
+            let updated = edit.Mark { param: censor_param(mode, next_lv, s.scale), ..m }
+            if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
+        }
+        return true
+    }
     let updated = if color_change {
         edit.Mark { ink: next_ink(m.ink), ..m }
+    } else if kind == .Marker {
+        let cur_pt = m.thickness.to_i64() / (4 * s.scale)
+        let next_pt: i64 = match cur_pt { 3 => 5, 5 => 1, _ => 3 }
+        edit.Mark { thickness: (next_pt * 4 * s.scale).to_u32(), ..m }
     } else {
         edit.Mark { thickness: next_thickness(m.thickness, s.scale), ..m }
     }
-    let _ = edit.update_at(mut s.history, idx, updated)
+    if edit.update_at(mut s.history, idx, updated) { s.rev += 1 }
     true
+}
+
+fn push_free_point(mut s: Editor, x: i64, y: i64) {
+    let (cx, cy) = constrained_end(s, x, y)
+    if !s.free_pts.is_empty() {
+        let last = s.free_pts[s.free_pts.len() - 1]
+        if last.x == cx && last.y == cy { return }
+    }
+    s.free_pts.push(edit.Point { x: cx, y: cy })
+}
+
+fn commit_freeform(mut s: Editor) {
+    if s.free_pts.is_empty() { return }
+    let k = s.scale
+    let pts: Vec<edit.Point> = Vec.with_capacity(s.free_pts.len())
+    for p in s.free_pts {
+        pts.push(edit.Point { x: p.x * k, y: p.y * k })
+    }
+    let kind: edit.Kind = if s.tool == .Marker { .Marker } else { .Pencil }
+    let thickness: u32 = if s.tool == .Marker {
+        (stroke(s.style) * 4 * k).to_u32()
+    } else {
+        (stroke(s.style) * k).to_u32()
+    }
+    let passes: u32 = if s.tool == .Pencil { 2u32 } else { 1u32 }
+    if edit.add_freeform(mut s.history, pts.view_of(), kind, thickness, s.style.ink, passes) {
+        s.rev += 1
+    }
+    s.free_pts.clear()
 }
 
 fn act(mut s: Editor, action: Action) {
@@ -204,28 +353,40 @@ fn act(mut s: Editor, action: Action) {
         return
     }
     if s.area.is_none() || s.gesture != .Ignore || s.edit_mode != .None { return }
+    if is_tool_action(action) {
+        s.tool = action
+        if action != .Select { s.selected = .None }
+        return
+    }
     match action {
-        .Select => s.tool = .Select
-        .Rectangle | .Arrow | .Text => {
-            s.tool = action
-            s.selected = .None
-        }
         .Color => {
             if !apply_style_to_selected(mut s, true) {
-                cycle_color(mut s.style)
+                if s.tool == .Censor {
+                    s.censor_mode = next_censor_mode(s.censor_mode)
+                } else {
+                    cycle_color(mut s.style)
+                }
             }
         }
         .Size => {
             if !apply_style_to_selected(mut s, false) {
-                cycle_size(mut s.style, s.tool == .Text)
+                if s.tool == .Censor {
+                    if s.censor_mode == .Solid {
+                        cycle_color(mut s.style)
+                    } else {
+                        s.censor_level = (s.censor_level + 1) % 3
+                    }
+                } else {
+                    cycle_size(mut s.style, s.tool == .Text)
+                }
             }
         }
         .Undo => {
-            let _ = edit.undo(mut s.history)
+            if edit.undo(mut s.history) { s.rev += 1 }
             sync_selected(mut s)
         }
         .Redo => {
-            let _ = edit.redo(mut s.history)
+            if edit.redo(mut s.history) { s.rev += 1 }
             sync_selected(mut s)
         }
         _ => s.output = .Some(action)
@@ -246,10 +407,11 @@ fn change(mut s: Editor, input: Input) {
     match input {
         .Edit(_) | .Confirm | .Discard => {}
         .Space { held } => s.space = held
+        .Shift { held } => s.shift = held
         .DeleteSelected => {
             if s.gesture != .Ignore || s.edit_mode != .None { return }
             if selected_index(s) is .Some(idx) {
-                let _ = edit.delete_at(mut s.history, idx)
+                if edit.delete_at(mut s.history, idx) { s.rev += 1 }
                 s.selected = .None
             }
         }
@@ -258,19 +420,22 @@ fn change(mut s: Editor, input: Input) {
             if selected_index(s) is .Some(idx) {
                 let k = s.scale
                 let moved = edit.translate_mark(s.history.marks[idx], dx * k, dy * k, s.width * k, s.height * k)
-                let _ = edit.update_at(mut s.history, idx, moved)
+                if edit.update_at(mut s.history, idx, moved) { s.rev += 1 }
             }
         }
         .Blur => {
             s.space = false
+            s.shift = false
             s.pressed = .None
             s.gesture = .Ignore
             s.draft = .None
+            s.free_pts.clear()
             s.edit_mode = .None
             s.live_mark = .None
         }
         .Run { action } => act(mut s, action)
-        .Down { x, y } => {
+        .Down { x, y, shift } => {
+            s.shift = shift
             s.failed = false
             s.pressed = button_at(s, x, y)
             if s.pressed.is_some() { return }
@@ -286,7 +451,6 @@ fn change(mut s: Editor, input: Input) {
                 let px = x * k
                 let py = y * k
                 let slop = 6 * k
-                // Active handle resize works regardless of active tool while a mark is selected.
                 if s.selected is .Some(sel_id) {
                     if edit.find_id(s.history, sel_id) is .Some(idx) {
                         let m = s.history.marks[idx]
@@ -319,13 +483,30 @@ fn change(mut s: Editor, input: Input) {
                     s.typing = true
                     return
                 }
+                if s.tool == .Number {
+                    let n = edit.next_number(s.history)
+                    let t = (stroke(s.style) * k).to_u32()
+                    if edit.add(mut s.history, edit.mark_number(px, py, t, s.style.ink, n)) {
+                        s.rev += 1
+                    }
+                    s.gesture = .Ignore
+                    return
+                }
+                if is_freeform_tool(s.tool) {
+                    s.free_pts.clear()
+                    s.free_pts.push(edit.Point { x, y })
+                    s.gesture = .Draw
+                    s.draft = .None
+                    return
+                }
             } else {
                 s.selected = .None
             }
             s.gesture = g
             s.draft = if s.gesture == .Draw { .None } else { s.area }
         }
-        .Move { x, y } => {
+        .Move { x, y, shift } => {
+            s.shift = shift
             if s.edit_mode != .None {
                 update_live_edit(mut s, x, y)
                 s.last_x = x
@@ -333,11 +514,18 @@ fn change(mut s: Editor, input: Input) {
                 return
             }
             if s.gesture == .Draw {
+                if is_freeform_tool(s.tool) {
+                    push_free_point(mut s, x, y)
+                    s.last_x = x
+                    s.last_y = y
+                    return
+                }
                 if s.space {
                     pan_draw_endpoints(mut s, x, y)
-                } else if s.area is .Some(b) {
-                    s.end_x = std.num.clamp(x, b.x0, b.x1)
-                    s.end_y = std.num.clamp(y, b.y0, b.y1)
+                } else {
+                    let (cx, cy) = constrained_end(s, x, y)
+                    s.end_x = cx
+                    s.end_y = cy
                 }
                 s.last_x = x
                 s.last_y = y
@@ -348,7 +536,8 @@ fn change(mut s: Editor, input: Input) {
                 s.draft = dragged(s, x, y)
             }
         }
-        .Up { x, y } => {
+        .Up { x, y, shift } => {
+            s.shift = shift
             if s.pressed is .Some(action) {
                 s.pressed = .None
                 if button_at(s, x, y) == .Some(action) { act(mut s, action) }
@@ -363,7 +552,7 @@ fn change(mut s: Editor, input: Input) {
                 }
                 if s.live_mark is .Some(next) {
                     if edit.find_id(s.history, target_id) is .Some(idx) {
-                        let _ = edit.update_at(mut s.history, idx, next)
+                        if edit.update_at(mut s.history, idx, next) { s.rev += 1 }
                     }
                 }
                 s.edit_mode = .None
@@ -372,18 +561,27 @@ fn change(mut s: Editor, input: Input) {
             }
             if s.gesture == .Ignore { return }
             if s.gesture == .Draw {
-                if s.space {
-                    pan_draw_endpoints(mut s, x, y)
-                } else if s.area is .Some(b) {
-                    s.end_x = std.num.clamp(x, b.x0, b.x1)
-                    s.end_y = std.num.clamp(y, b.y0, b.y1)
-                }
-                if draw_box_from_endpoints(s) is .Some(b) {
-                    let _ = edit.add(mut s.history, mark(s, b))
+                if is_freeform_tool(s.tool) {
+                    push_free_point(mut s, x, y)
+                    commit_freeform(mut s)
+                } else {
+                    if s.space {
+                        pan_draw_endpoints(mut s, x, y)
+                    } else {
+                        let (cx, cy) = constrained_end(s, x, y)
+                        s.end_x = cx
+                        s.end_y = cy
+                    }
+                    if draw_box_from_endpoints(s) is .Some(b) {
+                        if edit.add(mut s.history, mark(s, b)) { s.rev += 1 }
+                    }
                 }
             } else {
                 let result = dragged(s, x, y)
-                if result.is_some() { s.area = result }
+                if result.is_some() {
+                    s.area = result
+                    s.rev += 1
+                }
             }
             s.gesture = .Ignore
             s.draft = .None
@@ -398,6 +596,36 @@ fn compose(frame: pinclip.RgbaImage, s: Editor) -> Option<pinclip.RgbaImage> {
     let .Some(img) = move cropped else { return .None }
     edit.render(s.history, mut img, b.x0 * s.scale, b.y0 * s.scale)
     .Some(move img)
+}
+
+fn release_preview(mut s: Editor, mut sh: ui.Window) needs { ui.WindowHost } {
+    if s.preview is .Some(old) {
+        sh.release_image(old.id)
+        s.preview = .None
+    }
+}
+
+// Uploads the exact RGBA8 output of `compose()` as a selection-sized preview texture so
+// on-screen preview is byte-for-byte identical to Copy/Pin/Save for every tool.
+fn sync_preview(frame: pinclip.RgbaImage, mut s: Editor, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if s.gesture != .Ignore || s.edit_mode != .None { return false }
+    let .Some(b) = s.area else {
+        if s.preview.is_some() { release_preview(mut s, mut sh); return true }
+        return false
+    }
+    if s.history.marks.is_empty() {
+        if s.preview.is_some() { release_preview(mut s, mut sh); return true }
+        return false
+    }
+    if s.preview is .Some(cur) {
+        if cur.area == b && cur.rev == s.rev { return false }
+    }
+    let .Some(img) = compose(frame, s) else { return false }
+    let id = sh.upload_image(img.pixels.view_of(), img.width.to_u64(), img.height.to_u64())
+    if id.is_none() { return false }
+    release_preview(mut s, mut sh)
+    s.preview = .Some(PreviewTex { id, area: b, rev: s.rev })
+    true
 }
 
 fn save_selection(frame: pinclip.RgbaImage, mut s: Editor) -> bool
@@ -473,11 +701,15 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut
         if s.restyle.is_some() {
             let updated = false
             let _ = r.with_window(1, |mut sh| { updated = apply_restyle(mut s, mut sh) })
-            if updated { r.invalidate_all() }
+            if updated {
+                s.rev += 1
+                r.invalidate_all()
+            }
         }
         if s.confirm {
             s.confirm = false
             let _ = r.with_window(1, |mut sh| { commit_text(mut s, mut sh) })
+            s.rev += 1
             r.invalidate_all()
         }
         if !s.textures.is_empty() {
@@ -496,6 +728,9 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut
             }
             r.invalidate_all()
         }
+        let prev_changed = false
+        let _ = r.with_window(1, |mut sh| { prev_changed = sync_preview(frame, mut s, mut sh) })
+        if prev_changed { r.invalidate_all() }
         if s.output == .Some(.Save) {
             // Keep the modal save panel above the full-screen editor.
             let _ = r.with_window(1, |mut sh| { let _ = sh.set_window_level(.Normal) })
@@ -546,7 +781,7 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut
 
 // A captured frame must cover the entire logical display at one backing scale.
 fn screen_editor(screen: capture.Screen) -> Option<Editor> {
-    if screen.width < CELL * BUTTONS + 8 || screen.height < 120 { return .None }
+    if screen.width < BAR_W + 8 || screen.height < 120 { return .None }
     let k = screen.frame.width.to_i64() / screen.width
     if k < 1 || k > 2 || screen.width * k != screen.frame.width.to_i64()
         || screen.height != screen.frame.height.to_i64() / k || screen.frame.height.to_i64() % k != 0 {

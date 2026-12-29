@@ -1,0 +1,183 @@
+namespace edit.tools_tests
+
+priv fn striped_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            let hi: bool = (x % 2u64) == 0u64
+            pixels.push(if hi { 220u8 } else { 20u8 })
+            pixels.push(if hi { 100u8 } else { 180u8 })
+            pixels.push(if (y % 2u64) == 0u64 { 200u8 } else { 40u8 })
+            pixels.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn flat_image(w: u32, h: u32, r: u8, g: u8, b: u8) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let n: u64 = w.to_u64() * h.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(255u8)
+        i += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn px(img: pinclip.RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let off: u64 = (y * img.width.to_u64() + x) * 4u64
+    (img.pixels[off], img.pixels[off + 1u64], img.pixels[off + 2u64], img.pixels[off + 3u64])
+}
+
+test "pixelate averages blocks, clips edges and leaves outside pixels untouched" {
+    let before: pinclip.RgbaImage = striped_image(24u32, 24u32)
+    let img: pinclip.RgbaImage = striped_image(24u32, 24u32)
+    assert edit.pixelate(mut img, 4, 4, 16, 16, 4u32)
+    // Inside a 4x4 block all pixels are identical and averaged near (120, 140, 120).
+    let sample = px(img, 4u64, 4u64)
+    assert sample == (120u8, 140u8, 120u8, 255u8)
+    assert px(img, 7u64, 7u64) == sample
+    // Outside region untouched.
+    assert px(img, 0u64, 0u64) == px(before, 0u64, 0u64)
+    assert px(img, 20u64, 20u64) == px(before, 20u64, 20u64)
+
+    // Boundary clipping works cleanly when extending past image edge.
+    let edge: pinclip.RgbaImage = striped_image(12u32, 12u32)
+    assert edit.pixelate(mut edge, -4, -4, 8, 8, 4u32)
+    assert px(edge, 0u64, 0u64) == px(edge, 3u64, 3u64)
+}
+
+test "3-pass box blur smooths high-contrast ROI without bleeding outside" {
+    let img: pinclip.RgbaImage = flat_image(32u32, 32u32, 20u8, 20u8, 20u8)
+    // Paint a bright white vertical bar in the middle of the ROI.
+    assert edit.solid_ink(mut img, 14, 6, 18, 26, .Yellow)
+    let before_outside = px(img, 2u64, 16u64)
+    assert edit.blur(mut img, 6, 6, 26, 26, 3u32)
+    // Center peak softened below 255 and neighbors picked up yellow energy.
+    let (cr, _, _, _) = px(img, 16u64, 16u64)
+    let (nr, _, _, _) = px(img, 12u64, 16u64)
+    assert cr < 250u8 && cr > 80u8
+    assert nr > 25u8
+    // Outside ROI untouched.
+    assert px(img, 2u64, 16u64) == before_outside
+}
+
+test "censor layer renders before vector marks regardless of insertion order" {
+    let h: edit.History = edit.history()
+    // Add a blue rectangle first, then add a pixelate censor overlapping it.
+    assert edit.add(mut h, edit.mark_rect(4, 4, 20, 20, 2u32, .Blue))
+    assert edit.add(mut h, edit.mark_pixelate(0, 0, 24, 24, 4u16))
+
+    let img: pinclip.RgbaImage = striped_image(24u32, 24u32)
+    edit.render(h, mut img, 0, 0)
+    // Background inside the rect is pixelated, while the blue border on top stays crisp blue!
+    assert px(img, 10u64, 10u64) == (120u8, 140u8, 120u8, 255u8)
+    assert px(img, 4u64, 4u64) == (0u8, 0u8, 255u8, 255u8)
+}
+
+test "number badges auto-increment, fall back on undo/delete and auto-contrast text" {
+    let h: edit.History = edit.history()
+    assert edit.next_number(h) == 1u16
+    assert edit.add(mut h, edit.mark_number(40, 40, 4u32, .Red, edit.next_number(h)))
+    assert edit.next_number(h) == 2u16
+    assert edit.add(mut h, edit.mark_number(90, 40, 4u32, .Yellow, edit.next_number(h)))
+    assert edit.next_number(h) == 3u16
+    assert edit.undo(mut h)
+    assert edit.next_number(h) == 2u16
+    assert edit.redo(mut h)
+    assert edit.delete_at(mut h, 1u64)
+    assert edit.next_number(h) == 2u16
+
+    // Re-add #2 in yellow (light ink -> dark digit pixels) and render both.
+    assert edit.add(mut h, edit.mark_number(90, 40, 4u32, .Yellow, 2u16))
+    let img: pinclip.RgbaImage = flat_image(140u32, 80u32, 50u8, 50u8, 50u8)
+    edit.render(h, mut img, 0, 0)
+
+    let white_in_red: u64 = 0u64
+    for y in 24u64..56u64 {
+        for x in 24u64..56u64 {
+            if px(img, x, y) == (255u8, 255u8, 255u8, 255u8) { white_in_red += 1u64 }
+        }
+    }
+    let dark_in_yellow: u64 = 0u64
+    for y in 24u64..56u64 {
+        for x in 74u64..106u64 {
+            if px(img, x, y) == (18u8, 22u8, 30u8, 255u8) { dark_in_yellow += 1u64 }
+        }
+    }
+    assert white_in_red > 15u64
+    assert dark_in_yellow > 15u64
+}
+
+test "ellipse, line and 45-degree / square snapping render cleanly at 1x and 2x" {
+    // 45-degree snap from (10,10) toward (48, 20) -> horizontal (0 deg) or 45 deg.
+    let (sx, sy) = edit.snap_45(10, 10, 50, 14)
+    assert sy == 10 && sx > 45
+    let (dx, dy) = edit.snap_45(10, 10, 40, 38)
+    assert (dx - 10) == (dy - 10) && dx > 35
+
+    let (qx, qy) = edit.snap_square(10, 10, 50, 25)
+    assert qx == 50 && qy == 50
+
+    let img: pinclip.RgbaImage = flat_image(80u32, 80u32, 0u8, 0u8, 0u8)
+    assert edit.ellipse_ink(mut img, 10, 10, 70, 50, 4u32, .Green)
+    // Top rim painted green, center untouched black.
+    let (_, tg, _, _) = px(img, 40u64, 11u64)
+    assert tg > 200u8
+    assert px(img, 40u64, 30u64) == (0u8, 0u8, 0u8, 255u8)
+
+    let limg: pinclip.RgbaImage = flat_image(60u32, 60u32, 0u8, 0u8, 0u8)
+    assert edit.line_ink(mut limg, 5, 30, 55, 30, 4u32, .Red)
+    assert px(limg, 30u64, 30u64) == (255u8, 0u8, 0u8, 255u8)
+    assert px(limg, 30u64, 10u64) == (0u8, 0u8, 0u8, 255u8)
+}
+
+test "chaikin pencil smoothing and translucent marker never self-compound" {
+    let raw: Vec<edit.Point> = [
+        edit.Point { x: 10, y: 10 },
+        edit.Point { x: 30, y: 10 },
+        edit.Point { x: 30, y: 30 },
+    ]
+    let smoothed: Vec<edit.Point> = edit.chaikin_smooth(raw.view_of(), 2u32)
+    assert smoothed.len() > raw.len()
+    assert smoothed[0u64] == raw[0u64]
+    assert smoothed[smoothed.len() - 1u64] == raw[2u64]
+
+    // Self-crossing marker stroke: crossing pixel must have exact same blended color as non-crossing pixel.
+    let cross: Vec<edit.Point> = [
+        edit.Point { x: 10, y: 30 },
+        edit.Point { x: 50, y: 30 },
+        edit.Point { x: 50, y: 10 },
+        edit.Point { x: 30, y: 10 },
+        edit.Point { x: 30, y: 50 },
+    ]
+    let h: edit.History = edit.history()
+    assert edit.add_freeform(mut h, cross.view_of(), .Marker, 10u32, .Yellow, 0u32)
+    let img: pinclip.RgbaImage = flat_image(64u32, 64u32, 0u8, 0u8, 0u8)
+    edit.render(h, mut img, 0, 0)
+    // Intersection at (30, 30) must match single-pass stroke at (18, 30) (no double-darkening!).
+    assert px(img, 30u64, 30u64) == px(img, 18u64, 30u64)
+    let (r, g, b, a) = px(img, 30u64, 30u64)
+    assert r == 90u8 && g == 90u8 && b == 0u8 && a == 255u8
+
+    // Moving a freeform mark translates it accurately and path-based hit_top tracks it.
+    let moved: edit.Mark = edit.translate_mark(h.marks[0u64], 5, 4, 100, 100)
+    assert edit.update_at(mut h, 0u64, moved)
+    assert edit.hit_top(h, 23, 34, 2) == .Some(0u64)
+    // Empty corner inside bbox does not falsely hit the stroke!
+    assert edit.hit_top(h, 16, 48, 2).is_none()
+
+    // Undo and overwrite discards path buffer cleanly.
+    assert edit.undo(mut h)
+    assert edit.undo(mut h)
+    assert edit.add(mut h, edit.mark_rect(1, 1, 5, 5, 1u32, .Red))
+    assert h.paths.is_empty()
+}

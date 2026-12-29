@@ -45,7 +45,7 @@
 - **验收**：现有矩形/箭头/文字零回归；全部新增交互与“预览 == 导出 RGBA8”通过离线单测与 `scripts/verify.sh`。
 
 #### M2（优先批）：高频标注工具集（纯 Blood，零新增 FFI）
-- **状态**：进行中
+- **状态**：已完成
 - **目标**：补齐日常截图最高频的脱敏、序号、画笔、荧光笔与基础几何工具，并通过离屏选区合成纹理保证预览与导出完全一致。
 - **落位**：`pkg/edit/`（`censor.blood`、`number.blood`、`freeform.blood`、`shapes.blood`）+ `pinshot/` 紧凑工具栏接线。
 - **核心能力**：
@@ -57,7 +57,7 @@
 - **验收**：纯 RGBA8 算法均有 1×/2× 与边界裁剪生成图单测；无 CoreImage 依赖；内存峰值可控；通过 `scripts/verify.sh`。
 
 #### M3：智能选区——窗口吸附与像素边缘吸附（纯 Blood + 极薄 ObjC 桥）
-- **状态**：待开始
+- **状态**：进行中
 - **目标**：提升框选效率，支持窗口悬停/点击吸附与基于像素梯度的边缘吸附。
 - **落位**：
   - `pkg/capture/screen.m`：仅新增 4 个极薄 `CGWindowListCopyWindowInfo` 只读查询函数（排除本进程窗口，保留 Z-order，输出当前屏顶左逻辑坐标窗口列表）并补 `scripts/check-screen.m` 无头检查。

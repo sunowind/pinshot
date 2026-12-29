@@ -1,0 +1,179 @@
+/// Auto-incrementing numbered circle badge annotations rendered purely in Blood.
+namespace edit
+
+/// Returns the next unused positive number (1 + highest existing `.Number` mark, or 1).
+pub fn next_number(h: History) -> u16 {
+    let highest: u16 = 0u16
+    let i: u64 = 0u64
+    while i < h.marks.len() {
+        let m: Mark = h.marks[i]
+        if mark_kind(m) == .Number && m.param > highest {
+            highest = m.param
+        }
+        i += 1u64
+    }
+    if highest < 999u16 { highest + 1u16 } else { 999u16 }
+}
+
+/// Computes pixel radius for a numbered badge from pixel stroke thickness.
+pub fn number_radius(thickness: u32) -> i64 {
+    let r: i64 = thickness.to_i64() * 4i64
+    if r < 10i64 { 10i64 } else { r }
+}
+
+/// Builds a numbered circle mark centered at `(cx, cy)` in original-image pixels.
+pub fn mark_number(cx: i64, cy: i64, thickness: u32, ink: Ink, value: u16) -> Mark {
+    let r: i64 = number_radius(thickness)
+    let x0: i64 = if cx > r { cx - r } else { 0i64 }
+    let y0: i64 = if cy > r { cy - r } else { 0i64 }
+    let n: u16 = if value == 0u16 { 1u16 } else if value > 999u16 { 999u16 } else { value }
+    Mark {
+        x0: x0,
+        y0: y0,
+        x1: x0 + r * 2i64,
+        y1: y0 + r * 2i64,
+        thickness: thickness,
+        arrow: false,
+        ink: ink,
+        tile: .None,
+        kind: .Number,
+        param: n,
+    }
+}
+
+/// 5x7 crisp bitmap glyph rows for digits 0..9 (bit 4 is leftmost pixel).
+priv fn digit_row(digit: u16, row: i64) -> u8 {
+    match digit {
+        0u16 => match row { 0 => 14u8, 1 => 17u8, 2 => 19u8, 3 => 21u8, 4 => 25u8, 5 => 17u8, _ => 14u8 }
+        1u16 => match row { 0 => 4u8, 1 => 12u8, 2 => 4u8, 3 => 4u8, 4 => 4u8, 5 => 4u8, _ => 14u8 }
+        2u16 => match row { 0 => 14u8, 1 => 17u8, 2 => 1u8, 3 => 6u8, 4 => 8u8, 5 => 16u8, _ => 31u8 }
+        3u16 => match row { 0 => 14u8, 1 => 17u8, 2 => 1u8, 3 => 6u8, 4 => 1u8, 5 => 17u8, _ => 14u8 }
+        4u16 => match row { 0 => 2u8, 1 => 6u8, 2 => 10u8, 3 => 18u8, 4 => 31u8, 5 => 2u8, _ => 2u8 }
+        5u16 => match row { 0 => 31u8, 1 => 16u8, 2 => 30u8, 3 => 1u8, 4 => 1u8, 5 => 17u8, _ => 14u8 }
+        6u16 => match row { 0 => 6u8, 1 => 8u8, 2 => 16u8, 3 => 30u8, 4 => 17u8, 5 => 17u8, _ => 14u8 }
+        7u16 => match row { 0 => 31u8, 1 => 1u8, 2 => 2u8, 3 => 4u8, 4 => 8u8, 5 => 8u8, _ => 8u8 }
+        8u16 => match row { 0 => 14u8, 1 => 17u8, 2 => 17u8, 3 => 14u8, 4 => 17u8, 5 => 17u8, _ => 14u8 }
+        _ => match row { 0 => 14u8, 1 => 17u8, 2 => 17u8, 3 => 15u8, 4 => 1u8, 5 => 2u8, _ => 12u8 }
+    }
+}
+
+priv fn digit_bit(digit: u16, col: i64, row: i64) -> bool {
+    if col < 0i64 || col >= 5i64 || row < 0i64 || row >= 7i64 {
+        return false
+    }
+    let bits: u8 = digit_row(digit, row)
+    let shift: u8 = (4i64 - col).to_u8()
+    ((bits >> shift) & 1u8) != 0u8
+}
+
+/// Renders an anti-aliased numbered circle badge inside `[x0, x1) × [y0, y1)`.
+pub fn number_badge(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, value: u16, ink: Ink) -> bool {
+    if x0 == x1 || y0 == y1 || !check_dst(dst) {
+        return false
+    }
+    let min_x: i64 = std.num.min(x0, x1)
+    let max_x: i64 = std.num.max(x0, x1)
+    let min_y: i64 = std.num.min(y0, y1)
+    let max_y: i64 = std.num.max(y0, y1)
+    let diam: f64 = std.f64.min((max_x - min_x).to_f64(), (max_y - min_y).to_f64())
+    let radius: f64 = diam * 0.5
+    if !(radius >= 4.0) {
+        return false
+    }
+    let cx: f64 = (min_x + max_x).to_f64() * 0.5
+    let cy: f64 = (min_y + max_y).to_f64() * 0.5
+    let (r, g, b) = rgb(ink)
+    let luma: u64 = 299u64 * r.to_u64() + 587u64 * g.to_u64() + 114u64 * b.to_u64()
+    let (tr, tg, tb) = if luma > 153000u64 { (18u8, 22u8, 30u8) } else { (255u8, 255u8, 255u8) }
+
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = std.num.max(0i64, std.f64.floor(cx - radius - 1.5).to_i64())
+    let right: i64 = std.num.min(img_w, std.f64.ceil(cx + radius + 1.5).to_i64())
+    let top: i64 = std.num.max(0i64, std.f64.floor(cy - radius - 1.5).to_i64())
+    let bottom: i64 = std.num.min(img_h, std.f64.ceil(cy + radius + 1.5).to_i64())
+    if left >= right || top >= bottom {
+        return false
+    }
+
+    let drew: bool = false
+    let py: i64 = top
+    while py < bottom {
+        let dy: f64 = py.to_f64() + 0.5 - cy
+        let px: i64 = left
+        while px < right {
+            let dx: f64 = px.to_f64() + 0.5 - cx
+            let d: f64 = std.f64.hypot(dx, dy)
+            let cov: f64 = std.f64.clamp(radius + 0.5 - d, 0.0, 1.0)
+            if cov > 0.0 {
+                let sa: u8 = std.f64.round(cov * 255.0).to_u8()
+                if sa > 0u8 {
+                    blend_rgba(mut dst, px, py, r, g, b, sa)
+                    drew = true
+                }
+            }
+            px += 1i64
+        }
+        py += 1i64
+    }
+
+    // Extract digits (1..999).
+    let n: u16 = if value == 0u16 { 1u16 } else if value > 999u16 { 999u16 } else { value }
+    let digits: Vec<u16> = Vec.new()
+    if n >= 100u16 {
+        digits.push(n / 100u16)
+        digits.push((n / 10u16) % 10u16)
+        digits.push(n % 10u16)
+    } else if n >= 10u16 {
+        digits.push(n / 10u16)
+        digits.push(n % 10u16)
+    } else {
+        digits.push(n)
+    }
+
+    let count: i64 = digits.len().to_i64()
+    let grid_w: i64 = count * 5i64 + (count - 1i64)
+    let grid_h: i64 = 7i64
+    let max_text_w: f64 = radius * 1.45
+    let max_text_h: f64 = radius * 1.15
+    let scale_f: f64 = std.f64.min(max_text_w / grid_w.to_f64(), max_text_h / grid_h.to_f64())
+    let cell: i64 = std.num.max(1i64, std.f64.floor(scale_f).to_i64())
+    let total_w: i64 = grid_w * cell
+    let total_h: i64 = grid_h * cell
+    let ox: i64 = std.f64.round(cx).to_i64() - total_w / 2i64
+    let oy: i64 = std.f64.round(cy).to_i64() - total_h / 2i64
+
+    let di: u64 = 0u64
+    while di < digits.len() {
+        let d_val: u16 = digits[di]
+        let dx0: i64 = ox + di.to_i64() * 6i64 * cell
+        let gy: i64 = 0i64
+        while gy < 7i64 {
+            let gx: i64 = 0i64
+            while gx < 5i64 {
+                if digit_bit(d_val, gx, gy) {
+                    let sy: i64 = 0i64
+                    while sy < cell {
+                        let py_d: i64 = oy + gy * cell + sy
+                        if py_d >= 0i64 && py_d < img_h {
+                            let sx: i64 = 0i64
+                            while sx < cell {
+                                let px_d: i64 = dx0 + gx * cell + sx
+                                if px_d >= 0i64 && px_d < img_w {
+                                    blend_rgba(mut dst, px_d, py_d, tr, tg, tb, 255u8)
+                                    drew = true
+                                }
+                                sx += 1i64
+                            }
+                        }
+                        sy += 1i64
+                    }
+                }
+                gx += 1i64
+            }
+            gy += 1i64
+        }
+        di += 1u64
+    }
+    drew
+}

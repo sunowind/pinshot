@@ -137,12 +137,52 @@ pub fn hit_handle(m: Mark, x: i64, y: i64, slop: i64) -> Option<Handle> {
     .None
 }
 
+priv fn hit_path_stroke(pts: [Point], ox: i64, oy: i64, thickness: u32, x: i64, y: i64, pad: i64) -> bool {
+    if pts.is_empty() {
+        return false
+    }
+    let r: f64 = thickness.to_f64() * 0.5 + pad.to_f64() + 2.0
+    let r2: f64 = r * r
+    let px: f64 = x.to_f64()
+    let py: f64 = y.to_f64()
+    if pts.len() == 1u64 {
+        let dx: f64 = px - (ox + pts[0u64].x).to_f64()
+        let dy: f64 = py - (oy + pts[0u64].y).to_f64()
+        return dx * dx + dy * dy <= r2
+    }
+    let i: u64 = 0u64
+    while i + 1u64 < pts.len() {
+        let d2: f64 = dist_sq_segment(
+            px, py,
+            (ox + pts[i].x).to_f64(), (oy + pts[i].y).to_f64(),
+            (ox + pts[i + 1u64].x).to_f64(), (oy + pts[i + 1u64].y).to_f64(),
+        )
+        if d2 <= r2 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Finds the topmost (most recently added) annotation hit by `(x, y)` within `slop`.
 pub fn hit_top(h: History, x: i64, y: i64, slop: i64) -> Option<u64> {
+    let pad: i64 = if slop > 0i64 { slop } else { 0i64 }
     let i: u64 = h.marks.len()
     while i > 0u64 {
         i -= 1u64
-        if hit_mark(h.marks[i], x, y, slop) {
+        let m: Mark = h.marks[i]
+        let kind: Kind = mark_kind(m)
+        if (kind == .Pencil || kind == .Marker) && m.path > 0u16 {
+            let pidx: u64 = (m.path - 1u16).to_u64()
+            if pidx < h.paths.len() {
+                if hit_path_stroke(h.paths[pidx].view_of(), m.x0, m.y0, m.thickness, x, y, pad) {
+                    return .Some(i)
+                }
+                continue
+            }
+        }
+        if hit_mark(m, x, y, pad) {
             return .Some(i)
         }
     }

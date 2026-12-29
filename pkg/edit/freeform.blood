@@ -1,0 +1,175 @@
+/// Freehand pencil (with Chaikin smoothing) and semi-transparent marker rendering over RGBA8.
+namespace edit
+
+/// Fixed highlighter opacity (~35% alpha, matching standard translucent marker strokes).
+pub const MARKER_ALPHA: u8 = 90u8
+
+/// Snaps `(x, y)` to a horizontal or vertical axis relative to `(sx, sy)`.
+pub fn snap_axis(sx: i64, sy: i64, x: i64, y: i64) -> (i64, i64) {
+    let dx: i64 = x - sx
+    let dy: i64 = y - sy
+    let adx: i64 = if dx < 0i64 { -dx } else { dx }
+    let ady: i64 = if dy < 0i64 { -dy } else { dy }
+    if adx >= ady { (x, sy) } else { (sx, y) }
+}
+
+/// Applies `passes` iterations of Chaikin corner-cutting smoothing, preserving endpoints.
+pub fn chaikin_smooth(pts: [Point], passes: u32) -> Vec<Point> {
+    let cur: Vec<Point> = Vec.with_capacity(pts.len())
+    let i: u64 = 0u64
+    while i < pts.len() {
+        cur.push(pts[i])
+        i += 1u64
+    }
+    if cur.len() <= 2u64 || passes == 0u32 {
+        return cur
+    }
+    let p: u32 = 0u32
+    while p < passes {
+        let next: Vec<Point> = Vec.with_capacity(cur.len() * 2u64)
+        next.push(cur[0u64])
+        let k: u64 = 0u64
+        while k + 1u64 < cur.len() {
+            let a: Point = cur[k]
+            let b: Point = cur[k + 1u64]
+            let qx: i64 = (3i64 * a.x + b.x + 2i64) / 4i64
+            let qy: i64 = (3i64 * a.y + b.y + 2i64) / 4i64
+            let rx: i64 = (a.x + 3i64 * b.x + 2i64) / 4i64
+            let ry: i64 = (a.y + 3i64 * b.y + 2i64) / 4i64
+            next.push(Point { x: qx, y: qy })
+            next.push(Point { x: rx, y: ry })
+            k += 1u64
+        }
+        next.push(cur[cur.len() - 1u64])
+        cur = move next
+        p += 1u32
+    }
+    cur
+}
+
+/// Renders a freehand polyline whose coordinates in `pts` are relative to `(origin_x, origin_y)`.
+/// Uses a tight local single-channel coverage mask (`max` per pixel) composited ONCE at `alpha`,
+/// so self-intersecting translucent marker strokes never double-darken.
+pub fn freeform_ink(
+    mut dst: pinclip.RgbaImage,
+    pts: [Point],
+    origin_x: i64,
+    origin_y: i64,
+    thickness: u32,
+    ink: Ink,
+    alpha: u8,
+) -> bool {
+    if thickness == 0u32 || alpha == 0u8 || pts.is_empty() || !check_dst(dst) {
+        return false
+    }
+    let radius: f64 = thickness.to_f64() * 0.5
+    let pad: i64 = std.f64.ceil(radius + 1.5).to_i64()
+
+    let min_x: i64 = origin_x + pts[0u64].x
+    let max_x: i64 = min_x
+    let min_y: i64 = origin_y + pts[0u64].y
+    let max_y: i64 = min_y
+    let i: u64 = 1u64
+    while i < pts.len() {
+        let px: i64 = origin_x + pts[i].x
+        let py: i64 = origin_y + pts[i].y
+        if px < min_x { min_x = px }
+        if px > max_x { max_x = px }
+        if py < min_y { min_y = py }
+        if py > max_y { max_y = py }
+        i += 1u64
+    }
+
+    let img_w: i64 = dst.width.to_i64()
+    let img_h: i64 = dst.height.to_i64()
+    let left: i64 = std.num.max(0i64, min_x - pad)
+    let right: i64 = std.num.min(img_w, max_x + pad + 1i64)
+    let top: i64 = std.num.max(0i64, min_y - pad)
+    let bottom: i64 = std.num.min(img_h, max_y + pad + 1i64)
+    if left >= right || top >= bottom {
+        return false
+    }
+
+    let bw: i64 = right - left
+    let bh: i64 = bottom - top
+    let mask: Vec<u8> = Vec.filled<u8>(bw.to_u64() * bh.to_u64(), 0u8)
+    let bwu: u64 = bw.to_u64()
+
+    if pts.len() == 1u64 {
+        let cx: f64 = (origin_x + pts[0u64].x).to_f64() + 0.5
+        let cy: f64 = (origin_y + pts[0u64].y).to_f64() + 0.5
+        let py: i64 = top
+        while py < bottom {
+            let pfy: f64 = py.to_f64() + 0.5
+            let row: u64 = (py - top).to_u64() * bwu
+            let px: i64 = left
+            while px < right {
+                let d: f64 = std.f64.hypot(px.to_f64() + 0.5 - cx, pfy - cy)
+                let cov: f64 = std.f64.clamp(radius + 0.5 - d, 0.0, 1.0)
+                if cov > 0.0 {
+                    let c8: u8 = std.f64.round(cov * 255.0).to_u8()
+                    let idx: u64 = row + (px - left).to_u64()
+                    if c8 > mask[idx] { mask[idx] = c8 }
+                }
+                px += 1i64
+            }
+            py += 1i64
+        }
+    } else {
+        let s: u64 = 0u64
+        while s + 1u64 < pts.len() {
+            let ax_i: i64 = origin_x + pts[s].x
+            let ay_i: i64 = origin_y + pts[s].y
+            let bx_i: i64 = origin_x + pts[s + 1u64].x
+            let by_i: i64 = origin_y + pts[s + 1u64].y
+            let s_left: i64 = std.num.max(left, std.num.min(ax_i, bx_i) - pad)
+            let s_right: i64 = std.num.min(right, std.num.max(ax_i, bx_i) + pad + 1i64)
+            let s_top: i64 = std.num.max(top, std.num.min(ay_i, by_i) - pad)
+            let s_bottom: i64 = std.num.min(bottom, std.num.max(ay_i, by_i) + pad + 1i64)
+            let ax: f64 = ax_i.to_f64() + 0.5
+            let ay: f64 = ay_i.to_f64() + 0.5
+            let bx: f64 = bx_i.to_f64() + 0.5
+            let by: f64 = by_i.to_f64() + 0.5
+            let py: i64 = s_top
+            while py < s_bottom {
+                let pfy: f64 = py.to_f64() + 0.5
+                let row: u64 = (py - top).to_u64() * bwu
+                let px: i64 = s_left
+                while px < s_right {
+                    let d: f64 = point_segment_dist(px.to_f64() + 0.5, pfy, ax, ay, bx, by)
+                    let cov: f64 = std.f64.clamp(radius + 0.5 - d, 0.0, 1.0)
+                    if cov > 0.0 {
+                        let c8: u8 = std.f64.round(cov * 255.0).to_u8()
+                        let idx: u64 = row + (px - left).to_u64()
+                        if c8 > mask[idx] { mask[idx] = c8 }
+                    }
+                    px += 1i64
+                }
+                py += 1i64
+            }
+            s += 1u64
+        }
+    }
+
+    let (r, g, b) = rgb(ink)
+    let alpha_u: u64 = alpha.to_u64()
+    let drew: bool = false
+    let my: i64 = 0i64
+    while my < bh {
+        let row: u64 = my.to_u64() * bwu
+        let mx: i64 = 0i64
+        while mx < bw {
+            let cov8: u8 = mask[row + mx.to_u64()]
+            if cov8 > 0u8 {
+                let sa: u8 = ((cov8.to_u64() * alpha_u + 127u64) / 255u64).to_u8()
+                if sa > 0u8 {
+                    blend_rgba(mut dst, left + mx, top + my, r, g, b, sa)
+                    drew = true
+                }
+            }
+            mx += 1i64
+        }
+        my += 1i64
+    }
+    drew
+}

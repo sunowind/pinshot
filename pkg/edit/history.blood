@@ -40,6 +40,7 @@ pub struct History {
     priv undo_stack: Vec<UndoEntry>
     priv redo_stack: Vec<UndoEntry>
     pub tiles: Vec<pinclip.RgbaImage>
+    pub paths: Vec<Vec<Point>>
 }
 
 priv fn valid_position(x: i64, y: i64) -> bool {
@@ -100,31 +101,54 @@ priv fn bump_tile_keep(keep: u64, tile: Option<u64>) -> u64 {
     }
 }
 
-/// Drops redo entries and releases trailing tiles that no visible mark or undo entry references.
+priv fn bump_path_keep(keep: u64, path: u16) -> u64 {
+    if path == 0u16 {
+        return keep
+    }
+    let end: u64 = path.to_u64()
+    if end > keep { end } else { keep }
+}
+
+/// Drops redo entries and releases trailing tiles and paths that no visible mark or undo entry references.
 priv fn clear_redo(mut h: History) {
     if h.redo_stack.is_empty() { return }
     h.redo_stack.clear()
-    let keep: u64 = 0u64
+    let keep_tiles: u64 = 0u64
+    let keep_paths: u64 = 0u64
     let i: u64 = 0u64
     while i < h.marks.len() {
-        keep = bump_tile_keep(keep, h.marks[i].tile)
+        keep_tiles = bump_tile_keep(keep_tiles, h.marks[i].tile)
+        keep_paths = bump_path_keep(keep_paths, h.marks[i].path)
         i += 1u64
     }
     let j: u64 = 0u64
     while j < h.undo_stack.len() {
         match h.undo_stack[j] {
-            .Add { mark, .. } => keep = bump_tile_keep(keep, mark.tile),
-            .Delete { mark, .. } => keep = bump_tile_keep(keep, mark.tile),
+            .Add { mark, .. } => {
+                keep_tiles = bump_tile_keep(keep_tiles, mark.tile)
+                keep_paths = bump_path_keep(keep_paths, mark.path)
+            }
+            .Delete { mark, .. } => {
+                keep_tiles = bump_tile_keep(keep_tiles, mark.tile)
+                keep_paths = bump_path_keep(keep_paths, mark.path)
+            }
             .Update { before, after, .. } => {
-                keep = bump_tile_keep(keep, before.tile)
-                keep = bump_tile_keep(keep, after.tile)
+                keep_tiles = bump_tile_keep(keep_tiles, before.tile)
+                keep_tiles = bump_tile_keep(keep_tiles, after.tile)
+                keep_paths = bump_path_keep(keep_paths, before.path)
+                keep_paths = bump_path_keep(keep_paths, after.path)
             }
         }
         j += 1u64
     }
-    while h.tiles.len() > keep {
+    while h.tiles.len() > keep_tiles {
         let _ = h.tiles.pop() catch {
-            std.NotFound {} => return
+            std.NotFound {} => break
+        }
+    }
+    while h.paths.len() > keep_paths {
+        let _ = h.paths.pop() catch {
+            std.NotFound {} => break
         }
     }
 }
@@ -139,6 +163,7 @@ pub fn history() -> History {
         undo_stack: Vec.new(),
         redo_stack: Vec.new(),
         tiles: Vec.new(),
+        paths: Vec.new(),
     }
 }
 
@@ -213,6 +238,74 @@ pub fn add_text_ink(mut h: History, x: i64, y: i64, ink: Ink, move image: pincli
         ink: ink,
         tile: .Some(index),
         kind: .Text,
+    }
+    let id: u64 = h.next_id
+    h.next_id += 1u64
+    h.marks.push(mark)
+    h.ids.push(id)
+    h.undo_stack.push(.Add { id: id, mark: mark })
+    true
+}
+
+/// Appends a freehand pencil or marker stroke. Points are in original-image pixels;
+/// stored internally relative to the stroke's bounding-box origin so moving the mark
+/// never mutates the path buffer.
+pub fn add_freeform(mut h: History, pts: [Point], kind: Kind, thickness: u32, ink: Ink, smooth_passes: u32) -> bool {
+    if (kind != .Pencil && kind != .Marker) || thickness == 0u32 || pts.is_empty() {
+        return false
+    }
+    let smoothed: Vec<Point> = if smooth_passes > 0u32 {
+        chaikin_smooth(pts, smooth_passes)
+    } else {
+        let copy: Vec<Point> = Vec.with_capacity(pts.len())
+        let i: u64 = 0u64
+        while i < pts.len() {
+            copy.push(pts[i])
+            i += 1u64
+        }
+        copy
+    }
+    let min_x: i64 = smoothed[0u64].x
+    let max_x: i64 = min_x
+    let min_y: i64 = smoothed[0u64].y
+    let max_y: i64 = min_y
+    let i: u64 = 1u64
+    while i < smoothed.len() {
+        let pt: Point = smoothed[i]
+        if pt.x < min_x { min_x = pt.x }
+        if pt.x > max_x { max_x = pt.x }
+        if pt.y < min_y { min_y = pt.y }
+        if pt.y > max_y { max_y = pt.y }
+        i += 1u64
+    }
+    if !valid_position(min_x, min_y) || !valid_position(max_x, max_y) {
+        return false
+    }
+    clear_redo(mut h)
+    if h.paths.len() >= 65534u64 {
+        return false
+    }
+    let rel: Vec<Point> = Vec.with_capacity(smoothed.len())
+    let k: u64 = 0u64
+    while k < smoothed.len() {
+        rel.push(Point { x: smoothed[k].x - min_x, y: smoothed[k].y - min_y })
+        k += 1u64
+    }
+    let path_slot: u16 = (h.paths.len() + 1u64).to_u16()
+    h.paths.push(move rel)
+    let x1: i64 = if max_x > min_x { max_x } else { min_x + 1i64 }
+    let y1: i64 = if max_y > min_y { max_y } else { min_y + 1i64 }
+    let mark: Mark = Mark {
+        x0: min_x,
+        y0: min_y,
+        x1: x1,
+        y1: y1,
+        thickness: thickness,
+        arrow: false,
+        ink: ink,
+        tile: .None,
+        kind: kind,
+        path: path_slot,
     }
     let id: u64 = h.next_id
     h.next_id += 1u64
@@ -467,6 +560,8 @@ priv fn composite_tile(mut dst: pinclip.RgbaImage, tile: pinclip.RgbaImage, dest
 pub fn render_mark(h: History, mark: Mark, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
     let x0 = shift(mark.x0, offset_x)
     let y0 = shift(mark.y0, offset_y)
+    let x1 = shift(mark.x1, offset_x)
+    let y1 = shift(mark.y1, offset_y)
     match mark_kind(mark) {
         .Text => {
             if mark.tile is .Some(tile_index) {
@@ -476,26 +571,66 @@ pub fn render_mark(h: History, mark: Mark, mut dst: pinclip.RgbaImage, offset_x:
             }
         }
         .Arrow => {
-            let x1 = shift(mark.x1, offset_x)
-            let y1 = shift(mark.y1, offset_y)
             let _ = arrow_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
         }
-        _ => {
-            let x1 = shift(mark.x1, offset_x)
-            let y1 = shift(mark.y1, offset_y)
+        .Line => {
+            let _ = line_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
+        }
+        .Ellipse => {
+            let _ = ellipse_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
+        }
+        .Solid => {
+            let _ = solid_ink(mut dst, x0, y0, x1, y1, mark.ink)
+        }
+        .Pixelate => {
+            let _ = pixelate(mut dst, x0, y0, x1, y1, mark.param.to_u32())
+        }
+        .Blur => {
+            let _ = blur(mut dst, x0, y0, x1, y1, mark.param.to_u32())
+        }
+        .Number => {
+            let _ = number_badge(mut dst, x0, y0, x1, y1, mark.param, mark.ink)
+        }
+        .Pencil => {
+            if mark.path > 0u16 {
+                let pidx: u64 = (mark.path - 1u16).to_u64()
+                if pidx < h.paths.len() {
+                    let _ = freeform_ink(mut dst, h.paths[pidx].view_of(), x0, y0, mark.thickness, mark.ink, 255u8)
+                }
+            }
+        }
+        .Marker => {
+            if mark.path > 0u16 {
+                let pidx: u64 = (mark.path - 1u16).to_u64()
+                if pidx < h.paths.len() {
+                    let _ = freeform_ink(mut dst, h.paths[pidx].view_of(), x0, y0, mark.thickness, mark.ink, MARKER_ALPHA)
+                }
+            }
+        }
+        .Rect => {
             let _ = outline_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
         }
     }
 }
 
-/// Renders all visible marks in order onto an already cropped destination image.
-/// `offset_x` and `offset_y` are the selection's top-left original-image pixel
-/// coordinates, so marks stay anchored to the original image and clip naturally at
-/// the crop bounds. Text tiles are composited with straight-alpha source-over.
+/// Renders all visible marks onto an already cropped destination image in deterministic
+/// layer order: censor/redaction marks first (against underlying pixels), followed by
+/// vector, freeform, numbered and text annotations in creation order.
 pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
     let i: u64 = 0u64
     while i < h.marks.len() {
-        render_mark(h, h.marks[i], mut dst, offset_x, offset_y)
+        let m: Mark = h.marks[i]
+        if is_censor(mark_kind(m)) {
+            render_mark(h, m, mut dst, offset_x, offset_y)
+        }
         i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < h.marks.len() {
+        let m: Mark = h.marks[j]
+        if !is_censor(mark_kind(m)) {
+            render_mark(h, m, mut dst, offset_x, offset_y)
+        }
+        j += 1u64
     }
 }

@@ -97,6 +97,88 @@ pub fn mark_arrow(x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) 
     }
 }
 
+/// Builds a directional straight line mark.
+pub fn mark_line(x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) -> Mark {
+    Mark {
+        x0: x0,
+        y0: y0,
+        x1: x1,
+        y1: y1,
+        thickness: thickness,
+        arrow: false,
+        ink: ink,
+        tile: .None,
+        kind: .Line,
+    }
+}
+
+/// Builds a normalized hollow ellipse mark.
+pub fn mark_ellipse(x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: thickness,
+        arrow: false,
+        ink: ink,
+        tile: .None,
+        kind: .Ellipse,
+    }
+}
+
+/// Builds a normalized solid redaction rectangle.
+pub fn mark_solid(x0: i64, y0: i64, x1: i64, y1: i64, ink: Ink) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: 1u32,
+        arrow: false,
+        ink: ink,
+        tile: .None,
+        kind: .Solid,
+    }
+}
+
+/// Builds a normalized mosaic pixelation censor mark with pixel `block_size`.
+pub fn mark_pixelate(x0: i64, y0: i64, x1: i64, y1: i64, block_size: u16) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: 1u32,
+        arrow: false,
+        ink: .Red,
+        tile: .None,
+        kind: .Pixelate,
+        param: if block_size < 2u16 { 8u16 } else { block_size },
+    }
+}
+
+/// Builds a normalized blur censor mark with pixel `radius`.
+pub fn mark_blur(x0: i64, y0: i64, x1: i64, y1: i64, radius: u16) -> Mark {
+    Mark {
+        x0: std.num.min(x0, x1),
+        y0: std.num.min(y0, y1),
+        x1: std.num.max(x0, x1),
+        y1: std.num.max(y0, y1),
+        thickness: 1u32,
+        arrow: false,
+        ink: .Red,
+        tile: .None,
+        kind: .Blur,
+        param: if radius == 0u16 { 6u16 } else { radius },
+    }
+}
+
+/// Returns `true` for censor/redaction layers rendered before vector and text marks.
+pub fn is_censor(kind: Kind) -> bool {
+    kind == .Pixelate || kind == .Blur || kind == .Solid
+}
+
 /// Returns the normalized bounding box of `m` in original-image pixels.
 pub fn mark_bounds(m: Mark) -> Bounds {
     Bounds {

@@ -11,6 +11,30 @@ fn drag_in(mut w: ui.Scene<Input>, mut s: Editor, x: f32, y: f32, end_x: f32, en
     w.input_with(mut s, .Up { x: end_x, y: end_y }, editor_draw, dispatch)
 }
 
+priv fn action_rect(s: Editor, b: capture.Box, action: Action) -> Option<(i64, i64, i64, i64)> {
+    let (bx, by) = bar(s, b)
+    for col in 0i64..TOOL_COLS {
+        if tool_at_col(col) == action {
+            return .Some((bx + col * TOOL_CELL, by, TOOL_CELL - 1, ROW_H))
+        }
+    }
+    let row2_y = by + ROW_H + ROW_GAP
+    for col in 0i64..ACT_COLS {
+        if act_at_col(col) == action {
+            return .Some((bx + col * ACT_CELL, row2_y, ACT_CELL - 1, ROW_H))
+        }
+    }
+    .None
+}
+
+fn click_action(mut w: ui.Scene<Input>, mut s: Editor, action: Action) {
+    let .Some(b) = s.area else { assert false; return }
+    let .Some((x, y, rw, rh)) = action_rect(s, b, action) else { assert false; return }
+    let cx = (x + rw / 2).to_f32()
+    let cy = (y + rh / 2).to_f32()
+    drag_in(mut w, mut s, cx, cy, cx, cy)
+}
+
 fn frame_for_test() -> pinclip.RgbaImage {
     pinclip.RgbaImage { width: 1440, height: 880, pixels: Vec.filled<u8>(1440 * 880 * 4, 85) }
 }
@@ -32,10 +56,10 @@ test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
         w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, editor_draw, dispatch)
         assert s.history.marks.len() == 1
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        let key = ui.Id.root().child("editor").child("button-10").child("chip")
+        let key = ui.Id.root().child("editor").child("act-6").child("chip")
         let .Some(rect) = w.rect_of(key) else { assert false; return }
-        assert rect.x == 384.0 && rect.y == 248.0 && rect.w == 37.0 && rect.h == 34.0
-        drag_in(mut w, mut s, 400.0, 260.0, 400.0, 260.0)
+        assert rect.x == 322.0 && rect.y == 280.0 && rect.w == 51.0 && rect.h == 30.0
+        click_action(mut w, mut s, .Pin)
         assert s.output == .Some(.Pin)
         let result = finish(frame_for_test(), s, -800.0, 50.0)?
         let .Some(p) = move result else { assert false; return }
@@ -108,9 +132,10 @@ test "toolbar stays on canvas and releasing outside cancels a button press" {
     assert x >= 0 && y + BAR_H < bottom.y0
     let full = capture.Box { x0: 0, y0: 0, x1: WIDTH, y1: HEIGHT }
     let (right, inside) = bar(s, full)
-    assert right + CELL * BUTTONS <= WIDTH && inside + BAR_H <= HEIGHT
+    assert right + BAR_W <= WIDTH && inside + BAR_H <= HEIGHT
     s.area = .Some(full)
-    change(mut s, .Down { x: right + CELL * (BUTTONS - 1), y: inside + 10 })
+    let .Some((cx, cy, _, _)) = action_rect(s, full, .Copy) else { assert false; return }
+    change(mut s, .Down { x: cx + 10, y: cy + 10 })
     assert s.pressed == .Some(.Copy)
     change(mut s, .Up { x: 0, y: 0 })
     assert s.output.is_none() && s.pressed.is_none()
@@ -130,7 +155,7 @@ test "1x display preserves reverse horizontal arrows, undo and original pin posi
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
         drag_in(mut w, mut s, 300.0, 250.0, 790.0, 590.0)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        drag_in(mut w, mut s, 420.0, 220.0, 420.0, 220.0)
+        click_action(mut w, mut s, .Arrow)
         assert s.tool == .Arrow
         drag_in(mut w, mut s, 700.0, 400.0, 400.0, 400.0)
         assert s.history.marks.len() == 1
@@ -179,7 +204,7 @@ test "Chinese preedit and commit stay in the text field until Return confirms th
         w.prefer(.Instant)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
         drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
-        drag_in(mut w, mut s, 130.0, 260.0, 130.0, 260.0)
+        click_action(mut w, mut s, .Text)
         assert s.tool == .Text
         drag_in(mut w, mut s, 60.0, 70.0, 60.0, 70.0)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
@@ -259,7 +284,7 @@ test "cancel and failed save preserve annotations for a full resolution retry" {
         drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
         drag_in(mut w, mut s, 50.0, 60.0, 140.0, 120.0)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        drag_in(mut w, mut s, 360.0, 260.0, 360.0, 260.0)
+        click_action(mut w, mut s, .Save)
         assert s.output == .Some(.Save)
         let frame = frame_for_test()
         assert !save_selection(frame, mut s)?
@@ -412,5 +437,81 @@ test "selected text mark can be moved and recolored with undo/redo" {
         // Undo recolor restores Red text.
         act(mut s, .Undo)
         assert s.history.marks[0].ink == .Red
+    }
+}
+
+
+test "M2 priority tools wire censor, number, pencil, marker, ellipse and line with Shift constraints" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 20.0, 20.0, 420.0, 260.0)
+
+        // 1. Censor tool: Pixelate -> cycle mode to Blur -> cycle to Solid.
+        w.input_with(mut s, .Key { key: .Char { ch: 98 } }, editor_draw, dispatch)
+        assert s.tool == .Censor && s.censor_mode == .Pixelate
+        drag_in(mut w, mut s, 40.0, 40.0, 80.0, 80.0)
+        assert s.history.marks.len() == 1 && edit.mark_kind(s.history.marks[0]) == .Pixelate
+        act(mut s, .Color)
+        assert s.censor_mode == .Blur
+        drag_in(mut w, mut s, 90.0, 40.0, 130.0, 80.0)
+        assert edit.mark_kind(s.history.marks[1]) == .Blur
+        act(mut s, .Color)
+        assert s.censor_mode == .Solid
+        drag_in(mut w, mut s, 140.0, 40.0, 180.0, 80.0)
+        assert edit.mark_kind(s.history.marks[2]) == .Solid
+
+        // 2. Number tool: click-to-place auto-increments 1 -> 2.
+        w.input_with(mut s, .Key { key: .Char { ch: 110 } }, editor_draw, dispatch)
+        assert s.tool == .Number
+        change(mut s, .Down { x: 220, y: 60 })
+        change(mut s, .Down { x: 260, y: 60 })
+        assert s.history.marks.len() == 5
+        assert s.history.marks[3].param == 1u16 && s.history.marks[4].param == 2u16
+
+        // 3. Ellipse with Shift snaps to square.
+        w.input_with(mut s, .Key { key: .Char { ch: 111 } }, editor_draw, dispatch)
+        assert s.tool == .Ellipse
+        change(mut s, .Down { x: 40, y: 120, shift: true })
+        change(mut s, .Move { x: 100, y: 150, shift: true })
+        change(mut s, .Up { x: 100, y: 150, shift: true })
+        let el = s.history.marks[5]
+        assert edit.mark_kind(el) == .Ellipse && (el.x1 - el.x0) == (el.y1 - el.y0)
+
+        // 4. Line with Shift snaps to 45 deg.
+        w.input_with(mut s, .Key { key: .Char { ch: 108 } }, editor_draw, dispatch)
+        assert s.tool == .Line
+        change(mut s, .Down { x: 140, y: 140, shift: true })
+        change(mut s, .Move { x: 200, y: 145, shift: true })
+        change(mut s, .Up { x: 200, y: 145, shift: true })
+        let ln = s.history.marks[6]
+        assert edit.mark_kind(ln) == .Line && ln.y0 == ln.y1
+
+        // 5. Pencil and Marker freeform strokes.
+        w.input_with(mut s, .Key { key: .Char { ch: 112 } }, editor_draw, dispatch)
+        assert s.tool == .Pencil
+        change(mut s, .Down { x: 240, y: 140 })
+        change(mut s, .Move { x: 260, y: 160 })
+        change(mut s, .Move { x: 280, y: 150 })
+        change(mut s, .Up { x: 290, y: 170 })
+        assert edit.mark_kind(s.history.marks[7]) == .Pencil && s.history.marks[7].path == 1u16
+
+        w.input_with(mut s, .Key { key: .Char { ch: 109 } }, editor_draw, dispatch)
+        assert s.tool == .Marker
+        change(mut s, .Down { x: 300, y: 140, shift: true })
+        change(mut s, .Move { x: 360, y: 148, shift: true })
+        change(mut s, .Up { x: 380, y: 149, shift: true })
+        let mk = s.history.marks[8]
+        assert edit.mark_kind(mk) == .Marker && mk.y1 - mk.y0 == 1
+
+        // Full RGBA8 export composes all 9 marks cleanly without error.
+        let .Some(out) = compose(frame_for_test(), s) else { assert false; return }
+        assert out.width == 800 && out.height == 480
+        // Solid red censor at logical (140..180, 40..80) -> local px (240..320, 40..120).
+        let solid_off: u64 = (60 * 800 + 260) * 4
+        assert out.pixels[solid_off] == 255 && out.pixels[solid_off + 1] == 0
     }
 }
