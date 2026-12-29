@@ -2,6 +2,8 @@ namespace pin
 
 /// macOS bridge for screen pointer position and trackpad magnify events.
 pub extern service Native {
+    /// Hide a pin for capture or restore without taking keyboard focus.
+    fn panel_visible(host: u64, visible: i32) = "pinshot_panel_visible"
     /// Current pointer position in native screen points (bottom-left origin).
     fn pointer(mut x: f32, mut y: f32) = "pinshot_pointer"
     /// Installs the local magnify-event monitor once.

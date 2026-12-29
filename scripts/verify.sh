@@ -8,4 +8,8 @@ blood pkg fetch
 blood --frozen check
 blood --frozen lint
 blood --frozen test
+mkdir -p build
+xcrun clang -fobjc-arc -Wall -Wextra -framework AppKit -framework CoreGraphics \
+    -framework ScreenCaptureKit scripts/check-screen.m -o build/check-screen
+build/check-screen
 scripts/build.sh app

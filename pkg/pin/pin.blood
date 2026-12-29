@@ -8,6 +8,7 @@ pub const MAX_SCALE: f32 = 4.0
 
 @derive(Copy)
 pub enum Msg {
+    Capture
     Close { id: u64 }
     Copy { id: u64 }
     Zoom { id: u64, dy: f32 }
@@ -35,6 +36,7 @@ pub struct Panel {
 
 pub struct State {
     pub panels: Vec<Panel>
+    pub pending_capture: bool = false
     pub pending_copy: Option<u64>
 }
 
@@ -144,6 +146,7 @@ pub fn draw_panel(id: u64, s: State, mut v: ui.View<Msg>) {
     let dh = panel_height(s, id)
     let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 24u8, 30u8, 1.0)), clip_children: true })
     v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }, Msg.Copy { id })
+    v.key(ui.KeyIn.Char { ch: 110 }, ui.Mods { cmd: true }, Msg.Capture)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Close { id })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
         v.image("image", ui.Size { w: dw, h: dh }, s.panels[ix].image)
@@ -168,6 +171,7 @@ pub fn draw(wid: u64, s: State, mut v: ui.View<Msg>) {
 
 pub fn update_state(mut s: State, move msg: Msg, pointer_x: f32, pointer_y: f32) {
     match move msg {
+        .Capture => s.pending_capture = true
         .Close { id } => {
             match find_panel(s, id) {
                 .Some(ix) => {

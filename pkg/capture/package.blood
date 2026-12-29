@@ -1,8 +1,17 @@
-/// Single-frame selection geometry: logical-point drag rectangles to packed RGBA8 crops.
+/// Single-display capture, selection geometry and packed RGBA8 crops.
 Package {
     name: "capture"
     version: "0.1.0"
-    caps: []
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: [
+            "pinshot_screen_capture", "pinshot_screen_free", "pinshot_screen_status",
+            "pinshot_screen_width", "pinshot_screen_height", "pinshot_screen_x",
+            "pinshot_screen_y", "pinshot_screen_point_width", "pinshot_screen_point_height",
+            "pinshot_screen_byte_len", "pinshot_screen_copy_pixels",
+        ]
+        macos: Link { c_sources: ["screen.m"], frameworks: ["AppKit", "CoreGraphics", "ScreenCaptureKit"], c_flags: ["-fobjc-arc"] }
+    }
     deps: [
         Dep { name: "pinclip" },
     ]

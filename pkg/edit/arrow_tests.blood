@@ -1,0 +1,140 @@
+namespace edit.arrow_tests
+
+priv fn arrow_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            pixels.push((x * 13u64 + 7u64).to_u8())
+            pixels.push((y * 19u64 + 11u64).to_u8())
+            pixels.push(((x + y) * 5u64 + 3u64).to_u8())
+            pixels.push(200u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn arrow_pixel(img: pinclip.RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let i: u64 = (y * img.width.to_u64() + x) * 4u64
+    (img.pixels[i], img.pixels[i + 1u64], img.pixels[i + 2u64], img.pixels[i + 3u64])
+}
+
+priv fn assert_arrow_red(img: pinclip.RgbaImage, x: u64, y: u64) {
+    assert arrow_pixel(img, x, y) == (255u8, 0u8, 0u8, 255u8)
+}
+
+priv fn assert_arrow_original(img: pinclip.RgbaImage, before: pinclip.RgbaImage, x: u64, y: u64) {
+    assert arrow_pixel(img, x, y) == arrow_pixel(before, x, y)
+}
+
+priv fn triangle_has_vertex(tri: edit.Triangle, x: f64, y: f64) -> bool {
+    (tri.ax == x && tri.ay == y)
+        || (tri.bx == x && tri.by == y)
+        || (tri.cx == x && tri.cy == y)
+}
+
+test "arrow preview returns finite triangles and rejects degenerate inputs" {
+    let tris: Vec<edit.Triangle> = edit.arrow_triangles(2i64, 3i64, 20i64, 8i64, 2u32)
+    assert tris.len() == 3u64
+    for i in 0..tris.len() {
+        let tri: edit.Triangle = tris[i]
+        assert std.f64.is_finite(tri.ax)
+        assert std.f64.is_finite(tri.ay)
+        assert std.f64.is_finite(tri.bx)
+        assert std.f64.is_finite(tri.by)
+        assert std.f64.is_finite(tri.cx)
+        assert std.f64.is_finite(tri.cy)
+    }
+    assert edit.arrow_triangles(2i64, 3i64, 2i64, 3i64, 2u32).is_empty()
+    assert edit.arrow_triangles(2i64, 3i64, 20i64, 8i64, 0u32).is_empty()
+    // Preview head tip follows the drag direction.
+    let forward: edit.Triangle = tris[2u64]
+    assert triangle_has_vertex(forward, 20.0, 8.0)
+    let reversed: Vec<edit.Triangle> = edit.arrow_triangles(20i64, 8i64, 2i64, 3i64, 2u32)
+    assert reversed.len() == 3u64
+    let reverse_head: edit.Triangle = reversed[2u64]
+    assert triangle_has_vertex(reverse_head, 2.0, 3.0)
+}
+
+test "arrow direction is preserved for forward and reverse drags" {
+    let forward: pinclip.RgbaImage = arrow_image(32u32, 20u32)
+    let reverse: pinclip.RgbaImage = arrow_image(32u32, 20u32)
+    let before: pinclip.RgbaImage = arrow_image(32u32, 20u32)
+
+    assert edit.arrow(mut forward, 4i64, 10i64, 28i64, 10i64, 2u32)
+    assert edit.arrow(mut reverse, 28i64, 10i64, 4i64, 10i64, 2u32)
+    assert forward.pixels != reverse.pixels
+
+    // Both paint their shaft and their tip; heads point at opposite ends.
+    assert_arrow_red(forward, 16u64, 10u64)
+    assert_arrow_red(reverse, 16u64, 10u64)
+    assert_arrow_red(forward, 28u64, 10u64)
+    assert_arrow_red(reverse, 4u64, 10u64)
+    // Near the forward head the triangle is wider than near its tail.
+    assert_arrow_red(forward, 24u64, 11u64)
+    assert_arrow_original(forward, before, 8u64, 11u64)
+    assert_arrow_red(reverse, 8u64, 11u64)
+    assert_arrow_original(reverse, before, 24u64, 11u64)
+    // Untouched corners remain unchanged.
+    assert_arrow_original(forward, before, 0u64, 0u64)
+    assert_arrow_original(forward, before, 31u64, 19u64)
+}
+
+test "arrow draws horizontal and vertical shafts at expected thickness" {
+    let before: pinclip.RgbaImage = arrow_image(20u32, 14u32)
+    let horizontal: pinclip.RgbaImage = arrow_image(20u32, 14u32)
+    assert edit.arrow(mut horizontal, 1i64, 5i64, 16i64, 5i64, 1u32)
+    assert_arrow_red(horizontal, 1u64, 5u64)
+    assert_arrow_red(horizontal, 8u64, 5u64)
+    assert_arrow_red(horizontal, 16u64, 5u64)
+    assert_arrow_original(horizontal, before, 8u64, 3u64)
+    assert_arrow_original(horizontal, before, 8u64, 7u64)
+
+    let vertical: pinclip.RgbaImage = arrow_image(20u32, 14u32)
+    assert edit.arrow(mut vertical, 5i64, 1i64, 5i64, 12i64, 2u32)
+    assert_arrow_red(vertical, 5u64, 1u64)
+    assert_arrow_red(vertical, 5u64, 6u64)
+    assert_arrow_red(vertical, 5u64, 12u64)
+    assert_arrow_red(vertical, 6u64, 6u64)
+    assert_arrow_original(vertical, before, 1u64, 6u64)
+    assert_arrow_original(vertical, before, 9u64, 6u64)
+}
+
+test "arrow clips to the image and handles extreme coordinates" {
+    let before: pinclip.RgbaImage = arrow_image(10u32, 8u32)
+    let clipped: pinclip.RgbaImage = arrow_image(10u32, 8u32)
+    assert edit.arrow(mut clipped, -20i64, 4i64, 30i64, 4i64, 2u32)
+    assert_arrow_red(clipped, 0u64, 4u64)
+    assert_arrow_red(clipped, 5u64, 4u64)
+    assert_arrow_red(clipped, 9u64, 4u64)
+    assert_arrow_original(clipped, before, 0u64, 0u64)
+    assert_arrow_original(clipped, before, 9u64, 7u64)
+
+    let outside: pinclip.RgbaImage = arrow_image(10u32, 8u32)
+    assert !edit.arrow(mut outside, 40i64, 40i64, 60i64, 50i64, 2u32)
+    assert outside.pixels == before.pixels
+
+    let extreme: pinclip.RgbaImage = arrow_image(10u32, 8u32)
+    assert edit.arrow(mut extreme, std.i64.MIN, 4i64, std.i64.MAX, 4i64, 2u32)
+    assert_arrow_red(extreme, 5u64, 4u64)
+}
+
+test "arrow rejects invalid inputs without modifying pixels" {
+    let before: pinclip.RgbaImage = arrow_image(8u32, 6u32)
+    let img: pinclip.RgbaImage = arrow_image(8u32, 6u32)
+    assert !edit.arrow(mut img, 1i64, 2i64, 1i64, 2i64, 2u32)
+    assert !edit.arrow(mut img, 1i64, 2i64, 6i64, 2i64, 0u32)
+    assert img.pixels == before.pixels
+
+    let bad_pixels: Vec<u8> = Vec.new()
+    let bad: pinclip.RgbaImage = pinclip.RgbaImage { width: 3u32, height: 3u32, pixels: move bad_pixels }
+    assert !edit.arrow(mut bad, 0i64, 0i64, 2i64, 2i64, 1u32)
+    assert bad.pixels.is_empty()
+
+    let zero_pixels: Vec<u8> = Vec.new()
+    let zero: pinclip.RgbaImage = pinclip.RgbaImage { width: 0u32, height: 3u32, pixels: move zero_pixels }
+    assert !edit.arrow(mut zero, 0i64, 0i64, 2i64, 2i64, 1u32)
+}

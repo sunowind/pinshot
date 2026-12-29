@@ -59,3 +59,12 @@ void pinshot_pinch_install(void) {
         return nil;
     }];
 }
+
+// Restoring old pins must not make them key ahead of a newly pinned selection.
+void pinshot_panel_visible(uint64_t host, int32_t visible) {
+    @autoreleasepool {
+        NSWindow *window = (__bridge NSWindow *)blood_mac_nswindow(host);
+        if (visible) [window orderFrontRegardless];
+        else [window orderOut:nil];
+    }
+}

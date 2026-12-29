@@ -1,0 +1,110 @@
+/// Single-frame screen capture of the macOS display under the mouse pointer.
+namespace capture
+
+/// One in-memory frame from the display under the mouse pointer.
+/// `x`/`y` and `width`/`height` are AppKit global logical points with a bottom-left origin;
+/// `frame` holds tightly packed straight RGBA8 pixels in top-down row order.
+pub struct Screen {
+    pub frame: pinclip.RgbaImage
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+}
+
+/// Native frame ownership is confined to screen(). Provide only at the application root.
+pub extern service ScreenNative {
+    fn capture() -> u64 = "pinshot_screen_capture"
+    fn release(handle: u64) = "pinshot_screen_free"
+    fn status(handle: u64) -> i32 = "pinshot_screen_status"
+    fn pixel_width(handle: u64) -> u32 = "pinshot_screen_width"
+    fn pixel_height(handle: u64) -> u32 = "pinshot_screen_height"
+    fn x(handle: u64) -> i64 = "pinshot_screen_x"
+    fn y(handle: u64) -> i64 = "pinshot_screen_y"
+    fn point_width(handle: u64) -> i64 = "pinshot_screen_point_width"
+    fn point_height(handle: u64) -> i64 = "pinshot_screen_point_height"
+    fn byte_len(handle: u64) -> u64 = "pinshot_screen_byte_len"
+    fn copy_pixels(handle: u64, mut out: [u8]) -> i32 = "pinshot_screen_copy_pixels"
+}
+
+priv const SCREEN_OK: i32 = 0i32
+
+priv fn status_hint(code: i32) -> str {
+    if code == 1i32 {
+        "Screen Recording permission was denied; open System Settings > Privacy & Security > Screen Recording, enable Pinshot, then relaunch and retry"
+    } else if code == 2i32 {
+        "no display is available at the mouse pointer; retry once a display is active"
+    } else if code == 3i32 {
+        "screen capture timed out; check Screen Recording permission and retry"
+    } else if code == 4i32 {
+        "screen capture requires macOS 14 or newer with SCScreenshotManager"
+    } else if code == 6i32 {
+        "could not convert the captured screen image to RGBA8; retry"
+    } else if code == 7i32 {
+        "could not allocate memory for screen capture; free some memory and retry"
+    } else if code == 8i32 {
+        "unsupported display scale or size. Choose a 1x or 2x display up to 64 megapixels"
+    } else {
+        "ScreenCaptureKit could not capture the display under the mouse pointer; check Screen Recording permission and retry"
+    }
+}
+
+priv fn report_failure(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pinshot: screen capture failed: $message")
+}
+
+/// Captures one still frame of the display containing the mouse pointer, excluding all windows
+/// owned by the current process. The result keeps straight RGBA8 pixels in memory only.
+///
+/// This explicit call is the only place Screen Recording permission may be requested. Denied
+/// permission, capture failures and timeouts print an actionable message to stderr and return
+/// `.None` without writing an image to disk. The two ScreenCaptureKit calls share a five-second deadline.
+pub fn screen() -> Option<Screen> needs { std.sys.Stdio, ScreenNative } {
+    let handle = ScreenNative.capture()
+    if handle == 0u64 {
+        report_failure("could not allocate native screen capture state; retry or restart Pinshot")
+        return .None
+    }
+    defer ScreenNative.release(handle)
+
+    let code = ScreenNative.status(handle)
+    if code != SCREEN_OK {
+        report_failure(status_hint(code))
+        return .None
+    }
+
+    let pixel_width = ScreenNative.pixel_width(handle)
+    let pixel_height = ScreenNative.pixel_height(handle)
+    let byte_len = ScreenNative.byte_len(handle)
+    if pixel_width == 0u32 || pixel_height == 0u32 {
+        report_failure("native screen capture returned an empty image")
+        return .None
+    }
+    let count = pixel_width.to_u64() * pixel_height.to_u64()
+    if count > 67108864u64 || count * 4 != byte_len {
+        report_failure("native screen capture returned inconsistent image dimensions and byte count")
+        return .None
+    }
+
+    let pixels: Vec<u8> = Vec.filled<u8>(byte_len, 0u8)
+    let copy_code = {
+        let dst = pixels.slice_mut(0, byte_len)
+        ScreenNative.copy_pixels(handle, mut dst)
+    }
+    if copy_code != SCREEN_OK {
+        report_failure(status_hint(copy_code))
+        return .None
+    }
+
+    .Some(Screen {
+        frame: pinclip.RgbaImage {
+            width: pixel_width
+            height: pixel_height
+            pixels: move pixels
+        }
+        x: ScreenNative.x(handle)
+        y: ScreenNative.y(handle)
+        width: ScreenNative.point_width(handle)
+        height: ScreenNative.point_height(handle)
+    })
+}

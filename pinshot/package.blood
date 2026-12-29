@@ -5,7 +5,7 @@ Package {
     entry: "pinshot.main"
     caps: [.Env, .Stdio]
     deps: [
-        Dep { name: "capture" },
+        Dep { name: "capture", caps: [.Stdio], allow_ffi: true },
         Dep { name: "edit" },
         Dep { name: "pinclip" },
         Dep { name: "pin", allow_ffi: true },

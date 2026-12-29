@@ -77,12 +77,14 @@ test "copy and close update state without touching the system clipboard" {
     assert s.pending_copy == .Some(pin.PANEL_2_ID)
 }
 
-test "scene routes Cmd+C and Esc shortcut bindings without a real window" {
+test "scene routes Cmd+N, Cmd+C and Esc shortcut bindings without a real window" {
     let s = pin.initial_state()
     let w = ui.Scene.open<pin.Msg>(64u64, 160.0, 100.0)
     let sh = ui.FakeShell {}
     w.prefer(.Instant)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 110 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.pending_capture && s.pending_copy.is_none()
     w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
     assert s.pending_copy == .Some(pin.PANEL_1_ID)
     w.input_with(mut s, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, test_draw, test_on)

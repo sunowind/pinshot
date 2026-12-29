@@ -1,11 +1,11 @@
 namespace pinshot
 
-// This probe uses a fixed 2x frame. Pointer coordinates are whole logical points.
+// Default generated frame. Pointer coordinates are whole logical points.
 const WIDTH: i64 = 720
 const HEIGHT: i64 = 440
 
 @derive(Copy, Eq)
-enum Action { Undo, Redo, Cancel, Pin, Copy }
+enum Action { Rectangle, Arrow, Undo, Redo, Cancel, Pin, Copy }
 
 @derive(Copy)
 enum Input {
@@ -18,6 +18,11 @@ enum Input {
 }
 
 struct Editor {
+    width: i64 = WIDTH
+    height: i64 = HEIGHT
+    scale: i64 = 2
+    origin: Option<ui.app.Point> = .None
+    tool: Action = .Rectangle
     image: ui.ImageId
     area: Option<capture.Box> = .None
     draft: Option<capture.Box> = .None
@@ -35,8 +40,22 @@ fn editor() -> Editor {
     Editor { image: ui.ImageId.none(), history: edit.history() }
 }
 
-fn mark(b: capture.Box) -> edit.Mark {
-    edit.Mark { x0: b.x0 * 2, y0: b.y0 * 2, x1: b.x1 * 2, y1: b.y1 * 2, thickness: 6 }
+fn mark(s: Editor, b: capture.Box) -> edit.Mark {
+    let k = s.scale
+    edit.Mark { x0: b.x0 * k, y0: b.y0 * k, x1: b.x1 * k, y1: b.y1 * k,
+        thickness: (3 * k).to_u32(), arrow: s.tool == .Arrow }
+}
+
+// Unlike a rectangle, an arrow retains drag direction and can be axis-aligned.
+fn dragged(s: Editor, x: i64, y: i64) -> Option<capture.Box> {
+    if s.gesture == .Draw && s.tool == .Arrow {
+        let .Some(b) = s.area else { return .None }
+        let ex = std.num.clamp(x, b.x0, b.x1)
+        let ey = std.num.clamp(y, b.y0, b.y1)
+        if ex == s.start_x && ey == s.start_y { return .None }
+        return .Some(capture.Box { x0: s.start_x, y0: s.start_y, x1: ex, y1: ey })
+    }
+    capture.drag(s.area, s.gesture, s.start_x, s.start_y, x, y, s.width, s.height)
 }
 
 fn selection(s: Editor) -> Option<capture.Box> {
@@ -53,6 +72,7 @@ fn act(mut s: Editor, action: Action) {
     }
     if s.area.is_none() || s.gesture != .Ignore { return }
     match action {
+        .Rectangle | .Arrow => s.tool = action
         .Undo => { let _ = edit.undo(mut s.history) }
         .Redo => { let _ = edit.redo(mut s.history) }
         _ => s.output = .Some(action)
@@ -72,7 +92,7 @@ fn change(mut s: Editor, input: Input) {
         .Run { action } => act(mut s, action)
         .Down { x, y } => {
             s.failed = false
-            s.pressed = button_at(s.area, x, y)
+            s.pressed = button_at(s, x, y)
             if s.pressed.is_some() { return }
             s.start_x = x
             s.start_y = y
@@ -81,19 +101,19 @@ fn change(mut s: Editor, input: Input) {
         }
         .Move { x, y } => {
             if s.gesture != .Ignore {
-                s.draft = capture.drag(s.area, s.gesture, s.start_x, s.start_y, x, y, WIDTH, HEIGHT)
+                s.draft = dragged(s, x, y)
             }
         }
         .Up { x, y } => {
             if s.pressed is .Some(action) {
                 s.pressed = .None
-                if button_at(s.area, x, y) == .Some(action) { act(mut s, action) }
+                if button_at(s, x, y) == .Some(action) { act(mut s, action) }
                 return
             }
             if s.gesture == .Ignore { return }
-            let result = capture.drag(s.area, s.gesture, s.start_x, s.start_y, x, y, WIDTH, HEIGHT)
+            let result = dragged(s, x, y)
             if s.gesture == .Draw {
-                if result is .Some(b) { let _ = edit.add(mut s.history, mark(b)) }
+                if result is .Some(b) { let _ = edit.add(mut s.history, mark(s, b)) }
             } else if result.is_some() { s.area = result }
             s.gesture = .Ignore
             s.draft = .None
@@ -103,10 +123,10 @@ fn change(mut s: Editor, input: Input) {
 
 fn compose(frame: pinclip.RgbaImage, s: Editor) -> Option<pinclip.RgbaImage> {
     let .Some(b) = s.area else { return .None }
-    let cropped = capture.crop(frame, WIDTH.to_f64(), HEIGHT.to_f64(),
+    let cropped = capture.crop(frame, s.width.to_f64(), s.height.to_f64(),
         b.x0.to_f64(), b.y0.to_f64(), b.x1.to_f64(), b.y1.to_f64())
     let .Some(img) = move cropped else { return .None }
-    edit.render(s.history, mut img, b.x0 * 2, b.y0 * 2)
+    edit.render(s.history, mut img, b.x0 * s.scale, b.y0 * s.scale)
     .Some(move img)
 }
 
@@ -121,17 +141,18 @@ fn finish(frame: pinclip.RgbaImage, s: Editor, ox: f32, oy: f32) -> Option<pin.P
         return .None
     }
     let p = pin.image_panel(move img)
-    p.scale = 0.5
+    p.scale = 1.0 / s.scale.to_f32()
     p.origin_x = ox + b.x0.to_f32()
     // AppKit panel origins are measured from the bottom left.
-    p.origin_y = oy + (HEIGHT - b.y1).to_f32()
+    p.origin_y = oy + (s.height - b.y1).to_f32()
     .Some(move p)
 }
 
-fn editor_shell(_s: Editor, mut sh: ui.app.Shell<u64, Input>) {
+fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     sh.window_with(1, "Pinshot · 选区编辑", ui.app.WindowSpec {
         kind: .FloatingPanel {
-            size: ui.Size { w: WIDTH.to_f32(), h: HEIGHT.to_f32() }
+            size: ui.Size { w: s.width.to_f32(), h: s.height.to_f32() }
+            origin: s.origin
             close: .Close
         }
     })
@@ -141,7 +162,13 @@ fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std
     let w = WIDTH.to_u64() * 2
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
-    let s = editor()
+    edit_frame(frame, editor())
+}
+
+fn edit_frame(frame: pinclip.RgbaImage, move s: Editor) -> Option<pin.Panel>
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio } {
+    let w = frame.width.to_u64()
+    let h = frame.height.to_u64()
     let r = ui.app.Runner.open<u64, Input>()
     defer { r.close() }
     r.set_quit_policy(.LastWindowClosed)
@@ -151,6 +178,7 @@ fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std
         { mut state, move msg, mut _cmds => change(mut state, msg) }) {
         if s.image.is_none() {
             let _ = r.with_window(1, |mut sh| {
+                if s.origin.is_some() { let _ = sh.set_window_level(.Status) }
                 s.image = sh.upload_image(frame.pixels.view_of(), w, h)
             })
             if s.image.is_none() {
@@ -181,4 +209,29 @@ fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std
         }
     }
     .None
+}
+
+// A captured frame must cover the entire logical display at one backing scale.
+fn screen_editor(screen: capture.Screen) -> Option<Editor> {
+    if screen.width < CELL * 7 + 8 || screen.height < 120 { return .None }
+    let k = screen.frame.width.to_i64() / screen.width
+    if k < 1 || k > 2 || screen.width * k != screen.frame.width.to_i64()
+        || screen.height != screen.frame.height.to_i64() / k || screen.frame.height.to_i64() % k != 0 {
+        return .None
+    }
+    let s = editor()
+    s.width = screen.width
+    s.height = screen.height
+    s.scale = k
+    s.origin = .Some(ui.app.Point.new(screen.x.to_f32(), screen.y.to_f32()))
+    .Some(move s)
+}
+
+fn edit_screen(screen: capture.Screen) -> Option<pin.Panel>
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio } {
+    let .Some(s) = screen_editor(screen) else {
+        std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
+        return .None
+    }
+    edit_frame(screen.frame, move s)
 }

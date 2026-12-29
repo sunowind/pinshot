@@ -3,9 +3,9 @@ namespace pinshot
 const CELL: i64 = 58
 const BAR_H: i64 = 34
 
-fn bar(b: capture.Box) -> (i64, i64) {
-    let x = std.num.max(4i64, std.num.min(WIDTH - 4, b.x1) - CELL * 5)
-    let y = if b.y1 + 9 + BAR_H <= HEIGHT {
+fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
+    let x = std.num.max(4i64, std.num.min(s.width - 4, b.x1) - CELL * 7)
+    let y = if b.y1 + 9 + BAR_H <= s.height {
         b.y1 + 8
     } else if b.y0 >= BAR_H + 9 {
         b.y0 - BAR_H - 8
@@ -13,15 +13,17 @@ fn bar(b: capture.Box) -> (i64, i64) {
     (x, y)
 }
 
-fn button_at(area: Option<capture.Box>, x: i64, y: i64) -> Option<Action> {
-    let .Some(b) = area else { return .None }
-    let (bx, by) = bar(b)
-    if x < bx || x >= bx + CELL * 5 || y < by || y >= by + BAR_H { return .None }
+fn button_at(s: Editor, x: i64, y: i64) -> Option<Action> {
+    let .Some(b) = s.area else { return .None }
+    let (bx, by) = bar(s, b)
+    if x < bx || x >= bx + CELL * 7 || y < by || y >= by + BAR_H { return .None }
     match (x - bx) / CELL {
-        0 => .Some(.Undo)
-        1 => .Some(.Redo)
-        2 => .Some(.Cancel)
-        3 => .Some(.Pin)
+        0 => .Some(.Rectangle)
+        1 => .Some(.Arrow)
+        2 => .Some(.Undo)
+        3 => .Some(.Redo)
+        4 => .Some(.Cancel)
+        5 => .Some(.Pin)
         _ => .Some(.Copy)
     }
 }
@@ -43,12 +45,12 @@ fn border(mut c: ui.canvas.Ctx, b: capture.Box, t: i64, ink: ui.Color) {
     fill(mut c, std.num.max(b.x1 - t, b.x0), b.y0 + t, b.x1, b.y1 - t, ink)
 }
 
-fn mask(mut c: ui.canvas.Ctx, b: capture.Box) {
+fn mask(s: Editor, mut c: ui.canvas.Ctx, b: capture.Box) {
     let dark = ui.Color.srgb(10, 15, 28, 0.58)
-    fill(mut c, 0, 0, WIDTH, b.y0, dark)
-    fill(mut c, 0, b.y1, WIDTH, HEIGHT, dark)
+    fill(mut c, 0, 0, s.width, b.y0, dark)
+    fill(mut c, 0, b.y1, s.width, s.height, dark)
     fill(mut c, 0, b.y0, b.x0, b.y1, dark)
-    fill(mut c, b.x1, b.y0, WIDTH, b.y1, dark)
+    fill(mut c, b.x1, b.y0, s.width, b.y1, dark)
     let blue = ui.Color.srgb(25, 123, 255, 1.0)
     border(mut c, b, 1, blue)
     let xs: Vec<i64> = [b.x0, (b.x0 + b.x1) / 2, b.x1]
@@ -75,13 +77,28 @@ fn chip(mut v: ui.View<Input>, key: str, label: str, x: i64, y: i64, w: i64, h: 
     }
 }
 
+fn draw_mark(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64, ink: ui.Color) {
+    if m.arrow {
+        let k = scale.to_f64()
+        let triangles = edit.arrow_triangles(m.x0, m.y0, m.x1, m.y1, m.thickness)
+        for t in triangles {
+            c.tri_solid(
+                ui.canvas.Pt { x: (t.ax / k).to_f32(), y: (t.ay / k).to_f32() },
+                ui.canvas.Pt { x: (t.bx / k).to_f32(), y: (t.by / k).to_f32() },
+                ui.canvas.Pt { x: (t.cx / k).to_f32(), y: (t.cy / k).to_f32() }, ink, 0)
+        }
+    } else {
+        border(mut c, capture.Box { x0: m.x0 / scale, y0: m.y0 / scale, x1: m.x1 / scale, y1: m.y1 / scale }, m.thickness.to_i64() / scale, ink)
+    }
+}
+
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
     v.key(.Escape, ui.Mods {}, .Run { action: .Cancel })
     v.key(.Enter, ui.Mods {}, .Run { action: .Copy })
     v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Run { action: .Copy })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Run { action: .Undo })
     v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true }, .Run { action: .Redo })
-    let size = ui.Size { w: WIDTH.to_f32(), h: HEIGHT.to_f32() }
+    let size = ui.Size { w: s.width.to_f32(), h: s.height.to_f32() }
     let dark = ui.Color.srgb(24, 30, 44, 0.96)
     let red = ui.Color.srgb(255, 0, 0, 1.0)
     v.stack("editor", ui.Box { h: .Fill }) { mut v =>
@@ -95,37 +112,42 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
                     c.set_clip(clip)
                     for i in start..std.num.min(start + 16, s.history.marks.len()) {
                         let m = s.history.marks[i]
-                        border(mut c, capture.Box { x0: m.x0 / 2, y0: m.y0 / 2, x1: m.x1 / 2, y1: m.y1 / 2 }, m.thickness.to_i64() / 2, red)
+                        draw_mark(mut c, m, s.scale, red)
                     }
                 }
                 start += 16
             }
             v.canvas_static("selection", size) { mut c =>
                 if s.gesture == .Draw {
-                    if s.draft is .Some(d) { border(mut c, d, 3, red) }
+                    if s.draft is .Some(d) {
+                        c.set_clip(clip)
+                        draw_mark(mut c, mark(s, d), s.scale, red)
+                        c.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+                    }
                 }
-                mask(mut c, b)
+                mask(s, mut c, b)
             }
-            let (x, y) = bar(b)
+            let (x, y) = bar(s, b)
             let label_y = if y < b.y0 {
                 if y >= 32 { y - 32 } else { b.y0 + 7 }
             } else if b.y0 >= 34 { b.y0 - 32 } else if b.y1 - b.y0 >= 32 {
                 b.y0 + 7
             } else { y + BAR_H + 6 }
-            chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", std.num.min(b.x0, WIDTH - 100), label_y, 100, 24, dark)
+            chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", std.num.min(b.x0, s.width - 100), label_y, 100, 24, dark)
             if s.gesture == .Ignore {
-                let labels: Vec<str> = ["撤销", "重做", "取消", "置顶", "复制"]
+                let labels: Vec<str> = ["矩形", "箭头", "撤销", "重做", "取消", "置顶", "复制"]
                 for i in 0..labels.len() {
                     let left = x + i.to_i64() * CELL
-                    let active = s.pressed.is_some() && s.pressed == button_at(.Some(b), left, y)
-                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else if i == 4 { ui.Color.srgb(12, 98, 221, 1.0) } else { dark }
+                    let action = button_at(s, left, y)
+                    let active = action == .Some(s.tool) || s.pressed == action
+                    let bg = if active { ui.Color.srgb(49, 75, 113, 1.0) } else if i == 6 { ui.Color.srgb(12, 98, 221, 1.0) } else { dark }
                     chip(mut v, "button-$i", labels[i], left, y, CELL - 1, BAR_H, bg)
                 }
             }
         } else {
-            chip(mut v, "hint", "拖动框选  ·  选区内画红框  ·  空格拖动移区  ·  Esc 取消", 155, 16, 410, 34, dark)
+            chip(mut v, "hint", "拖动框选  ·  选区内画红框  ·  空格拖动移区  ·  Esc 取消", (s.width - 410) / 2, 16, 410, 34, dark)
         }
-        if s.failed { chip(mut v, "error", "导出失败，请重试", 268, 64, 184, 32, dark) }
+        if s.failed { chip(mut v, "error", "导出失败，请重试", (s.width - 184) / 2, 64, 184, 32, dark) }
     }
     v.on_input { move e =>
         let x = e.x.to_i64()

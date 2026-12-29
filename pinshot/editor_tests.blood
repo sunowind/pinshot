@@ -32,7 +32,7 @@ test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
         w.input_with(mut s, .Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true, shift: true } }, editor_draw, dispatch)
         assert s.history.marks.len() == 1
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
-        let key = ui.Id.root().child("editor").child("button-3").child("chip")
+        let key = ui.Id.root().child("editor").child("button-5").child("chip")
         let .Some(rect) = w.rect_of(key) else { assert false; return }
         assert rect.x == 314.0 && rect.y == 248.0 && rect.w == 57.0 && rect.h == 34.0
         drag_in(mut w, mut s, 340.0, 260.0, 340.0, 260.0)
@@ -104,14 +104,69 @@ test "direct copy supports retry and excludes controls and dimming" {
 test "toolbar stays on canvas and releasing outside cancels a button press" {
     let s = editor()
     let bottom = capture.Box { x0: 20, y0: 370, x1: 80, y1: 439 }
-    let (x, y) = bar(bottom)
+    let (x, y) = bar(s, bottom)
     assert x >= 0 && y + BAR_H < bottom.y0
     let full = capture.Box { x0: 0, y0: 0, x1: WIDTH, y1: HEIGHT }
-    let (right, inside) = bar(full)
-    assert right + CELL * 5 <= WIDTH && inside + BAR_H <= HEIGHT
+    let (right, inside) = bar(s, full)
+    assert right + CELL * 7 <= WIDTH && inside + BAR_H <= HEIGHT
     s.area = .Some(full)
-    change(mut s, .Down { x: right + CELL * 4, y: inside + 10 })
+    change(mut s, .Down { x: right + CELL * 6, y: inside + 10 })
     assert s.pressed == .Some(.Copy)
     change(mut s, .Up { x: 0, y: 0 })
     assert s.output.is_none() && s.pressed.is_none()
+}
+
+test "1x display preserves reverse horizontal arrows, undo and original pin position" {
+    provide { ui.desktop.Host.Memory } {
+        let screen = capture.Screen {
+            frame: pinclip.RgbaImage { width: 800, height: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 85) }
+            x: -800, y: -100, width: 800, height: 600
+        }
+        let .Some(s) = screen_editor(screen) else { assert false; return }
+        assert s.scale == 1 && s.width == 800 && s.height == 600
+        let w = ui.Scene.open<Input>(128, 800.0, 600.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 300.0, 250.0, 790.0, 590.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 470.0, 220.0, 470.0, 220.0)
+        assert s.tool == .Arrow
+        drag_in(mut w, mut s, 700.0, 400.0, 400.0, 400.0)
+        assert s.history.marks.len() == 1
+        let m = s.history.marks[0]
+        assert m.arrow && m.x0 == 700 && m.x1 == 400 && m.y0 == m.y1
+        act(mut s, .Undo)
+        assert s.history.marks.is_empty()
+        act(mut s, .Redo)
+        act(mut s, .Pin)
+        let result = finish(screen.frame, s, -800.0, -100.0)?
+        let .Some(p) = move result else { assert false; return }
+        assert p.scale == 1.0 && p.origin_x == -500.0 && p.origin_y == -90.0
+        assert p.px_w == 490 && p.px_h == 340
+        // A solid 3 px shaft must not narrow or split at the triangle seam.
+        for col in 120u64..395u64 {
+            for row in 149u64..152u64 {
+                assert p.rgba[(row * 490 + col) * 4] == 255
+            }
+        }
+        assert p.rgba[(150 * 490 + 50) * 4] == 85
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_png_history().is_empty()
+    }
+}
+
+test "screen geometry rejects mismatched backing and arrow drafts stop at the selection" {
+    let screen = capture.Screen { frame: frame_for_test(), width: 720, height: 430, x: 0, y: 0 }
+    assert screen_editor(screen).is_none()
+    let s = editor()
+    s.area = .Some(capture.Box { x0: 40, y0: 40, x1: 280, y1: 200 })
+    act(mut s, .Arrow)
+    change(mut s, .Down { x: 100, y: 100 })
+    change(mut s, .Move { x: 100, y: -50 })
+    assert s.draft == .Some(capture.Box { x0: 100, y0: 100, x1: 100, y1: 40 })
+    change(mut s, .Up { x: 100, y: -50 })
+    assert s.history.marks[0].y1 == 80
+    change(mut s, .Down { x: 100, y: 100 })
+    change(mut s, .Up { x: 100, y: 100 })
+    assert s.history.marks.len() == 1
 }

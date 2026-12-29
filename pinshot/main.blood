@@ -11,7 +11,31 @@ fn sync_pinch(mut r: ui.app.Runner<u64, pin.Msg>, s: pin.State) needs { pin.Nati
     pin.Native.pinch_sync(hosts.view_of())
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native } {
+fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
+    for host in hosts { pin.Native.panel_visible(host, visible) }
+}
+
+fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, pin.Native, capture.ScreenNative } {
+    state.pending_capture = false
+    let hosts: Vec<u64> = []
+    let next_id: u64 = 1
+    for p in state.panels {
+        next_id = std.num.max(next_id, p.id + 1)
+        let _ = r.with_window(p.id, |mut sh| { hosts.push(sh.host_handle()) })
+    }
+    show_pins(hosts, 0)
+    defer { show_pins(hosts, 1) }
+    let .Some(screen) = capture.screen() else { return }
+    let result = edit_screen(screen)
+    if move result is .Some(p) {
+        p.id = next_id
+        state.panels.push(move p)
+        r.wake_now()
+    }
+}
+
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native, capture.ScreenNative } {
     let arg = std.sys.Env.arg(0)
     let from_clipboard = arg == .Some("--clipboard")
     let state = if from_clipboard {
@@ -26,8 +50,11 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             return 4u8
         }
         pin.State { panels: [move p], pending_copy: .None }
-    } else if arg == .Some("--edit") {
-        let result = run_editor()
+    } else if arg == .Some("--edit") || arg == .Some("--capture") {
+        let result = if arg == .Some("--capture") {
+            let .Some(screen) = capture.screen() else { return 7u8 }
+            edit_screen(screen)
+        } else { run_editor() }
         let .Some(p) = move result else { return 0u8 }
         pin.State { panels: [move p], pending_copy: .None }
     } else if arg == .Some("--sample") {
@@ -66,14 +93,23 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
     while r.next(mut state, pin.shell, pin.draw, { mut s, move msg, mut cmds =>
         pin.update(mut s, move msg, mut cmds)
     }) {
+        if !state.panels.is_empty() && !state.panels[state.panels.len() - 1].uploaded {
+            pin.upload_images(mut r, mut state)
+            if !state.panels[state.panels.len() - 1].uploaded {
+                std.sys.Stdio.eprintln("Pinshot: could not upload the new pin.")
+                let _ = state.panels.pop() catch { std.NotFound {} => return 5u8 }
+            }
+            r.invalidate_all()
+        }
         sync_pinch(mut r, state)
         if (try pin.flush_copy(mut state)) is .Err(_) {
             std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
         }
+        if state.pending_capture { capture_again(mut r, mut state) }
     }
     0u8
 }
 
 pub fn main() -> u8 {
-    provide { pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+    provide { capture.ScreenNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

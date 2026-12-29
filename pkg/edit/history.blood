@@ -1,8 +1,7 @@
-/// Undo/redo history for red rectangle annotations anchored to original-image pixels.
+/// Undo/redo history for red annotations anchored to original-image pixels.
 namespace edit
 
-/// A red rectangle annotation in normalized, non-negative, half-open original-image
-/// pixel coordinates: `[x0, x1) x [y0, y1)`.
+/// Original-image pixels. Rectangles are normalized and half-open. Arrows retain direction.
 @derive(Copy, Eq)
 pub struct Mark {
     pub x0: i64
@@ -10,9 +9,10 @@ pub struct Mark {
     pub x1: i64
     pub y1: i64
     pub thickness: u32
+    pub arrow: bool = false
 }
 
-/// Red rectangle edit history. `marks` contains only currently visible annotations;
+/// Annotation history. `marks` contains only currently visible annotations;
 /// undone marks wait on a private redo stack.
 pub struct History {
     pub marks: Vec<Mark>
@@ -30,6 +30,7 @@ priv fn valid_mark(mark: Mark) -> bool {
     if mark.x0 > max || mark.y0 > max || mark.x1 > max || mark.y1 > max {
         return false
     }
+    if mark.arrow { return mark.x0 != mark.x1 || mark.y0 != mark.y1 }
     mark.x0 < mark.x1 && mark.y0 < mark.y1
 }
 
@@ -86,14 +87,15 @@ pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i
     let i: u64 = 0u64
     while i < h.marks.len() {
         let mark: Mark = h.marks[i]
-        let _ = outline(
-            mut dst,
-            shift(mark.x0, offset_x),
-            shift(mark.y0, offset_y),
-            shift(mark.x1, offset_x),
-            shift(mark.y1, offset_y),
-            mark.thickness,
-        )
+        let x0 = shift(mark.x0, offset_x)
+        let y0 = shift(mark.y0, offset_y)
+        let x1 = shift(mark.x1, offset_x)
+        let y1 = shift(mark.y1, offset_y)
+        if mark.arrow {
+            let _ = arrow(mut dst, x0, y0, x1, y1, mark.thickness)
+        } else {
+            let _ = outline(mut dst, x0, y0, x1, y1, mark.thickness)
+        }
         i += 1u64
     }
 }
