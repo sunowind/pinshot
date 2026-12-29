@@ -1,0 +1,93 @@
+namespace edit.ink_tests
+
+priv fn ink_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            pixels.push((x * 17u64 + 5u64).to_u8())
+            pixels.push((y * 23u64 + 9u64).to_u8())
+            pixels.push(((x + y) * 11u64 + 1u64).to_u8())
+            pixels.push(220u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn ink_pixel(img: pinclip.RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let i: u64 = (y * img.width.to_u64() + x) * 4u64
+    (img.pixels[i], img.pixels[i + 1u64], img.pixels[i + 2u64], img.pixels[i + 3u64])
+}
+
+test "rgb returns the preset opaque ink colors" {
+    assert edit.rgb(.Red) == (255u8, 0u8, 0u8)
+    assert edit.rgb(.Blue) == (0u8, 0u8, 255u8)
+    assert edit.rgb(.Green) == (0u8, 255u8, 0u8)
+    assert edit.rgb(.Yellow) == (255u8, 255u8, 0u8)
+    assert edit.Ink.Red != edit.Ink.Blue
+    assert edit.Ink.Green == edit.Ink.Green
+}
+
+test "outline and arrow accept ink colors while old entry points stay red" {
+    let before: pinclip.RgbaImage = ink_image(12u32, 8u32)
+    let blue_box: pinclip.RgbaImage = ink_image(12u32, 8u32)
+    assert edit.outline_ink(mut blue_box, 1i64, 1i64, 7i64, 5i64, 1u32, .Blue)
+    assert ink_pixel(blue_box, 1u64, 1u64) == (0u8, 0u8, 255u8, 255u8)
+    assert ink_pixel(blue_box, 6u64, 4u64) == (0u8, 0u8, 255u8, 255u8)
+    assert ink_pixel(blue_box, 3u64, 3u64) == ink_pixel(before, 3u64, 3u64)
+
+    let red_box: pinclip.RgbaImage = ink_image(12u32, 8u32)
+    assert edit.outline(mut red_box, 1i64, 1i64, 7i64, 5i64, 1u32)
+    assert ink_pixel(red_box, 1u64, 1u64) == (255u8, 0u8, 0u8, 255u8)
+
+    let yellow_arrow: pinclip.RgbaImage = ink_image(16u32, 8u32)
+    assert edit.arrow_ink(mut yellow_arrow, 2i64, 4i64, 13i64, 4i64, 2u32, .Yellow)
+    assert ink_pixel(yellow_arrow, 8u64, 4u64) == (255u8, 255u8, 0u8, 255u8)
+    assert ink_pixel(yellow_arrow, 13u64, 4u64) == (255u8, 255u8, 0u8, 255u8)
+
+    let green_arrow: pinclip.RgbaImage = ink_image(16u32, 8u32)
+    assert edit.arrow_ink(mut green_arrow, 2i64, 4i64, 13i64, 4i64, 2u32, .Green)
+    assert ink_pixel(green_arrow, 8u64, 4u64) == (0u8, 255u8, 0u8, 255u8)
+
+    let red_arrow: pinclip.RgbaImage = ink_image(16u32, 8u32)
+    assert edit.arrow(mut red_arrow, 2i64, 4i64, 13i64, 4i64, 2u32)
+    assert ink_pixel(red_arrow, 8u64, 4u64) == (255u8, 0u8, 0u8, 255u8)
+}
+
+test "history render uses Mark ink and preserves legacy stock marks" {
+    let h: edit.History = edit.history()
+    let box_mark: edit.Mark = edit.Mark {
+        x0: 1i64, y0: 1i64, x1: 5i64, y1: 4i64, thickness: 1u32, ink: .Blue,
+    }
+    let arrow_mark: edit.Mark = edit.Mark {
+        x0: 6i64, y0: 2i64, x1: 11i64, y1: 2i64,
+        thickness: 1u32, arrow: true, ink: .Yellow,
+    }
+    assert box_mark.tile.is_none()
+    assert arrow_mark.tile.is_none()
+    assert edit.add(mut h, box_mark)
+    assert edit.add(mut h, arrow_mark)
+
+    let before: pinclip.RgbaImage = ink_image(12u32, 6u32)
+    let img: pinclip.RgbaImage = ink_image(12u32, 6u32)
+    edit.render(h, mut img, 0i64, 0i64)
+    assert ink_pixel(img, 1u64, 1u64) == (0u8, 0u8, 255u8, 255u8)
+    assert ink_pixel(img, 4u64, 3u64) == (0u8, 0u8, 255u8, 255u8)
+    assert ink_pixel(img, 2u64, 2u64) == ink_pixel(before, 2u64, 2u64)
+    assert ink_pixel(img, 8u64, 2u64) == (255u8, 255u8, 0u8, 255u8)
+    assert ink_pixel(img, 11u64, 2u64) == (255u8, 255u8, 0u8, 255u8)
+
+    let default_mark: edit.Mark = edit.Mark {
+        x0: 0i64, y0: 0i64, x1: 3i64, y1: 3i64, thickness: 1u32,
+    }
+    assert default_mark.ink == edit.Ink.Red
+    assert default_mark.tile.is_none()
+    let h2: edit.History = edit.history()
+    assert edit.add(mut h2, default_mark)
+    let img2: pinclip.RgbaImage = ink_image(5u32, 5u32)
+    edit.render(h2, mut img2, 0i64, 0i64)
+    assert ink_pixel(img2, 0u64, 0u64) == (255u8, 0u8, 0u8, 255u8)
+}

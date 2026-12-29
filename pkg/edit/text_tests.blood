@@ -1,0 +1,273 @@
+namespace edit.text_tests
+
+priv fn bg_image(w: u32, h: u32) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let y: u64 = 0u64
+    while y < h.to_u64() {
+        let x: u64 = 0u64
+        while x < w.to_u64() {
+            pixels.push((x * 17u64 + 5u64).to_u8())
+            pixels.push((y * 23u64 + 9u64).to_u8())
+            pixels.push(((x + y) * 11u64 + 1u64).to_u8())
+            pixels.push(255u8)
+            x += 1u64
+        }
+        y += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn solid_tile(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> pinclip.RgbaImage {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let count: u64 = w.to_u64() * h.to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+        i += 1u64
+    }
+    pinclip.RgbaImage { width: w, height: h, pixels: move pixels }
+}
+
+priv fn px(img: pinclip.RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let i: u64 = (y * img.width.to_u64() + x) * 4u64
+    (img.pixels[i], img.pixels[i + 1u64], img.pixels[i + 2u64], img.pixels[i + 3u64])
+}
+
+test "add_text validates anchors and images without touching history" {
+    let h: edit.History = edit.history()
+    let over: i64 = std.u32.MAX.to_i64() + 1i64
+
+    let t1: pinclip.RgbaImage = solid_tile(2u32, 2u32, 10u8, 20u8, 30u8, 255u8)
+    assert !edit.add_text(mut h, -1i64, 0i64, move t1)
+    let t2: pinclip.RgbaImage = solid_tile(2u32, 2u32, 10u8, 20u8, 30u8, 255u8)
+    assert !edit.add_text(mut h, 0i64, -1i64, move t2)
+    let t3: pinclip.RgbaImage = solid_tile(2u32, 2u32, 10u8, 20u8, 30u8, 255u8)
+    assert !edit.add_text(mut h, over, 0i64, move t3)
+    let t4: pinclip.RgbaImage = solid_tile(2u32, 2u32, 10u8, 20u8, 30u8, 255u8)
+    assert !edit.add_text(mut h, 0i64, over, move t4)
+
+    let empty: Vec<u8> = Vec.new()
+    let zero_w: pinclip.RgbaImage = pinclip.RgbaImage { width: 0u32, height: 1u32, pixels: move empty }
+    assert !edit.add_text(mut h, 0i64, 0i64, move zero_w)
+    let empty2: Vec<u8> = Vec.new()
+    let zero_h: pinclip.RgbaImage = pinclip.RgbaImage { width: 1u32, height: 0u32, pixels: move empty2 }
+    assert !edit.add_text(mut h, 0i64, 0u64.to_i64(), move zero_h)
+    let short_pixels: Vec<u8> = Vec.new()
+    let short: pinclip.RgbaImage = short_pixels_to_image(move short_pixels)
+    assert !edit.add_text(mut h, 0i64, 0i64, move short)
+
+    assert h.marks.len() == 0u64
+    assert h.tiles.len() == 0u64
+
+    let good: pinclip.RgbaImage = solid_tile(2u32, 3u32, 10u8, 20u8, 30u8, 255u8)
+    assert edit.add_text(mut h, 4i64, 5i64, move good)
+    assert h.marks.len() == 1u64
+    assert h.tiles.len() == 1u64
+    let mark: edit.Mark = h.marks[0u64]
+    assert mark.x0 == 4i64 && mark.y0 == 5i64
+    assert mark.x1 == 6i64 && mark.y1 == 8i64
+    assert mark.tile == .Some(0u64)
+    assert edit.undo(mut h)
+    assert h.marks.len() == 0u64
+    assert h.tiles.len() == 1u64
+    assert edit.redo(mut h)
+    assert h.marks.len() == 1u64 && h.marks[0u64].tile == .Some(0u64)
+}
+
+priv fn short_pixels_to_image(move pixels: Vec<u8>) -> pinclip.RgbaImage {
+    pinclip.RgbaImage { width: 2u32, height: 2u32, pixels: move pixels }
+}
+
+test "render composites an opaque tile at its offset and clips both sides" {
+    let h: edit.History = edit.history()
+    // 2x2 tile with four distinct opaque colors.
+    let pixels: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8,
+        0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8,
+        255u8, 255u8, 0u8, 255u8,
+    ]
+    let tile: pinclip.RgbaImage = pinclip.RgbaImage { width: 2u32, height: 2u32, pixels: move pixels }
+    assert edit.add_text(mut h, 4i64, 3i64, move tile)
+
+    let before: pinclip.RgbaImage = bg_image(8u32, 7u32)
+    let img: pinclip.RgbaImage = bg_image(8u32, 7u32)
+    edit.render(h, mut img, 2i64, 1i64)
+    assert px(img, 2u64, 2u64) == (255u8, 0u8, 0u8, 255u8)
+    assert px(img, 3u64, 2u64) == (0u8, 255u8, 0u8, 255u8)
+    assert px(img, 2u64, 3u64) == (0u8, 0u8, 255u8, 255u8)
+    assert px(img, 3u64, 3u64) == (255u8, 255u8, 0u8, 255u8)
+    assert px(img, 1u64, 2u64) == px(before, 1u64, 2u64)
+    assert px(img, 4u64, 2u64) == px(before, 4u64, 2u64)
+    assert px(img, 2u64, 1u64) == px(before, 2u64, 1u64)
+    assert px(img, 2u64, 4u64) == px(before, 2u64, 4u64)
+
+    // Right and bottom clipped: offset (-3,-3) maps the tile to (7,6), so only its
+    // top-left pixel remains inside the 8x7 destination.
+    let img2: pinclip.RgbaImage = bg_image(8u32, 7u32)
+    edit.render(h, mut img2, -3i64, -3i64)
+    assert px(img2, 7u64, 6u64) == (255u8, 0u8, 0u8, 255u8)
+    assert px(img2, 6u64, 6u64) == px(before, 6u64, 6u64)
+    assert px(img2, 7u64, 5u64) == px(before, 7u64, 5u64)
+
+    // Left and top clipped: crop offset (5,4) maps tile to (-1,-1); only bottom-right shows.
+    let img3: pinclip.RgbaImage = bg_image(8u32, 7u32)
+    edit.render(h, mut img3, 5i64, 4i64)
+    assert px(img3, 0u64, 0u64) == (255u8, 255u8, 0u8, 255u8)
+    assert px(img3, 1u64, 0u64) == px(bg_image(8u32, 7u32), 1u64, 0u64)
+    assert px(img3, 0u64, 1u64) == px(bg_image(8u32, 7u32), 0u64, 1u64)
+
+    // Extreme offsets clip completely without overflow.
+    let img4: pinclip.RgbaImage = bg_image(8u32, 7u32)
+    edit.render(h, mut img4, std.i64.MIN, std.i64.MIN)
+    assert img4.pixels == bg_image(8u32, 7u32).pixels
+    edit.render(h, mut img4, std.i64.MAX, std.i64.MAX)
+    assert img4.pixels == bg_image(8u32, 7u32).pixels
+}
+
+test "text tiles blend with straight-alpha source-over in mark order" {
+    let h: edit.History = edit.history()
+    let pixels: Vec<u8> = [
+        255u8, 0u8, 0u8, 128u8,
+        255u8, 0u8, 0u8, 128u8,
+        255u8, 255u8, 255u8, 0u8,
+    ]
+    let tile: pinclip.RgbaImage = pinclip.RgbaImage { width: 3u32, height: 1u32, pixels: move pixels }
+    assert edit.add_text(mut h, 0i64, 0i64, move tile)
+
+    let base_pixels: Vec<u8> = [
+        0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 255u8, 255u8,
+        100u8, 150u8, 200u8, 128u8,
+    ]
+    let base: pinclip.RgbaImage = pinclip.RgbaImage { width: 3u32, height: 1u32, pixels: move base_pixels }
+    let img: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 3u32, height: 1u32,
+        pixels: copy_vec(base.pixels),
+    }
+    edit.render(h, mut img, 0i64, 0i64)
+    // Over transparent: straight source color and alpha are preserved.
+    assert px(img, 0u64, 0u64) == (255u8, 0u8, 0u8, 128u8)
+    // Over opaque blue: rounded coverage is 128/255 red and 127/255 blue.
+    assert px(img, 1u64, 0u64) == (128u8, 0u8, 127u8, 255u8)
+    // Fully transparent source pixels leave the destination untouched.
+    assert px(img, 2u64, 0u64) == (100u8, 150u8, 200u8, 128u8)
+
+    // A later tile draws over the earlier tile where they overlap.
+    let green: pinclip.RgbaImage = solid_tile(1u32, 1u32, 0u8, 255u8, 0u8, 255u8)
+    assert edit.add_text(mut h, 1i64, 0i64, move green)
+    let ordered: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 3u32, height: 1u32,
+        pixels: copy_vec(base.pixels),
+    }
+    edit.render(h, mut ordered, 0i64, 0i64)
+    assert px(ordered, 1u64, 0u64) == (0u8, 255u8, 0u8, 255u8)
+    assert px(ordered, 0u64, 0u64) == (255u8, 0u8, 0u8, 128u8)
+
+    // Undo removes only the newest text mark.
+    assert edit.undo(mut h)
+    let undone: pinclip.RgbaImage = pinclip.RgbaImage {
+        width: 3u32, height: 1u32,
+        pixels: copy_vec(base.pixels),
+    }
+    edit.render(h, mut undone, 0u64.to_i64(), 0i64)
+    assert px(undone, 1u64, 0u64) == (128u8, 0u8, 127u8, 255u8)
+}
+
+priv fn copy_vec(source: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(source.len())
+    out.push_bytes(source)
+    out
+}
+
+test "shape and text marks composite in history order" {
+    let h: edit.History = edit.history()
+    let box_mark: edit.Mark = edit.Mark {
+        x0: 1i64, y0: 1i64, x1: 6i64, y1: 5i64, thickness: 1u32, ink: .Blue,
+    }
+    assert edit.add(mut h, box_mark)
+    let tile: pinclip.RgbaImage = solid_tile(2u32, 2u32, 255u8, 0u8, 0u8, 128u8)
+    assert edit.add_text(mut h, 1i64, 1i64, move tile)
+
+    let before: pinclip.RgbaImage = bg_image(8u32, 6u32)
+    let img: pinclip.RgbaImage = bg_image(8u32, 6u32)
+    edit.render(h, mut img, 0i64, 0i64)
+    // Tile was added after the rectangle, so it blends over the blue border.
+    let border: pinclip.RgbaImage = bg_image(8u32, 6u32)
+    let (br, bg, bb, ba) = px(border, 1u64, 1u64)
+    assert br != 0u8 || bg != 255u8 || bb != 255u8
+    assert px(img, 1u64, 1u64) != (0u8, 0u8, 255u8, 255u8)
+    assert px(img, 1u64, 1u64) != (br, bg, bb, ba)
+    // Blue border outside the tile remains.
+    assert px(img, 4u64, 1u64) == (0u8, 0u8, 255u8, 255u8)
+    // Background inside the rectangle and outside the tile remains untouched.
+    assert px(img, 3u64, 3u64) == px(before, 3u64, 3u64)
+}
+
+test "discarding redo releases text tiles and reuses their indices" {
+    let h: edit.History = edit.history()
+    let a: pinclip.RgbaImage = solid_tile(1u32, 1u32, 255u8, 0u8, 0u8, 255u8)
+    assert edit.add_text(mut h, 0i64, 0i64, move a)
+    let b: pinclip.RgbaImage = solid_tile(1u32, 1u32, 0u8, 255u8, 0u8, 255u8)
+    assert edit.add_text(mut h, 0i64, 0i64, move b)
+    assert h.marks[0u64].tile == .Some(0u64)
+    assert h.marks[1u64].tile == .Some(1u64)
+    assert h.tiles.len() == 2u64
+
+    assert edit.undo(mut h)
+    assert h.tiles.len() == 2u64
+    assert edit.redo(mut h)
+    assert h.marks[1u64].tile == .Some(1u64)
+
+    // Undo both, then add C: both redo-owned tiles are released and C reuses index 0.
+    assert edit.undo(mut h)
+    assert edit.undo(mut h)
+    let c: pinclip.RgbaImage = solid_tile(1u32, 1u32, 0u8, 0u8, 255u8, 255u8)
+    assert edit.add_text(mut h, 0i64, 0i64, move c)
+    assert h.marks.len() == 1u64
+    assert h.marks[0u64].tile == .Some(0u64)
+    assert h.tiles.len() == 1u64
+
+    let img: pinclip.RgbaImage = bg_image(2u32, 2u32)
+    edit.render(h, mut img, 0i64, 0i64)
+    assert px(img, 0u64, 0u64) == (0u8, 0u8, 255u8, 255u8)
+
+    // Undo C, add a shape: C's redo tile is released while its visible tiles stay valid.
+    assert edit.undo(mut h)
+    assert h.tiles.len() == 1u64
+    let d: pinclip.RgbaImage = solid_tile(1u32, 1u32, 255u8, 255u8, 0u8, 255u8)
+    assert edit.add_text(mut h, 0i64, 0i64, move d)
+    assert h.tiles.len() == 1u64 && h.marks[0u64].tile == .Some(0u64)
+    assert edit.undo(mut h)
+    let shape: edit.Mark = edit.Mark {
+        x0: 1i64, y0: 1i64, x1: 3i64, y1: 3i64, thickness: 1u32, ink: .Green,
+    }
+    assert edit.add(mut h, shape)
+    assert h.tiles.len() == 0u64
+    assert h.marks.len() == 1u64 && h.marks[0u64].tile.is_none()
+}
+
+test "failed text adds preserve redo marks and their tiles" {
+    let h: edit.History = edit.history()
+    let a: pinclip.RgbaImage = solid_tile(2u32, 2u32, 255u8, 0u8, 0u8, 255u8)
+    assert edit.add_text(mut h, 0i64, 0i64, move a)
+    assert edit.undo(mut h)
+    assert h.tiles.len() == 1u64
+
+    let bad_pos: pinclip.RgbaImage = solid_tile(2u32, 2u32, 0u8, 255u8, 0u8, 255u8)
+    assert !edit.add_text(mut h, -2i64, 0i64, move bad_pos)
+    let bad_img: Vec<u8> = Vec.new()
+    let malformed: pinclip.RgbaImage = pinclip.RgbaImage { width: 4u32, height: 4u32, pixels: move bad_img }
+    assert !edit.add_text(mut h, 0i64, 0i64, move malformed)
+    assert h.marks.len() == 0u64
+    assert h.tiles.len() == 1u64
+
+    assert edit.redo(mut h)
+    assert h.marks.len() == 1u64 && h.marks[0u64].tile == .Some(0u64)
+    let img: pinclip.RgbaImage = bg_image(3u32, 3u32)
+    edit.render(h, mut img, 0i64, 0i64)
+    assert px(img, 1u64, 1u64) == (255u8, 0u8, 0u8, 255u8)
+}

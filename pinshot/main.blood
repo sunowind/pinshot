@@ -16,7 +16,7 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
 }
 
 fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, pin.Native, capture.ScreenNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, pin.Native, capture.ScreenNative, AnnotationNative } {
     state.pending_capture = false
     let hosts: Vec<u64> = []
     let next_id: u64 = 1
@@ -35,7 +35,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State)
     }
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native, capture.ScreenNative } {
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env, pin.Native, capture.ScreenNative, AnnotationNative } {
     let arg = std.sys.Env.arg(0)
     let from_clipboard = arg == .Some("--clipboard")
     let state = if from_clipboard {
@@ -111,5 +111,5 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { capture.ScreenNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+    provide { AnnotationNative, capture.ScreenNative, pin.Native, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
 }

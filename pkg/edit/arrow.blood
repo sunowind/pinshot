@@ -1,4 +1,4 @@
-/// Solid red arrow drawing and preview geometry over straight RGBA8 images.
+/// Solid ink-colored arrow drawing and preview geometry over straight RGBA8 images.
 namespace edit
 
 /// A triangle in image pixel coordinates, used to preview arrow geometry.
@@ -85,15 +85,16 @@ pub fn arrow_triangles(x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32) -> Ve
     tris
 }
 
-priv fn put_red(mut dst: pinclip.RgbaImage, px: i64, py: i64) {
+priv fn put_ink(mut dst: pinclip.RgbaImage, px: i64, py: i64, ink: Ink) {
+    let (red, green, blue) = rgb(ink)
     let offset: u64 = (py.to_u64() * dst.width.to_u64() + px.to_u64()) * 4u64
-    dst.pixels[offset] = 255u8
-    dst.pixels[offset + 1u64] = 0u8
-    dst.pixels[offset + 2u64] = 0u8
+    dst.pixels[offset] = red
+    dst.pixels[offset + 1u64] = green
+    dst.pixels[offset + 2u64] = blue
     dst.pixels[offset + 3u64] = 255u8
 }
 
-priv fn paint_triangle(mut dst: pinclip.RgbaImage, tri: Triangle) -> bool {
+priv fn paint_triangle(mut dst: pinclip.RgbaImage, tri: Triangle, ink: Ink) -> bool {
     let ax: f64 = tri.ax
     let ay: f64 = tri.ay
     let bx: f64 = tri.bx
@@ -172,7 +173,7 @@ priv fn paint_triangle(mut dst: pinclip.RgbaImage, tri: Triangle) -> bool {
             let in1: bool = w1 > 0.0 || (w1 == 0.0 && tl_ca)
             let in2: bool = w2 > 0.0 || (w2 == 0.0 && tl_ab)
             if in0 && in1 && in2 {
-                put_red(mut dst, px, py)
+                put_ink(mut dst, px, py, ink)
                 painted = true
             }
             px += 1i64
@@ -188,6 +189,12 @@ priv fn paint_triangle(mut dst: pinclip.RgbaImage, tri: Triangle) -> bool {
 /// direction. Pixels outside the image are clipped. Invalid input returns `false`
 /// and leaves `dst` unchanged.
 pub fn arrow(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32) -> bool {
+    arrow_ink(mut dst, x0, y0, x1, y1, thickness, .Red)
+}
+
+/// Draws an opaque solid arrow in the selected ink color into `dst`.
+/// Geometry and validation match `arrow`.
+pub fn arrow_ink(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) -> bool {
     if thickness == 0u32 {
         return false
     }
@@ -212,18 +219,18 @@ pub fn arrow(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, thi
     let drew: bool = false
     for i in 0..tris.len() {
         let tri: Triangle = tris[i]
-        if paint_triangle(mut dst, tri) {
+        if paint_triangle(mut dst, tri, ink) {
             drew = true
         }
     }
     let w: i64 = dst.width.to_i64()
     let h: i64 = dst.height.to_i64()
     if x0 >= 0i64 && x0 < w && y0 >= 0i64 && y0 < h {
-        put_red(mut dst, x0, y0)
+        put_ink(mut dst, x0, y0, ink)
         drew = true
     }
     if x1 >= 0i64 && x1 < w && y1 >= 0i64 && y1 < h {
-        put_red(mut dst, x1, y1)
+        put_ink(mut dst, x1, y1, ink)
         drew = true
     }
     drew

@@ -5,10 +5,12 @@ const WIDTH: i64 = 720
 const HEIGHT: i64 = 440
 
 @derive(Copy, Eq)
-enum Action { Rectangle, Arrow, Undo, Redo, Cancel, Pin, Copy }
+enum Action { Rectangle, Arrow, Text, Color, Size, Undo, Redo, Cancel, Pin, Copy }
 
-@derive(Copy)
 enum Input {
+    Edit(ui.FieldChange)
+    Confirm
+    Discard
     Down { x: i64, y: i64 }
     Move { x: i64, y: i64 }
     Up { x: i64, y: i64 }
@@ -23,6 +25,11 @@ struct Editor {
     scale: i64 = 2
     origin: Option<ui.app.Point> = .None
     tool: Action = .Rectangle
+    style: Preset = Preset {}
+    typing: bool = false
+    confirm: bool = false
+    field: ui.TextField = ui.TextField {}
+    textures: Vec<TextTexture> = []
     image: ui.ImageId
     area: Option<capture.Box> = .None
     draft: Option<capture.Box> = .None
@@ -43,7 +50,7 @@ fn editor() -> Editor {
 fn mark(s: Editor, b: capture.Box) -> edit.Mark {
     let k = s.scale
     edit.Mark { x0: b.x0 * k, y0: b.y0 * k, x1: b.x1 * k, y1: b.y1 * k,
-        thickness: (3 * k).to_u32(), arrow: s.tool == .Arrow }
+        ink: s.style.ink, thickness: (stroke(s.style) * k).to_u32(), arrow: s.tool == .Arrow }
 }
 
 // Unlike a rectangle, an arrow retains drag direction and can be axis-aligned.
@@ -72,7 +79,9 @@ fn act(mut s: Editor, action: Action) {
     }
     if s.area.is_none() || s.gesture != .Ignore { return }
     match action {
-        .Rectangle | .Arrow => s.tool = action
+        .Rectangle | .Arrow | .Text => s.tool = action
+        .Color => cycle_color(mut s.style)
+        .Size => cycle_size(mut s.style, s.tool == .Text)
         .Undo => { let _ = edit.undo(mut s.history) }
         .Redo => { let _ = edit.redo(mut s.history) }
         _ => s.output = .Some(action)
@@ -81,7 +90,17 @@ fn act(mut s: Editor, action: Action) {
 
 fn change(mut s: Editor, input: Input) {
     if s.output.is_some() { return }
+    if s.typing {
+        match input {
+            .Edit(ch) => { let _ = s.field.apply_change(ch) }
+            .Confirm => s.confirm = true
+            .Discard => end_text(mut s)
+            _ => {}
+        }
+        return
+    }
     match input {
+        .Edit(_) | .Confirm | .Discard => {}
         .Space { held } => s.space = held
         .Blur => {
             s.space = false
@@ -97,6 +116,11 @@ fn change(mut s: Editor, input: Input) {
             s.start_x = x
             s.start_y = y
             s.gesture = capture.hit(s.area, x, y, s.space)
+            if s.gesture == .Draw && s.tool == .Text {
+                s.gesture = .Ignore
+                s.typing = true
+                return
+            }
             s.draft = if s.gesture == .Draw { .None } else { s.area }
         }
         .Move { x, y } => {
@@ -158,7 +182,7 @@ fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     })
 }
 
-fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio } {
+fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, AnnotationNative } {
     let w = WIDTH.to_u64() * 2
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
@@ -166,7 +190,9 @@ fn run_editor() -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std
 }
 
 fn edit_frame(frame: pinclip.RgbaImage, move s: Editor) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, AnnotationNative } {
+    s.style = decode_style(AnnotationNative.load())
+    let saved = encode_style(s.style)
     let w = frame.width.to_u64()
     let h = frame.height.to_u64()
     let r = ui.app.Runner.open<u64, Input>()
@@ -175,7 +201,25 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor) -> Option<pin.Panel>
     r.set_idle_wait_ms(250)
     r.wake_now()
     while r.next(mut s, editor_shell, { _id, state, mut v => editor_draw(state, mut v) },
-        { mut state, move msg, mut _cmds => change(mut state, msg) }) {
+        editor_update) {
+        if encode_style(s.style) != saved {
+            saved = encode_style(s.style)
+            AnnotationNative.save(saved)
+        }
+        let kept = s.history.tiles.len()
+        if s.textures.len() > kept {
+            let _ = r.with_window(1, |mut sh| { trim_textures(mut s, mut sh, kept) })
+        }
+        if s.confirm {
+            s.confirm = false
+            let _ = r.with_window(1, |mut sh| { commit_text(mut s, mut sh) })
+            r.invalidate_all()
+        }
+        if !s.textures.is_empty() {
+            let changed = false
+            let _ = r.with_window(1, |mut sh| { changed = sync_textures(mut s, mut sh) })
+            if changed { r.invalidate_all() }
+        }
         if s.image.is_none() {
             let _ = r.with_window(1, |mut sh| {
                 if s.origin.is_some() { let _ = sh.set_window_level(.Status) }
@@ -213,7 +257,7 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor) -> Option<pin.Panel>
 
 // A captured frame must cover the entire logical display at one backing scale.
 fn screen_editor(screen: capture.Screen) -> Option<Editor> {
-    if screen.width < CELL * 7 + 8 || screen.height < 120 { return .None }
+    if screen.width < CELL * BUTTONS + 8 || screen.height < 120 { return .None }
     let k = screen.frame.width.to_i64() / screen.width
     if k < 1 || k > 2 || screen.width * k != screen.frame.width.to_i64()
         || screen.height != screen.frame.height.to_i64() / k || screen.frame.height.to_i64() % k != 0 {
@@ -228,7 +272,7 @@ fn screen_editor(screen: capture.Screen) -> Option<Editor> {
 }
 
 fn edit_screen(screen: capture.Screen) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, AnnotationNative } {
     let .Some(s) = screen_editor(screen) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
         return .None

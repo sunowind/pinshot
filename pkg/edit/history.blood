@@ -1,7 +1,9 @@
-/// Undo/redo history for red annotations anchored to original-image pixels.
+/// Undo/redo history for annotations anchored to original-image pixels.
 namespace edit
 
 /// Original-image pixels. Rectangles are normalized and half-open. Arrows retain direction.
+/// Text marks reference an owned tile by index and are anchored at `(x0, y0)`; their
+/// `(x1, y1)` store the tile extent in original-image pixels.
 @derive(Copy, Eq)
 pub struct Mark {
     pub x0: i64
@@ -10,18 +12,32 @@ pub struct Mark {
     pub y1: i64
     pub thickness: u32
     pub arrow: bool = false
+    pub ink: Ink = .Red
+    pub tile: Option<u64> = .None
 }
 
 /// Annotation history. `marks` contains only currently visible annotations;
-/// undone marks wait on a private redo stack.
+/// undone marks wait on a private redo stack. `tiles` owns the straight RGBA8
+/// text images referenced by `Mark.tile`.
 pub struct History {
     pub marks: Vec<Mark>
     priv redo: Vec<Mark>
+    pub tiles: Vec<pinclip.RgbaImage>
+}
+
+priv fn valid_position(x: i64, y: i64) -> bool {
+    let max: i64 = std.u32.MAX.to_i64()
+    x >= 0i64 && y >= 0i64 && x <= max && y <= max
 }
 
 priv fn valid_mark(mark: Mark) -> bool {
     if mark.thickness == 0u32 {
         return false
+    }
+    if mark.tile is .Some(_) {
+        return valid_position(mark.x0, mark.y0)
+            && mark.x1 > mark.x0
+            && mark.y1 > mark.y0
     }
     let max: i64 = std.u32.MAX.to_i64()
     if mark.x0 < 0i64 || mark.y0 < 0i64 || mark.x1 < 0i64 || mark.y1 < 0i64 {
@@ -34,19 +50,91 @@ priv fn valid_mark(mark: Mark) -> bool {
     mark.x0 < mark.x1 && mark.y0 < mark.y1
 }
 
+priv fn valid_image(image: pinclip.RgbaImage) -> bool {
+    if image.width == 0u32 || image.height == 0u32 {
+        return false
+    }
+    let count: u64 = image.width.to_u64() * image.height.to_u64()
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    image.pixels.len() == count * 4u64
+}
+
+/// Drops undone marks and releases tiles that no visible mark references.
+priv fn clear_redo(mut h: History) {
+    if h.redo.is_empty() { return }
+    h.redo.clear()
+    let keep: u64 = 0u64
+    let i: u64 = 0u64
+    while i < h.marks.len() {
+        let mark: Mark = h.marks[i]
+        if mark.tile is .Some(index) {
+            if index < std.u64.MAX {
+                let end: u64 = index + 1u64
+                if end > keep {
+                    keep = end
+                }
+            } else {
+                keep = std.u64.MAX
+            }
+        }
+        i += 1u64
+    }
+    while h.tiles.len() > keep {
+        let _ = h.tiles.pop() catch {
+            std.NotFound {} => return
+        }
+    }
+}
+
 /// Creates an empty history.
 pub fn history() -> History {
-    History { marks: Vec.new(), redo: Vec.new() }
+    History { marks: Vec.new(), redo: Vec.new(), tiles: Vec.new() }
 }
 
 /// Appends a valid mark and clears redo history. Invalid marks return `false`
-/// without changing marks or redo history.
+/// without changing marks, tiles or redo history.
 pub fn add(mut h: History, mark: Mark) -> bool {
     if !valid_mark(mark) {
         return false
     }
+    if mark.tile is .Some(index) {
+        if index >= h.tiles.len() {
+            return false
+        }
+    }
     h.marks.push(mark)
-    h.redo.clear()
+    clear_redo(mut h)
+    true
+}
+
+/// Adds a pre-colored straight RGBA8 text tile anchored at `(x, y)` in original
+/// image pixels and appends its mark. Invalid positions or images return `false`
+/// without changing marks, tiles or redo history. A successful add discards redo
+/// history and releases tiles owned only by the discarded redo marks.
+pub fn add_text(mut h: History, x: i64, y: i64, move image: pinclip.RgbaImage) -> bool {
+    if !valid_position(x, y) {
+        return false
+    }
+    if !valid_image(image) {
+        return false
+    }
+    let width: i64 = image.width.to_i64()
+    let height: i64 = image.height.to_i64()
+    clear_redo(mut h)
+    let index: u64 = h.tiles.len()
+    h.tiles.push(move image)
+    h.marks.push(Mark {
+        x0: x,
+        y0: y,
+        x1: x + width,
+        y1: y + height,
+        thickness: 1u32,
+        arrow: false,
+        ink: .Red,
+        tile: .Some(index),
+    })
     true
 }
 
@@ -71,7 +159,7 @@ pub fn redo(mut h: History) -> bool {
 }
 
 /// Keeps translated coordinates bounded while remaining far outside any `u32` image,
-/// so `outline` clipping never sees overflowing or extreme coordinates.
+/// so drawing and tile clipping never see overflowing or extreme coordinates.
 priv fn shift(value: i64, by: i64) -> i64 {
     let limit: i64 = std.u32.MAX.to_i64() * 3i64
     let raw: i64 = value.checked_sub(by) catch {
@@ -80,21 +168,104 @@ priv fn shift(value: i64, by: i64) -> i64 {
     if raw > limit { limit } else if raw < -limit { -limit } else { raw }
 }
 
-/// Renders all visible marks onto an already cropped destination image. `offset_x`
-/// and `offset_y` are the selection's top-left original-image pixel coordinates, so
-/// marks stay anchored to the original image and clip naturally at the crop bounds.
+priv fn blend_channel(sc: u8, dc: u8, sa: u64, da: u64, inv: u64, den: u64) -> u8 {
+    let num: u64 = sc.to_u64() * sa * 255u64 + dc.to_u64() * da * inv
+    ((num + den / 2u64) / den).to_u8()
+}
+
+/// Composites a straight RGBA8 tile over `dst` using source-over, clipped to `dst`.
+priv fn composite_tile(mut dst: pinclip.RgbaImage, tile: pinclip.RgbaImage, dest_x: i64, dest_y: i64) {
+    if !valid_image(dst) || !valid_image(tile) {
+        return
+    }
+    let dst_w: i64 = dst.width.to_i64()
+    let dst_h: i64 = dst.height.to_i64()
+    let tile_w: i64 = tile.width.to_i64()
+    let tile_h: i64 = tile.height.to_i64()
+
+    let src_x0: i64 = if dest_x < 0i64 { -dest_x } else { 0i64 }
+    let src_y0: i64 = if dest_y < 0i64 { -dest_y } else { 0i64 }
+    if src_x0 >= tile_w || src_y0 >= tile_h {
+        return
+    }
+    let dst_x0: i64 = if dest_x > 0i64 { dest_x } else { 0i64 }
+    let dst_y0: i64 = if dest_y > 0i64 { dest_y } else { 0i64 }
+    if dst_x0 >= dst_w || dst_y0 >= dst_h {
+        return
+    }
+    let avail_src_w: i64 = tile_w - src_x0
+    let avail_dst_w: i64 = dst_w - dst_x0
+    let copy_w: i64 = if avail_src_w < avail_dst_w { avail_src_w } else { avail_dst_w }
+    let avail_src_h: i64 = tile_h - src_y0
+    let avail_dst_h: i64 = dst_h - dst_y0
+    let copy_h: i64 = if avail_src_h < avail_dst_h { avail_src_h } else { avail_dst_h }
+    if copy_w <= 0i64 || copy_h <= 0i64 {
+        return
+    }
+
+    let tile_stride: u64 = tile.width.to_u64()
+    let dst_stride: u64 = dst.width.to_u64()
+    let row: i64 = 0i64
+    while row < copy_h {
+        let src_y: u64 = (src_y0 + row).to_u64()
+        let dst_y: u64 = (dst_y0 + row).to_u64()
+        let col: i64 = 0i64
+        while col < copy_w {
+            let src_x: u64 = (src_x0 + col).to_u64()
+            let dst_x: u64 = (dst_x0 + col).to_u64()
+            let si: u64 = (src_y * tile_stride + src_x) * 4u64
+            let di: u64 = (dst_y * dst_stride + dst_x) * 4u64
+            let sa: u8 = tile.pixels[si + 3u64]
+            if sa != 0u8 {
+                if sa == 255u8 {
+                    dst.pixels[di] = tile.pixels[si]
+                    dst.pixels[di + 1u64] = tile.pixels[si + 1u64]
+                    dst.pixels[di + 2u64] = tile.pixels[si + 2u64]
+                    dst.pixels[di + 3u64] = 255u8
+                } else {
+                    let da: u8 = dst.pixels[di + 3u64]
+                    let sau: u64 = sa.to_u64()
+                    let dau: u64 = da.to_u64()
+                    let inv: u64 = 255u64 - sau
+                    let den: u64 = sau * 255u64 + dau * inv
+                    let out_a: u8 = ((den + 127u64) / 255u64).to_u8()
+                    let out_r: u8 = blend_channel(tile.pixels[si], dst.pixels[di], sau, dau, inv, den)
+                    let out_g: u8 = blend_channel(tile.pixels[si + 1u64], dst.pixels[di + 1u64], sau, dau, inv, den)
+                    let out_b: u8 = blend_channel(tile.pixels[si + 2u64], dst.pixels[di + 2u64], sau, dau, inv, den)
+                    dst.pixels[di] = out_r
+                    dst.pixels[di + 1u64] = out_g
+                    dst.pixels[di + 2u64] = out_b
+                    dst.pixels[di + 3u64] = out_a
+                }
+            }
+            col += 1i64
+        }
+        row += 1i64
+    }
+}
+
+/// Renders all visible marks in order onto an already cropped destination image.
+/// `offset_x` and `offset_y` are the selection's top-left original-image pixel
+/// coordinates, so marks stay anchored to the original image and clip naturally at
+/// the crop bounds. Text tiles are composited with straight-alpha source-over.
 pub fn render(h: History, mut dst: pinclip.RgbaImage, offset_x: i64, offset_y: i64) {
     let i: u64 = 0u64
     while i < h.marks.len() {
         let mark: Mark = h.marks[i]
         let x0 = shift(mark.x0, offset_x)
         let y0 = shift(mark.y0, offset_y)
-        let x1 = shift(mark.x1, offset_x)
-        let y1 = shift(mark.y1, offset_y)
-        if mark.arrow {
-            let _ = arrow(mut dst, x0, y0, x1, y1, mark.thickness)
+        if mark.tile is .Some(tile_index) {
+            if tile_index < h.tiles.len() {
+                composite_tile(mut dst, h.tiles[tile_index], x0, y0)
+            }
+        } else if mark.arrow {
+            let x1 = shift(mark.x1, offset_x)
+            let y1 = shift(mark.y1, offset_y)
+            let _ = arrow_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
         } else {
-            let _ = outline(mut dst, x0, y0, x1, y1, mark.thickness)
+            let x1 = shift(mark.x1, offset_x)
+            let y1 = shift(mark.y1, offset_y)
+            let _ = outline_ink(mut dst, x0, y0, x1, y1, mark.thickness, mark.ink)
         }
         i += 1u64
     }

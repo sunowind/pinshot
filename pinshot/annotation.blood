@@ -1,0 +1,135 @@
+namespace pinshot
+
+extern service AnnotationNative {
+    fn draw(text: [u8], font: u32, rgb: u32, mut out: [u8], width: u32, height: u32) -> i32 = "pinshot_text_draw"
+    fn load() -> u32 = "pinshot_style_load"
+    fn save(style: u32) = "pinshot_style_save"
+}
+
+@derive(Copy, Eq)
+struct Preset {
+    ink: edit.Ink = .Red
+    line: u32 = 0
+    font: u32 = 0
+}
+
+fn encode_style(p: Preset) -> u32 {
+    let color: u32 = match p.ink { .Red => 0, .Blue => 1, .Green => 2, .Yellow => 3 }
+    color + 4 * p.line + 12 * p.font
+}
+
+fn decode_style(code: u32) -> Preset {
+    if code >= 36 { return Preset {} }
+    Preset {
+        ink: match code % 4 { 0 => .Red, 1 => .Blue, 2 => .Green, _ => .Yellow }
+        line: (code / 4) % 3, font: code / 12
+    }
+}
+
+fn cycle_color(mut p: Preset) {
+    p.ink = match p.ink { .Red => .Blue, .Blue => .Green, .Green => .Yellow, .Yellow => .Red }
+}
+
+fn cycle_size(mut p: Preset, text: bool) {
+    if text { p.font = (p.font + 1) % 3 } else { p.line = (p.line + 1) % 3 }
+}
+
+fn stroke(p: Preset) -> i64 { match p.line { 1 => 5, 2 => 1, _ => 3 } }
+fn font_size(p: Preset) -> i64 { match p.font { 1 => 26, 2 => 14, _ => 18 } }
+
+fn editor_update(mut s: Editor, move msg: Input, mut cmds: ui.Cmds<Input>) {
+    let before = s.typing
+    change(mut s, msg)
+    if !before && s.typing {
+        cmds.focus(ui.Id.root().child("editor").child("entry").child("text"))
+    }
+}
+
+fn end_text(mut s: Editor) {
+    s.typing = false
+    s.confirm = false
+    s.field = ui.TextField {}
+    s.failed = false
+}
+
+fn raster(s: Editor) -> Option<pinclip.RgbaImage> needs { AnnotationNative } {
+    let text = s.field.value
+    if text.len() > 4096 || text.is_empty() { return .None }
+    let font = font_size(s.style) * s.scale
+    let width = std.num.min(8192i64, std.num.min((s.width - s.start_x) * s.scale, (text.len().to_i64() + 1) * font))
+    let height = 2 * font
+    if width <= 0 { return .None }
+    let (r, g, b) = edit.rgb(s.style.ink)
+    let rgb = r.to_u32() * 65536 + g.to_u32() * 256 + b.to_u32()
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() { bytes.push(text.byte(i)) }
+    let n = (width * height * 4).to_u64()
+    let pixels = Vec.filled<u8>(n, 0)
+    let ok = {
+        let dst = pixels.slice_mut(0, n)
+        AnnotationNative.draw(bytes.view_of(), font.to_u32(), rgb, mut dst, width.to_u32(), height.to_u32())
+    }
+    if ok != 1 { return .None }
+    .Some(pinclip.RgbaImage { width: width.to_u32(), height: height.to_u32(), pixels: move pixels })
+}
+
+fn commit_text(mut s: Editor, mut sh: ui.Window) needs { AnnotationNative, ui.WindowHost } {
+    if s.field.value.trim().is_empty() { end_text(mut s); return }
+    let .Some(img) = raster(s) else { s.failed = true; return }
+    let texture = sh.upload_image(img.pixels.view_of(), img.width.to_u64(), img.height.to_u64())
+    if texture.is_none() { s.failed = true; return }
+    if !edit.add_text(mut s.history, s.start_x * s.scale, s.start_y * s.scale, move img) {
+        sh.release_image(texture)
+        s.failed = true
+        return
+    }
+    trim_textures(mut s, mut sh, s.history.tiles.len() - 1)
+    s.textures.push(TextTexture { id: texture, x: s.start_x, y: s.start_y })
+    end_text(mut s)
+}
+
+// A new mark after undo discards redo tiles. Release the corresponding GPU images too.
+fn trim_textures(mut s: Editor, mut sh: ui.Window, keep: u64) needs { ui.WindowHost } {
+    while s.textures.len() > keep {
+        let old = s.textures.pop() catch { std.NotFound {} => break }
+        sh.release_image(old.id)
+    }
+}
+
+@derive(Copy)
+struct TextTexture {
+    id: ui.ImageId
+    x: i64
+    y: i64
+}
+
+// Blood clamps negative padding to zero. Crop the leading edges instead of
+// sliding the entire annotation when a selection moves across it.
+fn visible_text(m: edit.Mark, b: capture.Box, k: i64) -> Option<capture.Box> {
+    let x = std.num.max(b.x0, m.x0 / k)
+    let y = std.num.max(b.y0, m.y0 / k)
+    if x >= b.x1 || y >= b.y1 || x >= m.x1 / k || y >= m.y1 / k { return .None }
+    .Some(capture.Box { x0: x, y0: y, x1: m.x1 / k, y1: m.y1 / k })
+}
+
+fn sync_textures(mut s: Editor, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let .Some(b) = selection(s) else { return false }
+    let changed = false
+    let k = s.scale
+    for m in s.history.marks {
+        let .Some(i) = m.tile else { continue }
+        let .Some(rect) = visible_text(m, b, k) else { continue }
+        let old = s.textures[i]
+        if old.x == rect.x0 && old.y == rect.y0 { continue }
+        let w = (m.x1 - m.x0).to_f64()
+        let h = (m.y1 - m.y0).to_f64()
+        let .Some(tile) = capture.crop(s.history.tiles[i], w, h,
+            (rect.x0 * k - m.x0).to_f64(), (rect.y0 * k - m.y0).to_f64(), w, h) else { continue }
+        let id = sh.upload_image(tile.pixels.view_of(), tile.width.to_u64(), tile.height.to_u64())
+        if id.is_none() { s.failed = true; continue }
+        sh.release_image(old.id)
+        s.textures[i] = TextTexture { id, x: rect.x0, y: rect.y0 }
+        changed = true
+    }
+    changed
+}

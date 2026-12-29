@@ -1,6 +1,25 @@
 /// Pure annotation rendering over straight RGBA8 images.
 namespace edit
 
+/// Preset annotation ink colors.
+@derive(Copy, Eq)
+pub enum Ink {
+    Red
+    Blue
+    Green
+    Yellow
+}
+
+/// Returns the opaque RGB components for `ink`.
+pub fn rgb(ink: Ink) -> (u8, u8, u8) {
+    match ink {
+        .Red => (255u8, 0u8, 0u8),
+        .Blue => (0u8, 0u8, 255u8),
+        .Green => (0u8, 255u8, 0u8),
+        .Yellow => (255u8, 255u8, 0u8),
+    }
+}
+
 /// Draws an opaque pure-red hollow rectangle into `dst`.
 ///
 /// The rectangle covers the half-open pixel area `[x0, x1) x [y0, y1)`, normalized
@@ -13,6 +32,12 @@ namespace edit
 /// rectangle, zero image dimensions, or a pixel buffer whose length does not match
 /// the dimensions) returns `false` and leaves `dst` unchanged.
 pub fn outline(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32) -> bool {
+    outline_ink(mut dst, x0, y0, x1, y1, thickness, .Red)
+}
+
+/// Draws an opaque hollow rectangle in the selected ink color into `dst`.
+/// Geometry and validation match `outline`.
+pub fn outline_ink(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, thickness: u32, ink: Ink) -> bool {
     if thickness == 0u32 {
         return false
     }
@@ -53,6 +78,7 @@ pub fn outline(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, t
     let inner_bottom: i64 = max_y - t
     let stride: u64 = dst.width.to_u64()
     let drew: bool = false
+    let (red, green, blue) = rgb(ink)
 
     let py: i64 = top
     while py < bottom {
@@ -62,9 +88,9 @@ pub fn outline(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, t
             let on_border: bool = on_horizontal || px < inner_left || px >= inner_right
             if on_border {
                 let offset: u64 = (py.to_u64() * stride + px.to_u64()) * 4u64
-                dst.pixels[offset] = 255u8
-                dst.pixels[offset + 1u64] = 0u8
-                dst.pixels[offset + 2u64] = 0u8
+                dst.pixels[offset] = red
+                dst.pixels[offset + 1u64] = green
+                dst.pixels[offset + 2u64] = blue
                 dst.pixels[offset + 3u64] = 255u8
                 drew = true
             }
