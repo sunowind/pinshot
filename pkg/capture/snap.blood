@@ -1,0 +1,344 @@
+/// Smart selection algorithms in pure Blood: window snapping (Z-order + Tab cycle)
+/// and on-demand pixel-gradient boundary snapping with zero full-screen memory overhead.
+namespace capture
+
+/// Maximum pointer drag displacement (in logical points) still treated as a snap click.
+pub const CLICK_DRAG_THRESHOLD: i64 = 5
+
+/// Default boundary snap search radius in logical points.
+pub const BOUNDARY_SNAP_RADIUS: i64 = 4
+
+priv const MIN_MEAN_DIFF: f64 = 28.0
+priv const MIN_SUPPORT_FRAC: f64 = 0.55
+priv const MAX_EDGE_SAMPLES: i64 = 128
+
+/// Modifier keys controlling aspect lock and boundary snap bypass.
+@derive(Copy, Eq)
+pub struct SnapMods {
+    pub shift: bool = false
+    pub opt: bool = false
+}
+
+/// Active hover snapping mode before a selection is finalized.
+@derive(Copy, Eq)
+pub enum SnapMode {
+    Window
+    Off
+}
+
+/// Returns all unique visible window rectangles containing `(x, y)` in front-to-back Z-order.
+pub fn window_candidates_at(windows: [WindowRect], x: i64, y: i64) -> Vec<Box> {
+    let out: Vec<Box> = Vec.new()
+    let i: u64 = 0u64
+    while i < windows.len() {
+        let b: Box = windows[i].area
+        if b.x1 > b.x0 && b.y1 > b.y0 && x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1 {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < out.len() {
+                if out[j] == b {
+                    dup = true
+                    break
+                }
+                j += 1u64
+            }
+            if !dup {
+                out.push(b)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Returns the hovered window rectangle at `(x, y)` for the given Tab cycle `depth`.
+pub fn window_hit(windows: [WindowRect], x: i64, y: i64, depth: u64) -> Option<Box> {
+    let cands: Vec<Box> = window_candidates_at(windows, x, y)
+    if cands.is_empty() {
+        return .None
+    }
+    let idx: u64 = depth % cands.len()
+    .Some(cands[idx])
+}
+
+/// Advances Tab snapping state: cycles through overlapping windows under the cursor,
+/// then switches snapping off, and finally returns to the frontmost window.
+pub fn snap_step_tab(mode: SnapMode, depth: u64, candidate_count: u64) -> (SnapMode, u64) {
+    match mode {
+        .Off => (.Window, 0u64),
+        .Window => {
+            if depth + 1u64 < candidate_count {
+                (.Window, depth + 1u64)
+            } else {
+                (.Off, 0u64)
+            }
+        }
+    }
+}
+
+priv fn valid_frame(frame: pinclip.RgbaImage, logical_w: i64, logical_h: i64) -> bool {
+    if logical_w <= 0i64 || logical_h <= 0i64 || frame.width < 2u32 || frame.height < 2u32 {
+        return false
+    }
+    let count: u64 = frame.width.to_u64() * frame.height.to_u64()
+    if count > std.u64.MAX / 4u64 {
+        return false
+    }
+    frame.pixels.len() == count * 4u64
+}
+
+priv fn rgb_diff(pixels: [u8], off_a: u64, off_b: u64) -> f64 {
+    let dr: f64 = pixels[off_a].to_f64() - pixels[off_b].to_f64()
+    let dg: f64 = pixels[off_a + 1u64].to_f64() - pixels[off_b + 1u64].to_f64()
+    let db: f64 = pixels[off_a + 2u64].to_f64() - pixels[off_b + 2u64].to_f64()
+    std.f64.hypot(std.f64.hypot(dr, dg), db)
+}
+
+/// Finds the nearest strong vertical pixel-gradient edge within `±radius_pt` of `edge_x`
+/// along vertical span `[y0, y1)`. Scans pixels on demand with zero heap allocation.
+pub fn snap_vertical_edge(
+    frame: pinclip.RgbaImage,
+    logical_w: i64,
+    logical_h: i64,
+    edge_x: i64,
+    y0: i64,
+    y1: i64,
+    radius_pt: i64,
+) -> Option<i64> {
+    if !valid_frame(frame, logical_w, logical_h) || radius_pt <= 0i64 {
+        return .None
+    }
+    let fw: i64 = frame.width.to_i64()
+    let fh: i64 = frame.height.to_i64()
+    let sx: f64 = fw.to_f64() / logical_w.to_f64()
+    let sy: f64 = fh.to_f64() / logical_h.to_f64()
+
+    let py0: i64 = std.num.clamp(std.f64.round(std.num.min(y0, y1).to_f64() * sy).to_i64(), 0i64, fh)
+    let py1: i64 = std.num.clamp(std.f64.round(std.num.max(y0, y1).to_f64() * sy).to_i64(), 0i64, fh)
+    let span: i64 = py1 - py0
+    if span < 4i64 {
+        return .None
+    }
+
+    let center_b: i64 = std.num.clamp(std.f64.round(edge_x.to_f64() * sx).to_i64(), 1i64, fw - 1i64)
+    let rad_px: i64 = std.num.max(1i64, std.f64.round(radius_pt.to_f64() * sx).to_i64())
+    let lo_b: i64 = std.num.max(1i64, center_b - rad_px)
+    let hi_b: i64 = std.num.min(fw - 1i64, center_b + rad_px)
+    let step_y: i64 = if span > MAX_EDGE_SAMPLES { span / MAX_EDGE_SAMPLES } else { 1i64 }
+    let stride: u64 = frame.width.to_u64()
+    let pixels: [u8] = frame.pixels.view_of()
+
+    let best_b: i64 = -1i64
+    let best_dist: i64 = rad_px + 1i64
+    let best_mean: f64 = 0.0
+
+    let b: i64 = lo_b
+    while b <= hi_b {
+        let sum: f64 = 0.0
+        let support: i64 = 0i64
+        let samples: i64 = 0i64
+        let py: i64 = py0
+        while py < py1 {
+            let row: u64 = py.to_u64() * stride
+            let off_l: u64 = (row + (b - 1i64).to_u64()) * 4u64
+            let off_r: u64 = (row + b.to_u64()) * 4u64
+            let d: f64 = rgb_diff(pixels, off_l, off_r)
+            sum += d
+            if d >= MIN_MEAN_DIFF {
+                support += 1i64
+            }
+            samples += 1i64
+            py += step_y
+        }
+        if samples > 0i64 {
+            let mean: f64 = sum / samples.to_f64()
+            let frac: f64 = support.to_f64() / samples.to_f64()
+            if mean >= MIN_MEAN_DIFF && frac >= MIN_SUPPORT_FRAC {
+                let dist: i64 = if b >= center_b { b - center_b } else { center_b - b }
+                if dist < best_dist || (dist == best_dist && mean > best_mean) {
+                    best_b = b
+                    best_dist = dist
+                    best_mean = mean
+                }
+            }
+        }
+        b += 1i64
+    }
+    if best_b < 0i64 {
+        return .None
+    }
+    .Some(std.num.clamp(std.f64.round(best_b.to_f64() / sx).to_i64(), 0i64, logical_w))
+}
+
+/// Finds the nearest strong horizontal pixel-gradient edge within `±radius_pt` of `edge_y`
+/// along horizontal span `[x0, x1)`. Scans pixels on demand with zero heap allocation.
+pub fn snap_horizontal_edge(
+    frame: pinclip.RgbaImage,
+    logical_w: i64,
+    logical_h: i64,
+    edge_y: i64,
+    x0: i64,
+    x1: i64,
+    radius_pt: i64,
+) -> Option<i64> {
+    if !valid_frame(frame, logical_w, logical_h) || radius_pt <= 0i64 {
+        return .None
+    }
+    let fw: i64 = frame.width.to_i64()
+    let fh: i64 = frame.height.to_i64()
+    let sx: f64 = fw.to_f64() / logical_w.to_f64()
+    let sy: f64 = fh.to_f64() / logical_h.to_f64()
+
+    let px0: i64 = std.num.clamp(std.f64.round(std.num.min(x0, x1).to_f64() * sx).to_i64(), 0i64, fw)
+    let px1: i64 = std.num.clamp(std.f64.round(std.num.max(x0, x1).to_f64() * sx).to_i64(), 0i64, fw)
+    let span: i64 = px1 - px0
+    if span < 4i64 {
+        return .None
+    }
+
+    let center_b: i64 = std.num.clamp(std.f64.round(edge_y.to_f64() * sy).to_i64(), 1i64, fh - 1i64)
+    let rad_px: i64 = std.num.max(1i64, std.f64.round(radius_pt.to_f64() * sy).to_i64())
+    let lo_b: i64 = std.num.max(1i64, center_b - rad_px)
+    let hi_b: i64 = std.num.min(fh - 1i64, center_b + rad_px)
+    let step_x: i64 = if span > MAX_EDGE_SAMPLES { span / MAX_EDGE_SAMPLES } else { 1i64 }
+    let stride: u64 = frame.width.to_u64()
+    let pixels: [u8] = frame.pixels.view_of()
+
+    let best_b: i64 = -1i64
+    let best_dist: i64 = rad_px + 1i64
+    let best_mean: f64 = 0.0
+
+    let b: i64 = lo_b
+    while b <= hi_b {
+        let sum: f64 = 0.0
+        let support: i64 = 0i64
+        let samples: i64 = 0i64
+        let row_t: u64 = (b - 1i64).to_u64() * stride
+        let row_b: u64 = b.to_u64() * stride
+        let px: i64 = px0
+        while px < px1 {
+            let off_t: u64 = (row_t + px.to_u64()) * 4u64
+            let off_b: u64 = (row_b + px.to_u64()) * 4u64
+            let d: f64 = rgb_diff(pixels, off_t, off_b)
+            sum += d
+            if d >= MIN_MEAN_DIFF {
+                support += 1i64
+            }
+            samples += 1i64
+            px += step_x
+        }
+        if samples > 0i64 {
+            let mean: f64 = sum / samples.to_f64()
+            let frac: f64 = support.to_f64() / samples.to_f64()
+            if mean >= MIN_MEAN_DIFF && frac >= MIN_SUPPORT_FRAC {
+                let dist: i64 = if b >= center_b { b - center_b } else { center_b - b }
+                if dist < best_dist || (dist == best_dist && mean > best_mean) {
+                    best_b = b
+                    best_dist = dist
+                    best_mean = mean
+                }
+            }
+        }
+        b += 1i64
+    }
+    if best_b < 0i64 {
+        return .None
+    }
+    .Some(std.num.clamp(std.f64.round(best_b.to_f64() / sy).to_i64(), 0i64, logical_h))
+}
+
+/// Computes a new selection box from `(start_x, start_y)` to `(x, y)` applying:
+/// - `shift`: square aspect lock (bypasses boundary snap to keep exact 1:1 ratio);
+/// - `!option_held`: snaps moving edges to strong image gradients within `±BOUNDARY_SNAP_RADIUS`;
+/// - `option_held`: disables boundary snap for pixel-exact manual placement.
+pub fn snap_select_box(
+    frame: pinclip.RgbaImage,
+    logical_w: i64,
+    logical_h: i64,
+    start_x: i64,
+    start_y: i64,
+    x: i64,
+    y: i64,
+    mods: SnapMods,
+) -> Option<Box> {
+    if logical_w <= 0i64 || logical_h <= 0i64 {
+        return .None
+    }
+    let ex: i64 = std.num.clamp(x, 0i64, logical_w)
+    let ey: i64 = std.num.clamp(y, 0i64, logical_h)
+    if mods.shift {
+        let dx: i64 = ex - start_x
+        let dy: i64 = ey - start_y
+        let adx: i64 = if dx < 0i64 { -dx } else { dx }
+        let ady: i64 = if dy < 0i64 { -dy } else { dy }
+        let side: i64 = std.num.min(adx, ady)
+        if side <= 0i64 {
+            return .None
+        }
+        let sx: i64 = if dx < 0i64 { start_x - side } else { start_x + side }
+        let sy: i64 = if dy < 0i64 { start_y - side } else { start_y + side }
+        return drag(.None, .Select, start_x, start_y, sx, sy, logical_w, logical_h)
+    }
+    let raw_opt: Option<Box> = drag(.None, .Select, start_x, start_y, ex, ey, logical_w, logical_h)
+    let .Some(raw) = raw_opt else { return .None }
+    if mods.opt || (raw.x1 - raw.x0) < 8i64 || (raw.y1 - raw.y0) < 8i64 {
+        return .Some(raw)
+    }
+    let snapped_x: i64 = match snap_vertical_edge(frame, logical_w, logical_h, ex, raw.y0, raw.y1, BOUNDARY_SNAP_RADIUS) {
+        .Some(v) => v,
+        .None => ex,
+    }
+    let snapped_y: i64 = match snap_horizontal_edge(frame, logical_w, logical_h, ey, raw.x0, raw.x1, BOUNDARY_SNAP_RADIUS) {
+        .Some(v) => v,
+        .None => ey,
+    }
+    drag(.None, .Select, start_x, start_y, snapped_x, snapped_y, logical_w, logical_h)
+}
+
+/// Resizes an existing selection box with optional on-demand boundary snapping on the active edge(s).
+pub fn snap_resize_box(
+    frame: pinclip.RgbaImage,
+    logical_w: i64,
+    logical_h: i64,
+    area: Box,
+    gesture: Gesture,
+    start_x: i64,
+    start_y: i64,
+    x: i64,
+    y: i64,
+    mods: SnapMods,
+) -> Option<Box> {
+    let .Resize { left, top, right, bottom } = gesture else {
+        return drag(.Some(area), gesture, start_x, start_y, x, y, logical_w, logical_h)
+    }
+    let raw_opt: Option<Box> = drag(.Some(area), gesture, start_x, start_y, x, y, logical_w, logical_h)
+    let .Some(b) = raw_opt else { return .None }
+    if mods.opt {
+        return .Some(b)
+    }
+    let x0: i64 = b.x0
+    let y0: i64 = b.y0
+    let x1: i64 = b.x1
+    let y1: i64 = b.y1
+    if left {
+        if snap_vertical_edge(frame, logical_w, logical_h, x0, y0, y1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v < x1 { x0 = v }
+        }
+    }
+    if right {
+        if snap_vertical_edge(frame, logical_w, logical_h, x1, y0, y1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v > x0 { x1 = v }
+        }
+    }
+    if top {
+        if snap_horizontal_edge(frame, logical_w, logical_h, y0, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v < y1 { y0 = v }
+        }
+    }
+    if bottom {
+        if snap_horizontal_edge(frame, logical_w, logical_h, y1, x0, x1, BOUNDARY_SNAP_RADIUS) is .Some(v) {
+            if v > y0 { y1 = v }
+        }
+    }
+    .Some(Box { x0, y0, x1, y1 })
+}

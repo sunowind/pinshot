@@ -1,0 +1,86 @@
+namespace capture.snap_tests
+
+priv fn card_frame(logical_w: u32, logical_h: u32, scale: u32, card: capture.Box) -> pinclip.RgbaImage {
+    let fw: u32 = logical_w * scale
+    let fh: u32 = logical_h * scale
+    let pixels: Vec<u8> = Vec.with_capacity(fw.to_u64() * fh.to_u64() * 4u64)
+    let cx0: i64 = card.x0 * scale.to_i64()
+    let cy0: i64 = card.y0 * scale.to_i64()
+    let cx1: i64 = card.x1 * scale.to_i64()
+    let cy1: i64 = card.y1 * scale.to_i64()
+    let y: i64 = 0i64
+    while y < fh.to_i64() {
+        let x: i64 = 0i64
+        while x < fw.to_i64() {
+            let inside: bool = x >= cx0 && x < cx1 && y >= cy0 && y < cy1
+            pixels.push(if inside { 240u8 } else { 30u8 })
+            pixels.push(if inside { 240u8 } else { 35u8 })
+            pixels.push(if inside { 245u8 } else { 45u8 })
+            pixels.push(255u8)
+            x += 1i64
+        }
+        y += 1i64
+    }
+    pinclip.RgbaImage { width: fw, height: fh, pixels: move pixels }
+}
+
+test "window snapping preserves Z-order, deduplicates and cycles overlapping windows on Tab" {
+    let front = capture.WindowRect { area: capture.Box { x0: 100, y0: 100, x1: 300, y1: 300 }, layer: 0 }
+    let dup = capture.WindowRect { area: capture.Box { x0: 100, y0: 100, x1: 300, y1: 300 }, layer: 0 }
+    let back = capture.WindowRect { area: capture.Box { x0: 50, y0: 50, x1: 450, y1: 400 }, layer: 0 }
+    let side = capture.WindowRect { area: capture.Box { x0: 500, y0: 50, x1: 700, y1: 200 }, layer: 0 }
+    let wins: Vec<capture.WindowRect> = [front, dup, back, side]
+
+    // Frontmost overlapping window wins at depth 0; duplicate is collapsed.
+    let cands = capture.window_candidates_at(wins.view_of(), 150, 150)
+    assert cands.len() == 2u64
+    assert cands[0u64] == front.area
+    assert cands[1u64] == back.area
+    assert capture.window_hit(wins.view_of(), 150, 150, 0u64) == .Some(front.area)
+    assert capture.window_hit(wins.view_of(), 150, 150, 1u64) == .Some(back.area)
+
+    // Tab cycles: depth 0 -> depth 1 -> Off -> back to Window depth 0.
+    let (m1, d1) = capture.snap_step_tab(.Window, 0u64, cands.len())
+    assert m1 == .Window && d1 == 1u64
+    let (m2, d2) = capture.snap_step_tab(m1, d1, cands.len())
+    assert m2 == .Off && d2 == 0u64
+    let (m3, d3) = capture.snap_step_tab(m2, d2, cands.len())
+    assert m3 == .Window && d3 == 0u64
+
+    // Empty area returns .None.
+    assert capture.window_hit(wins.view_of(), 10, 10, 0u64).is_none()
+}
+
+test "boundary snap locks to strong UI card edges at 1x and 2x and respects Option and Shift" {
+    let card = capture.Box { x0: 100, y0: 80, x1: 260, y1: 200 }
+    let frame2x = card_frame(400u32, 300u32, 2u32, card)
+    let frame1x = card_frame(400u32, 300u32, 1u32, card)
+
+    // Dragging near (258, 203) snaps right/bottom edge cleanly onto (260, 200) on both 2x and 1x.
+    let .Some(s2) = capture.snap_select_box(frame2x, 400, 300, 100, 80, 258, 203, capture.SnapMods {}) else { assert false; return }
+    assert s2 == card
+    let .Some(s1) = capture.snap_select_box(frame1x, 400, 300, 100, 80, 263, 198, capture.SnapMods {}) else { assert false; return }
+    assert s1 == card
+
+    // Option bypasses boundary snapping and keeps exact pointer coordinates.
+    let .Some(raw) = capture.snap_select_box(frame2x, 400, 300, 100, 80, 258, 203, capture.SnapMods { opt: true }) else { assert false; return }
+    assert raw == capture.Box { x0: 100, y0: 80, x1: 258, y1: 203 }
+
+    // Shift locks square aspect ratio (min side) without snapping off-square.
+    let .Some(sq) = capture.snap_select_box(frame2x, 400, 300, 100, 80, 258, 190, capture.SnapMods { shift: true }) else { assert false; return }
+    assert (sq.x1 - sq.x0) == (sq.y1 - sq.y0) && (sq.x1 - sq.x0) == 110
+
+    // Resizing right edge near x=260 snaps to x=260 when Option is not held.
+    let start_box = capture.Box { x0: 100, y0: 80, x1: 220, y1: 200 }
+    let right_g = capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+    let .Some(resnapped) = capture.snap_resize_box(frame2x, 400, 300, start_box, right_g, 220, 140, 258, 140, capture.SnapMods {}) else { assert false; return }
+    assert resnapped.x1 == 260
+    let .Some(res_opt) = capture.snap_resize_box(frame2x, 400, 300, start_box, right_g, 220, 140, 258, 140, capture.SnapMods { opt: true }) else { assert false; return }
+    assert res_opt.x1 == 258
+}
+
+test "boundary snap ignores flat low-contrast regions" {
+    let flat = pinclip.RgbaImage { width: 200u32, height: 150u32, pixels: Vec.filled<u8>(200u64 * 150u64 * 4u64, 120u8) }
+    assert capture.snap_vertical_edge(flat, 200, 150, 80, 20, 120, 4).is_none()
+    assert capture.snap_horizontal_edge(flat, 200, 150, 60, 20, 160, 4).is_none()
+}

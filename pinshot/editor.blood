@@ -47,10 +47,12 @@ enum Input {
     Edit(ui.FieldChange)
     Confirm
     Discard
-    Down { x: i64, y: i64, shift: bool = false }
-    Move { x: i64, y: i64, shift: bool = false }
-    Up { x: i64, y: i64, shift: bool = false }
-    Shift { held: bool }
+    Down { x: i64, y: i64, shift: bool = false, opt: bool = false }
+    Move { x: i64, y: i64, shift: bool = false, opt: bool = false }
+    Up { x: i64, y: i64, shift: bool = false, opt: bool = false }
+    Hover { x: i64, y: i64 }
+    Mods { shift: bool, opt: bool }
+    CycleSnap
     Space { held: bool }
     DeleteSelected
     Nudge { dx: i64, dy: i64 }
@@ -76,6 +78,13 @@ struct Editor {
     image: ui.ImageId
     preview: Option<PreviewTex> = .None
     rev: u64 = 0
+    snap_frame: Option<pinclip.RgbaImage> = .None
+    windows: Vec<capture.WindowRect> = []
+    snap_mode: capture.SnapMode = .Window
+    snap_depth: u64 = 0
+    hover_box: Option<capture.Box> = .None
+    hover_x: i64 = 0
+    hover_y: i64 = 0
     area: Option<capture.Box> = .None
     draft: Option<capture.Box> = .None
     free_pts: Vec<edit.Point> = []
@@ -88,6 +97,7 @@ struct Editor {
     last_y: i64 = 0
     space: bool = false
     shift: bool = false
+    opt: bool = false
     selected: Option<u64> = .None
     edit_mode: EditMode = .None
     live_mark: Option<edit.Mark> = .None
@@ -201,9 +211,44 @@ fn pan_draw_endpoints(mut s: Editor, x: i64, y: i64) {
     s.end_y += cdy
 }
 
+fn refresh_hover(mut s: Editor) {
+    if s.area.is_some() || s.snap_mode == .Off || s.windows.is_empty() {
+        s.hover_box = .None
+        return
+    }
+    s.hover_box = capture.window_hit(s.windows.view_of(), s.hover_x, s.hover_y, s.snap_depth)
+}
+
 fn dragged(s: Editor, x: i64, y: i64) -> Option<capture.Box> {
     if s.gesture == .Draw {
         return draw_box_from_endpoints(s)
+    }
+    if s.gesture == .Select {
+        let mods = capture.SnapMods { shift: s.shift, opt: s.opt }
+        if s.snap_frame is .Some(frame) {
+            return capture.snap_select_box(frame, s.width, s.height, s.start_x, s.start_y, x, y, mods)
+        }
+        if s.shift {
+            let ex = std.num.clamp(x, 0, s.width)
+            let ey = std.num.clamp(y, 0, s.height)
+            let dx = ex - s.start_x
+            let dy = ey - s.start_y
+            let adx = if dx < 0 { -dx } else { dx }
+            let ady = if dy < 0 { -dy } else { dy }
+            let side = std.num.min(adx, ady)
+            if side <= 0 { return .None }
+            let sx = if dx < 0 { s.start_x - side } else { s.start_x + side }
+            let sy = if dy < 0 { s.start_y - side } else { s.start_y + side }
+            return capture.drag(.None, .Select, s.start_x, s.start_y, sx, sy, s.width, s.height)
+        }
+    }
+    if s.gesture is .Resize { .. } {
+        if s.area is .Some(b) {
+            if s.snap_frame is .Some(frame) {
+                let mods = capture.SnapMods { shift: s.shift, opt: s.opt }
+                return capture.snap_resize_box(frame, s.width, s.height, b, s.gesture, s.start_x, s.start_y, x, y, mods)
+            }
+        }
     }
     capture.drag(s.area, s.gesture, s.start_x, s.start_y, x, y, s.width, s.height)
 }
@@ -407,7 +452,27 @@ fn change(mut s: Editor, input: Input) {
     match input {
         .Edit(_) | .Confirm | .Discard => {}
         .Space { held } => s.space = held
-        .Shift { held } => s.shift = held
+        .Mods { shift, opt } => {
+            s.shift = shift
+            s.opt = opt
+        }
+        .Hover { x, y } => {
+            if s.area.is_some() || s.gesture != .Ignore { return }
+            if x != s.hover_x || y != s.hover_y {
+                s.hover_x = x
+                s.hover_y = y
+                s.snap_depth = 0
+            }
+            refresh_hover(mut s)
+        }
+        .CycleSnap => {
+            if s.area.is_some() || s.gesture != .Ignore { return }
+            let cands = capture.window_candidates_at(s.windows.view_of(), s.hover_x, s.hover_y)
+            let (nm, nd) = capture.snap_step_tab(s.snap_mode, s.snap_depth, cands.len())
+            s.snap_mode = nm
+            s.snap_depth = nd
+            refresh_hover(mut s)
+        }
         .DeleteSelected => {
             if s.gesture != .Ignore || s.edit_mode != .None { return }
             if selected_index(s) is .Some(idx) {
@@ -426,6 +491,7 @@ fn change(mut s: Editor, input: Input) {
         .Blur => {
             s.space = false
             s.shift = false
+            s.opt = false
             s.pressed = .None
             s.gesture = .Ignore
             s.draft = .None
@@ -434,8 +500,9 @@ fn change(mut s: Editor, input: Input) {
             s.live_mark = .None
         }
         .Run { action } => act(mut s, action)
-        .Down { x, y, shift } => {
+        .Down { x, y, shift, opt } => {
             s.shift = shift
+            s.opt = opt
             s.failed = false
             s.pressed = button_at(s, x, y)
             if s.pressed.is_some() { return }
@@ -445,6 +512,10 @@ fn change(mut s: Editor, input: Input) {
             s.end_y = y
             s.last_x = x
             s.last_y = y
+            if s.area.is_none() {
+                s.hover_x = x
+                s.hover_y = y
+            }
             let g = capture.hit(s.area, x, y, s.space)
             if g == .Draw {
                 let k = s.scale
@@ -505,8 +576,9 @@ fn change(mut s: Editor, input: Input) {
             s.gesture = g
             s.draft = if s.gesture == .Draw { .None } else { s.area }
         }
-        .Move { x, y, shift } => {
+        .Move { x, y, shift, opt } => {
             s.shift = shift
+            s.opt = opt
             if s.edit_mode != .None {
                 update_live_edit(mut s, x, y)
                 s.last_x = x
@@ -536,8 +608,9 @@ fn change(mut s: Editor, input: Input) {
                 s.draft = dragged(s, x, y)
             }
         }
-        .Up { x, y, shift } => {
+        .Up { x, y, shift, opt } => {
             s.shift = shift
+            s.opt = opt
             if s.pressed is .Some(action) {
                 s.pressed = .None
                 if button_at(s, x, y) == .Some(action) { act(mut s, action) }
@@ -576,6 +649,18 @@ fn change(mut s: Editor, input: Input) {
                         if edit.add(mut s.history, mark(s, b)) { s.rev += 1 }
                     }
                 }
+            } else if s.gesture == .Select {
+                let dx = if x >= s.start_x { x - s.start_x } else { s.start_x - x }
+                let dy = if y >= s.start_y { y - s.start_y } else { s.start_y - y }
+                let snapped_click: Option<capture.Box> = if std.num.max(dx, dy) <= capture.CLICK_DRAG_THRESHOLD && s.snap_mode == .Window {
+                    capture.window_hit(s.windows.view_of(), s.start_x, s.start_y, s.snap_depth)
+                } else { .None }
+                let chosen = if snapped_click.is_some() { snapped_click } else { dragged(s, x, y) }
+                if chosen.is_some() {
+                    s.area = chosen
+                    s.hover_box = .None
+                    s.rev += 1
+                }
             } else {
                 let result = dragged(s, x, y)
                 if result.is_some() {
@@ -598,6 +683,11 @@ fn compose(frame: pinclip.RgbaImage, s: Editor) -> Option<pinclip.RgbaImage> {
     .Some(move img)
 }
 
+fn compose_editor(s: Editor) -> Option<pinclip.RgbaImage> {
+    let .Some(frame) = s.snap_frame else { return .None }
+    compose(frame, s)
+}
+
 fn release_preview(mut s: Editor, mut sh: ui.Window) needs { ui.WindowHost } {
     if s.preview is .Some(old) {
         sh.release_image(old.id)
@@ -607,7 +697,7 @@ fn release_preview(mut s: Editor, mut sh: ui.Window) needs { ui.WindowHost } {
 
 // Uploads the exact RGBA8 output of `compose()` as a selection-sized preview texture so
 // on-screen preview is byte-for-byte identical to Copy/Pin/Save for every tool.
-fn sync_preview(frame: pinclip.RgbaImage, mut s: Editor, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+fn sync_preview(mut s: Editor, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
     if s.gesture != .Ignore || s.edit_mode != .None { return false }
     let .Some(b) = s.area else {
         if s.preview.is_some() { release_preview(mut s, mut sh); return true }
@@ -620,7 +710,7 @@ fn sync_preview(frame: pinclip.RgbaImage, mut s: Editor, mut sh: ui.Window) -> b
     if s.preview is .Some(cur) {
         if cur.area == b && cur.rev == s.rev { return false }
     }
-    let .Some(img) = compose(frame, s) else { return false }
+    let .Some(img) = compose_editor(s) else { return false }
     let id = sh.upload_image(img.pixels.view_of(), img.width.to_u64(), img.height.to_u64())
     if id.is_none() { return false }
     release_preview(mut s, mut sh)
@@ -636,6 +726,15 @@ fn save_selection(frame: pinclip.RgbaImage, mut s: Editor) -> bool
     let result = compose(frame, s)
     let .Some(img) = move result else { fail .InvalidInput { message: "Invalid selection" } }
     pinclip.save_png(img.pixels.view_of(), img.width, img.height)?
+}
+
+fn save_editor(mut s: Editor) -> bool
+    needs { ui.desktop.Host, std.sys.Fs } fails { pinclip.Error } {
+    let .Some(frame) = std.mem.take(mut s.snap_frame) else {
+        fail .InvalidInput { message: "Missing frame" }
+    }
+    defer { s.snap_frame = .Some(move frame) }
+    save_selection(frame, mut s)?
 }
 
 fn finish(frame: pinclip.RgbaImage, s: Editor, ox: f32, oy: f32) -> Option<pin.Panel>
@@ -657,6 +756,12 @@ fn finish(frame: pinclip.RgbaImage, s: Editor, ox: f32, oy: f32) -> Option<pin.P
     .Some(move p)
 }
 
+fn finish_editor(s: Editor, ox: f32, oy: f32) -> Option<pin.Panel>
+    needs { ui.desktop.Host } fails { pinclip.Error } {
+    let .Some(frame) = s.snap_frame else { return .None }
+    finish(frame, s, ox, oy)?
+}
+
 fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     sh.window_with(1, "Pinshot · 选区编辑", ui.app.WindowSpec {
         kind: .FloatingPanel {
@@ -672,15 +777,16 @@ fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, u
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
     let shell = ShellState {}
-    edit_frame(frame, editor(), mut q, mut shell)
+    edit_frame(move frame, editor(), mut q, mut shell)
 }
 
-fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
+fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     s.style = decode_style(AnnotationNative.load())
     let saved = encode_style(s.style)
     let w = frame.width.to_u64()
     let h = frame.height.to_u64()
+    s.snap_frame = .Some(move frame)
     let r = ui.app.Runner.open<u64, Input>()
     defer { r.close() }
     r.set_quit_policy(.LastWindowClosed)
@@ -718,10 +824,12 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut
             if changed { r.invalidate_all() }
         }
         if s.image.is_none() {
-            let _ = r.with_window(1, |mut sh| {
-                if s.origin.is_some() { let _ = sh.set_window_level(.Status) }
-                s.image = sh.upload_image(frame.pixels.view_of(), w, h)
-            })
+            if s.snap_frame is .Some(src) {
+                let _ = r.with_window(1, |mut sh| {
+                    if s.origin.is_some() { let _ = sh.set_window_level(.Status) }
+                    s.image = sh.upload_image(src.pixels.view_of(), w, h)
+                })
+            }
             if s.image.is_none() {
                 std.sys.Stdio.eprintln("Pinshot: could not upload editor image.")
                 return .None
@@ -729,12 +837,12 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut
             r.invalidate_all()
         }
         let prev_changed = false
-        let _ = r.with_window(1, |mut sh| { prev_changed = sync_preview(frame, mut s, mut sh) })
+        let _ = r.with_window(1, |mut sh| { prev_changed = sync_preview(mut s, mut sh) })
         if prev_changed { r.invalidate_all() }
         if s.output == .Some(.Save) {
             // Keep the modal save panel above the full-screen editor.
             let _ = r.with_window(1, |mut sh| { let _ = sh.set_window_level(.Normal) })
-            let done = save_selection(frame, mut s) catch {
+            let done = save_editor(mut s) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: save failed. Retry or cancel.")
                     desktop_ui.Native.toast(desktop_ui.TOAST_SAVE_FAILED)
@@ -762,7 +870,7 @@ fn edit_frame(frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut
                 }
             })
             let copying = s.output == .Some(.Copy)
-            let result = finish(frame, s, ox, oy) catch {
+            let result = finish_editor(s, ox, oy) catch {
                 _ => {
                     std.sys.Stdio.eprintln("Pinshot: export failed. Retry or cancel.")
                     if copying { desktop_ui.Native.toast(desktop_ui.TOAST_COPY_FAILED) }
@@ -792,15 +900,18 @@ fn screen_editor(screen: capture.Screen) -> Option<Editor> {
     s.height = screen.height
     s.scale = k
     s.origin = .Some(ui.app.Point.new(screen.x.to_f32(), screen.y.to_f32()))
+    for w in screen.windows {
+        s.windows.push(w)
+    }
     .Some(move s)
 }
 
-fn edit_screen(screen: capture.Screen, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
+fn edit_screen(move screen: capture.Screen, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let .Some(s) = screen_editor(screen) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
         desktop_ui.Native.toast(desktop_ui.TOAST_CAPTURE_FAILED)
         return .None
     }
-    edit_frame(screen.frame, move s, mut q, mut shell)
+    edit_frame(move screen.frame, move s, mut q, mut shell)
 }

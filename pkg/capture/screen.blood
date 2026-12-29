@@ -1,15 +1,24 @@
 /// Single-frame screen capture of the macOS display under the mouse pointer.
 namespace capture
 
+/// A visible on-screen window projected into screen-local top-left logical points.
+@derive(Copy, Eq)
+pub struct WindowRect {
+    pub area: Box
+    pub layer: i32 = 0i32
+}
+
 /// One in-memory frame from the display under the mouse pointer.
 /// `x`/`y` and `width`/`height` are AppKit global logical points with a bottom-left origin;
 /// `frame` holds tightly packed straight RGBA8 pixels in top-down row order.
+/// `windows` lists visible non-self windows on this display in front-to-back Z-order.
 pub struct Screen {
     pub frame: pinclip.RgbaImage
     pub x: i64
     pub y: i64
     pub width: i64
     pub height: i64
+    pub windows: Vec<WindowRect> = []
 }
 
 /// Native frame ownership is confined to screen(). Provide only at the application root.
@@ -25,6 +34,8 @@ pub extern service ScreenNative {
     fn point_height(handle: u64) -> i64 = "pinshot_screen_point_height"
     fn byte_len(handle: u64) -> u64 = "pinshot_screen_byte_len"
     fn copy_pixels(handle: u64, mut out: [u8]) -> i32 = "pinshot_screen_copy_pixels"
+    fn window_count(handle: u64) -> u32 = "pinshot_screen_window_count"
+    fn window_get(handle: u64, index: u32, mut out: [i64]) -> i32 = "pinshot_screen_window_get"
 }
 
 priv const SCREEN_OK: i32 = 0i32
@@ -96,6 +107,24 @@ pub fn screen() -> Option<Screen> needs { std.sys.Stdio, ScreenNative } {
         return .None
     }
 
+    let win_count: u32 = ScreenNative.window_count(handle)
+    let windows: Vec<WindowRect> = Vec.with_capacity(win_count.to_u64())
+    let row: Vec<i64> = Vec.filled<i64>(5u64, 0i64)
+    let wi: u32 = 0u32
+    while wi < win_count {
+        let ok: i32 = {
+            let dst = row.slice_mut(0u64, 5u64)
+            ScreenNative.window_get(handle, wi, mut dst)
+        }
+        if ok == 1i32 && row[2u64] > row[0u64] && row[3u64] > row[1u64] {
+            windows.push(WindowRect {
+                area: Box { x0: row[0u64], y0: row[1u64], x1: row[2u64], y1: row[3u64] },
+                layer: row[4u64].to_i32(),
+            })
+        }
+        wi += 1u32
+    }
+
     .Some(Screen {
         frame: pinclip.RgbaImage {
             width: pixel_width
@@ -106,5 +135,6 @@ pub fn screen() -> Option<Screen> needs { std.sys.Stdio, ScreenNative } {
         y: ScreenNative.y(handle)
         width: ScreenNative.point_width(handle)
         height: ScreenNative.point_height(handle)
+        windows: move windows
     })
 }

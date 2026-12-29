@@ -515,3 +515,56 @@ test "M2 priority tools wire censor, number, pencil, marker, ellipse and line wi
         assert out.pixels[solid_off] == 255 && out.pixels[solid_off + 1] == 0
     }
 }
+
+
+test "M3 smart selection snaps to hovered windows, cycles with Tab and snaps to image edges" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w1 = capture.WindowRect { area: capture.Box { x0: 100, y0: 80, x1: 300, y1: 220 }, layer: 0 }
+        let w2 = capture.WindowRect { area: capture.Box { x0: 60, y0: 40, x1: 420, y1: 320 }, layer: 0 }
+        s.windows = [w1, w2]
+
+        let scene = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+
+        // Hover over overlapping point (150, 150) highlights frontmost window w1.
+        scene.input_with(mut s, .Move { x: 150.0, y: 150.0 }, editor_draw, dispatch)
+        assert s.hover_box == .Some(w1.area)
+
+        // Tab cycles to underlying window w2, then Off, then back to w1.
+        scene.input_with(mut s, .Key { key: .Tab }, editor_draw, dispatch)
+        assert s.hover_box == .Some(w2.area)
+        scene.input_with(mut s, .Key { key: .Tab }, editor_draw, dispatch)
+        assert s.snap_mode == .Off && s.hover_box.is_none()
+        scene.input_with(mut s, .Key { key: .Tab }, editor_draw, dispatch)
+        assert s.snap_mode == .Window && s.hover_box == .Some(w1.area)
+
+        // Click (within 5pt) snaps selection directly to w1.
+        drag_in(mut scene, mut s, 150.0, 150.0, 152.0, 151.0)
+        assert s.area == .Some(w1.area) && s.hover_box.is_none()
+
+        // Dragging > 5pt ignores click snap and applies pixel-gradient boundary snap when snap_frame is set.
+        let s2 = editor()
+        s2.windows = [w1]
+        let frame = frame_for_test()
+        // Paint a high-contrast bright card at logical [120, 280) x [90, 210) -> px [240, 560) x [180, 420).
+        let _ = edit.solid_ink(mut frame, 240, 180, 560, 420, .Yellow)
+        s2.snap_frame = .Some(move frame)
+        change(mut s2, .Down { x: 120, y: 90 })
+        change(mut s2, .Move { x: 278, y: 212 })
+        change(mut s2, .Up { x: 278, y: 212 })
+        assert s2.area == .Some(capture.Box { x0: 120, y0: 90, x1: 280, y1: 210 })
+
+        // Holding Option bypasses boundary snap.
+        let s3 = editor()
+        let frame3 = frame_for_test()
+        let _ = edit.solid_ink(mut frame3, 240, 180, 560, 420, .Yellow)
+        s3.snap_frame = .Some(move frame3)
+        change(mut s3, .Down { x: 120, y: 90, opt: true })
+        change(mut s3, .Move { x: 278, y: 212, opt: true })
+        change(mut s3, .Up { x: 278, y: 212, opt: true })
+        assert s3.area == .Some(capture.Box { x0: 120, y0: 90, x1: 278, y1: 212 })
+    }
+}

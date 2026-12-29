@@ -9,6 +9,7 @@ Package {
             "pinshot_screen_width", "pinshot_screen_height", "pinshot_screen_x",
             "pinshot_screen_y", "pinshot_screen_point_width", "pinshot_screen_point_height",
             "pinshot_screen_byte_len", "pinshot_screen_copy_pixels",
+            "pinshot_screen_window_count", "pinshot_screen_window_get",
         ]
         macos: Link { c_sources: ["screen.m"], frameworks: ["AppKit", "CoreGraphics", "ScreenCaptureKit"], c_flags: ["-fobjc-arc"] }
     }

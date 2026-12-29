@@ -30,6 +30,16 @@ enum {
 // Same limit as Blood image.MAX_RASTER_PIXELS (256 MiB of RGBA8).
 #define PINSHOT_MAX_PIXELS (67108864u)
 
+#define PINSHOT_MAX_WINDOWS (128u)
+
+typedef struct PinshotWindowRect {
+    int64_t x0;
+    int64_t y0;
+    int64_t x1;
+    int64_t y1;
+    int32_t layer;
+} PinshotWindowRect;
+
 typedef struct PinshotScreenResult {
     CGImageRef image;
     uint32_t width;
@@ -39,6 +49,8 @@ typedef struct PinshotScreenResult {
     int64_t pt_width;
     int64_t pt_height;
     int32_t status;
+    PinshotWindowRect *windows;
+    uint32_t window_count;
 } PinshotScreenResult;
 
 @interface PinshotScreenBox : NSObject
@@ -74,6 +86,110 @@ typedef struct PinshotScreenResult {
 
 static PinshotScreenResult *result_of(uint64_t handle) {
     return (PinshotScreenResult *)(uintptr_t)handle;
+}
+
+// Pure coordinate conversion and candidate filtering from CG top-left global window
+// bounds into screen-local top-left logical points `[x0, x1) x [y0, y1)`.
+static int pinshot_map_cg_window_to_screen(
+    double cg_x, double cg_y, double cg_w, double cg_h,
+    int32_t layer, double alpha, int32_t owner_pid, int32_t self_pid,
+    int64_t screen_x, int64_t screen_y, int64_t screen_w, int64_t screen_h,
+    int64_t main_h, PinshotWindowRect *out) {
+    if (!out || screen_w <= 0 || screen_h <= 0 || main_h <= 0) {
+        return 0;
+    }
+    if (owner_pid == self_pid || alpha <= 0.0) {
+        return 0;
+    }
+    int32_t floating_layer = (int32_t)CGWindowLevelForKey(kCGFloatingWindowLevelKey);
+    if (layer != 0 && layer != floating_layer) {
+        return 0;
+    }
+    if (!isfinite(cg_x) || !isfinite(cg_y) || !isfinite(cg_w) || !isfinite(cg_h)) {
+        return 0;
+    }
+    if (cg_w <= 10.0 || cg_h <= 10.0) {
+        return 0;
+    }
+    int64_t lx0 = (int64_t)llround(cg_x) - screen_x;
+    int64_t ly0 = (int64_t)llround(cg_y) + screen_y + screen_h - main_h;
+    int64_t lx1 = lx0 + (int64_t)llround(cg_w);
+    int64_t ly1 = ly0 + (int64_t)llround(cg_h);
+    if (lx0 < 0) lx0 = 0;
+    if (ly0 < 0) ly0 = 0;
+    if (lx1 > screen_w) lx1 = screen_w;
+    if (ly1 > screen_h) ly1 = screen_h;
+    if (lx1 - lx0 <= 10 || ly1 - ly0 <= 10) {
+        return 0;
+    }
+    // Skip full-screen click-through floating overlays.
+    if (layer != 0 && lx0 == 0 && ly0 == 0 && lx1 == screen_w && ly1 == screen_h) {
+        return 0;
+    }
+    out->x0 = lx0;
+    out->y0 = ly0;
+    out->x1 = lx1;
+    out->y1 = ly1;
+    out->layer = layer;
+    return 1;
+}
+
+static void collect_screen_windows(PinshotScreenResult *res) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    int64_t main_h = (screens.count > 0)
+        ? (int64_t)llround((double)NSHeight(screens[0].frame))
+        : res->pt_height;
+    CFArrayRef raw = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!raw) {
+        return;
+    }
+    NSArray *list = (__bridge_transfer NSArray *)raw;
+    if (list.count == 0) {
+        return;
+    }
+    PinshotWindowRect *buf = (PinshotWindowRect *)calloc(PINSHOT_MAX_WINDOWS, sizeof(PinshotWindowRect));
+    if (!buf) {
+        return;
+    }
+    int32_t self_pid = (int32_t)getpid();
+    uint32_t count = 0u;
+    for (id item in list) {
+        if (count >= PINSHOT_MAX_WINDOWS) {
+            break;
+        }
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *dict = (NSDictionary *)item;
+        NSNumber *pidNum = dict[(id)kCGWindowOwnerPID];
+        NSNumber *layerNum = dict[(id)kCGWindowLayer];
+        NSNumber *alphaNum = dict[(id)kCGWindowAlpha];
+        NSDictionary *boundsDict = dict[(id)kCGWindowBounds];
+        if (!pidNum || !layerNum || !boundsDict) {
+            continue;
+        }
+        CGRect bounds = CGRectZero;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds)) {
+            continue;
+        }
+        double alpha = alphaNum ? [alphaNum doubleValue] : 1.0;
+        PinshotWindowRect mapped;
+        if (pinshot_map_cg_window_to_screen(
+                (double)bounds.origin.x, (double)bounds.origin.y,
+                (double)bounds.size.width, (double)bounds.size.height,
+                [layerNum intValue], alpha, [pidNum intValue], self_pid,
+                res->x, res->y, res->pt_width, res->pt_height, main_h, &mapped)) {
+            buf[count++] = mapped;
+        }
+    }
+    if (count == 0u) {
+        free(buf);
+        return;
+    }
+    res->windows = buf;
+    res->window_count = count;
 }
 
 static NSScreen *screen_under_mouse(NSPoint mouse) {
@@ -235,6 +351,7 @@ static void capture_into_result(PinshotScreenResult *res) {
     }
     res->width = (uint32_t)width;
     res->height = (uint32_t)height;
+    collect_screen_windows(res);
     res->status = PINSHOT_SCREEN_OK;
 }
 
@@ -259,7 +376,34 @@ void pinshot_screen_free(uint64_t handle) {
         CGImageRelease(res->image);
         res->image = NULL;
     }
+    if (res->windows) {
+        free(res->windows);
+        res->windows = NULL;
+        res->window_count = 0u;
+    }
     free(res);
+}
+
+uint32_t pinshot_screen_window_count(uint64_t handle) {
+    PinshotScreenResult *res = result_of(handle);
+    if (!res || res->status != PINSHOT_SCREEN_OK) {
+        return 0u;
+    }
+    return res->window_count;
+}
+
+int32_t pinshot_screen_window_get(uint64_t handle, uint32_t index, int64_t *out, size_t out_len) {
+    PinshotScreenResult *res = result_of(handle);
+    if (!res || !out || out_len < 5u || index >= res->window_count || !res->windows) {
+        return 0;
+    }
+    PinshotWindowRect w = res->windows[index];
+    out[0] = w.x0;
+    out[1] = w.y0;
+    out[2] = w.x1;
+    out[3] = w.y1;
+    out[4] = (int64_t)w.layer;
+    return 1;
 }
 
 int32_t pinshot_screen_status(uint64_t handle) {

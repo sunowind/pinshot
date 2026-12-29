@@ -33,7 +33,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         }
         return 7u8
     }
-    let result = edit_screen(screen, mut q, mut shell)
+    let result = edit_screen(move screen, mut q, mut shell)
     if move result is .Some(p) {
         let _ = pin.append_panel(mut state, move p)
         r.wake_now()

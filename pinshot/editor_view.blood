@@ -135,15 +135,15 @@ fn chip(mut v: ui.View<Input>, key: str, label: str, x: i64, y: i64, w: i64, h: 
     }
 }
 
-fn hint_bar(mut v: ui.View<Input>, width: i64) {
-    let w = std.num.min(208i64, std.num.max(width - 16, 0))
+fn hint_bar(mut v: ui.View<Input>, width: i64, text_label: str, desired_w: i64) {
+    let w = std.num.min(desired_w, std.num.max(width - 16, 0))
     let x = (width - w) / 2
     let bg = ui.Color.srgb(18, 24, 36, 0.84)
     let style = v.style(ui.Style { bg: .Some(bg), radius: 17.0 })
     let text = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 0.94)), font: ui.Font { size_pt: 13.0 } })
     v.stack("hint", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: 16.0 } }) { mut v =>
         v.row("capsule", ui.Box { style, w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-            v.text("label", "拖动框选区域 · Esc 取消", text)
+            v.text("label", text_label, text)
         }
     }
 }
@@ -352,7 +352,12 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
         v.key(.Escape, ui.Mods {}, .Discard)
         v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
         v.key(.Enter, ui.Mods {}, .Confirm)
-    } else { shortcuts(mut v) }
+    } else {
+        shortcuts(mut v)
+        if s.area.is_none() {
+            v.key(.Tab, ui.Mods {}, .CycleSnap)
+        }
+    }
     let size = ui.Size { w: s.width.to_f32(), h: s.height.to_f32() }
     let dark = ui.Color.srgb(24, 30, 44, 0.96)
     v.stack("editor", ui.Box { h: .Fill }) { mut v =>
@@ -441,7 +446,19 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
                 }
             }
         } else {
-            hint_bar(mut v, s.width)
+            if s.hover_box is .Some(hb) {
+                v.canvas_static("snap-hover", size) { mut c =>
+                    fill(mut c, hb.x0, hb.y0, hb.x1, hb.y1, ui.Color.srgb(56, 189, 248, 0.16))
+                    border(mut c, hb, 2, ui.Color.srgb(56, 189, 248, 0.95))
+                }
+                let ly = if hb.y0 >= 32 { hb.y0 - 28 } else { hb.y0 + 8 }
+                chip(mut v, "snap-size", "${hb.x1 - hb.x0} × ${hb.y1 - hb.y0}", std.num.min(hb.x0, s.width - 100), ly, 100, 24, dark)
+                hint_bar(mut v, s.width, "点击吸附窗口 · 拖动框选 · Tab 切换 · Esc 取消", 308)
+            } else if s.snap_mode == .Off && !s.windows.is_empty() {
+                hint_bar(mut v, s.width, "自由框选（窗口吸附已关 · Tab 开启）· Esc 取消", 324)
+            } else {
+                hint_bar(mut v, s.width, "拖动框选区域 · Esc 取消", 208)
+            }
         }
         if s.failed { chip(mut v, "error", if s.typing { "文字绘制失败，请缩短或重试" } else { "导出失败，请重试" }, (s.width - 184) / 2, 64, 184, 32, dark) }
     }
@@ -450,10 +467,18 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
         let x = e.x.to_i64()
         let y = e.y.to_i64()
         match e.kind {
-            .Down { button: .Left, .. } => .Send(.Down { x, y, shift: e.mods.shift })
-            .Move => if s.gesture != .Ignore || s.edit_mode != .None { .Send(.Move { x, y, shift: e.mods.shift }) } else { .Pass }
-            .Up { button: .Left } => .Send(.Up { x, y, shift: e.mods.shift })
-            .Mods => .Send(.Shift { held: e.mods.shift })
+            .Down { button: .Left, .. } => .Send(.Down { x, y, shift: e.mods.shift, opt: e.mods.opt })
+            .Move => {
+                if s.gesture != .Ignore || s.edit_mode != .None {
+                    .Send(.Move { x, y, shift: e.mods.shift, opt: e.mods.opt })
+                } else if s.area.is_none() && !s.windows.is_empty() {
+                    .Send(.Hover { x, y })
+                } else {
+                    .Pass
+                }
+            }
+            .Up { button: .Left } => .Send(.Up { x, y, shift: e.mods.shift, opt: e.mods.opt })
+            .Mods => .Send(.Mods { shift: e.mods.shift, opt: e.mods.opt })
             .Cancel | .Blur => .Send(.Blur)
             .Key { key: .Space, .. } => .Send(.Space { held: true })
             .KeyUp { key: .Space } => .Send(.Space { held: false })

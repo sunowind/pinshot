@@ -57,7 +57,7 @@
 - **验收**：纯 RGBA8 算法均有 1×/2× 与边界裁剪生成图单测；无 CoreImage 依赖；内存峰值可控；通过 `scripts/verify.sh`。
 
 #### M3：智能选区——窗口吸附与像素边缘吸附（纯 Blood + 极薄 ObjC 桥）
-- **状态**：进行中
+- **状态**：已完成
 - **目标**：提升框选效率，支持窗口悬停/点击吸附与基于像素梯度的边缘吸附。
 - **落位**：
   - `pkg/capture/screen.m`：仅新增 4 个极薄 `CGWindowListCopyWindowInfo` 只读查询函数（排除本进程窗口，保留 Z-order，输出当前屏顶左逻辑坐标窗口列表）并补 `scripts/check-screen.m` 无头检查。
