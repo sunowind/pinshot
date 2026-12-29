@@ -4,7 +4,7 @@
 
 Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出重点，通常直接复制给别人，偶尔把图片钉在屏幕上作参考。目标是用一个可独立启动的 Pinshot.app 完成这些操作，减少后台资源占用，同时用真实项目评估 [Blood](https://github.com/anomalyco/blood) 的桌面开发体验。
 
-早期方案《Pinshot · Blood 开发计划》（[归档](archive/pinshot-blood.md)）保留作背景。本轮讨论已更新三处决策：首版包含标注，支持两种启动模式，框选后停留在选区内编辑。Blood 是首选验证路线，原生接口边界和最终构建方案待实测。
+早期方案《Pinshot · Blood 开发计划》、初版 PRD/交互设计、P4 技术调研与架构提案均已移入 [docs/archive](archive/) 保留作历史背景，当前进度以本文、[分阶段功能迁移计划](migration-plan.md) 与 [原生验证记录](native-validation.md) 为准。本轮讨论已更新三处决策：首版包含标注，支持两种启动模式，框选后停留在选区内编辑。Blood 是首选验证路线，原生接口边界和最终构建方案待实测。
 
 ## 1. 已确认的首版体验
 
@@ -48,16 +48,16 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | 阶段 | 负责人 | 交付与完成条件 |
 | --- | --- | --- |
 | P0 产品定义（已完成首轮） | 用户、Codex | 明确使用动机、目标平台、常用操作和首版边界 |
-| P1 交互分析（初稿） | Codex | 在 [交互设计](interaction-design.md) 说明选区、文字输入、贴图焦点、取消与恢复流程 |
-| P2 产品需求（初稿） | Codex | 在 [PRD](PRD.md) 定义功能优先级、异常行为与可执行的验收场景 |
+| P1 交互分析（初稿） | Codex | 在 [交互设计](archive/interaction-design.md) 说明选区、文字输入、贴图焦点、取消与恢复流程 |
+| P2 产品需求（初稿） | Codex | 在 [PRD](archive/PRD.md) 定义功能优先级、异常行为与可执行的验收场景 |
 | P3 交互原型 | Codex、用户 | 用 [交互原型](prototypes/pinshot.html) 演示直接复制和置顶后复制两条路径，用户体验后调整 |
-| P4 技术调研 | Codex | [Blood 调研](technical-research.md) 已记录工具链、平台能力和风险，[架构提案](architecture.md) 已划分模块、接口与验证顺序 |
+| P4 技术调研 | Codex | [Blood 调研](archive/technical-research.md) 已记录工具链、平台能力和风险，[架构提案](archive/architecture.md) 已划分模块、接口与验证顺序 |
 | P5 工程与技术验证（已完成） | Codex、Pi | 锁定 Blood 0.0.26 与离线门禁，完成窗口焦点、内存前置实验、单屏捕获、文字/PNG 编解码及 Shell+Worker 原生验证 |
 | P6 首版并行实现（已完成） | Pi、Codex | 完成首版截图/贴图/剪贴板/热键/Tinycast 适配，并落地 M1 标注编辑、M2 优先批工具集、M3 智能吸附、偏好设置窗与双击选区复制 |
 | P7 集成与性能（已完成） | Codex、Pi | 落地阶段 A（去全屏毛玻璃、`mmap` 静帧零拷贝、ImageIO PNG、事件驱动唤醒）与阶段 B（常驻壳 ~11–13 MiB + 2 秒保活 Worker 分离）；当前 187 项自动测试、离线门禁与 Tinycast 校验全绿 |
 | P8 打包与使用验收（进行中） | Codex、用户 | 已通过本机实测双击选区复制与 Worker/Shell 内存回收；待安装 `/Applications/Pinshot.app` 验证 TCC 签名延续、多屏/全屏及日常试用一周后决定是否替换 macshot |
 
-- 产品边界、优先级与端到端验收：[docs/PRD.md](PRD.md) · 分阶段功能迁移计划：[docs/migration-plan.md](migration-plan.md)
+- 产品边界、优先级与端到端验收（归档）：[docs/archive/PRD.md](archive/PRD.md) · 分阶段功能迁移计划：[docs/migration-plan.md](migration-plan.md)
 
 以上设计文档及原型路径均相对 docs/。构建入口见 [README](../README.md)，协作规则见 [AGENTS](../AGENTS.md)。原型仅模拟交互；P5–P7 核心工程、M1–M3 功能迁移与性能瘦身已完成，M2 增强批（高亮/放大镜/取色器）与 M4 多屏捕获的纯算法核心及单测已落地、尚待接入原生桥与编辑器 UI；当前处于 P8 真机安装与日常试用验收阶段，实测数据与未覆盖项见 [原生验证记录](native-validation.md) 和 [分阶段功能迁移计划](migration-plan.md)。
 
@@ -81,7 +81,7 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | Pi 03 | 贴图窗口、焦点、拖动缩放和生命周期 | 多窗口、隐藏恢复、置顶后立即复制 |
 | Pi 04 | 两种启动入口、快捷键、设置、剪贴板读写 | 重复调用、无图提示、模式切换和剪贴板保护 |
 
-包与目录对应见[架构提案：代码落位](architecture.md#代码落位)。优先使用独立 worktree 或互不重叠的文件范围。共享入口、依赖锁文件、公共配置和最终提交由主控统一管理。各 Pi 提交工作结果时附验证证据和遗留风险。主控审查实际差异、执行集成检查，涉及隐私和权限的改动安排独立只读复核。
+包与目录对应见[架构提案：代码落位](archive/architecture.md#代码落位)。优先使用独立 worktree 或互不重叠的文件范围。共享入口、依赖锁文件、公共配置和最终提交由主控统一管理。各 Pi 提交工作结果时附验证证据和遗留风险。主控审查实际差异、执行集成检查，涉及隐私和权限的改动安排独立只读复核。
 
 ## 6. 首版验收清单
 

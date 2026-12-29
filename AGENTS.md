@@ -4,13 +4,11 @@
 
 ## 文档索引
 
-- 产品边界、优先级与端到端验收：[docs/PRD.md](docs/PRD.md)
-- 选区、工具栏、键盘焦点与异常恢复：[docs/interaction-design.md](docs/interaction-design.md)
-- 模块边界、代码落位与行为契约：[docs/architecture.md](docs/architecture.md)
 - 当前阶段与交付计划：[docs/roadmap.md](docs/roadmap.md)
 - 分阶段功能迁移计划（M0–M5）：[docs/migration-plan.md](docs/migration-plan.md)
 - 原生实测数据（P5–P8）、启动方式与未覆盖项：[docs/native-validation.md](docs/native-validation.md)
 - 本地开发与试用入口：[README.md](README.md)
+- 历史归档：`docs/archive/`（初版 PRD、交互设计、P4 技术调研、架构提案与早期开发计划）
 
 ## Blood 工具链与 Skill
 

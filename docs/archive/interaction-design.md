@@ -1,6 +1,8 @@
 # Pinshot 交互设计
 
-[路线图](roadmap.md) · [产品需求与验收](PRD.md) · [试用原型](prototypes/pinshot.html)
+[路线图](../roadmap.md) · [产品需求与验收](PRD.md) · [试用原型](../prototypes/pinshot.html)
+
+> 已归档：初版交互设计，标注工具与快捷键细节以 [README](../../README.md) 和当前代码为准。
 
 设计目标是让用户在原工作位置连续完成框选、标注和输出。最常用的两条路径只在最后一步分开。
 

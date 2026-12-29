@@ -4,7 +4,7 @@
 
 ## 工具链与原生桥接
 
-发行包 SHA-256 与[调研记录](technical-research.md)一致。编译器报告 `0.0.26 (#26b18274, store vintage #33f2e756)`。在临时目录执行 `blood new pinshot`，生成的示例通过 check、test、run、lint、build。另用临时 Blood 程序通过 extern service 调用 Objective-C，链接 AppKit 和 ScreenCaptureKit，主线程查询单帧截图方法成功。未调用截图方法。
+发行包 SHA-256 与[调研记录](archive/technical-research.md)一致。编译器报告 `0.0.26 (#26b18274, store vintage #33f2e756)`。在临时目录执行 `blood new pinshot`，生成的示例通过 check、test、run、lint、build。另用临时 Blood 程序通过 extern service 调用 Objective-C，链接 AppKit 和 ScreenCaptureKit，主线程查询单帧截图方法成功。未调用截图方法。
 
 ## A2、A3、A4 的窗口焦点前置实验
 

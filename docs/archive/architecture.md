@@ -1,6 +1,6 @@
 # Pinshot 原生架构提案
 
-2026-12-29 · P4 提案，已随 P5–P8 实现更新代码落位 · 基于 [Blood v0.0.26 源码调研](technical-research.md)
+2026-12-29 · P4 提案（已归档，代码落位曾随 P5–P8 更新，当前结构以 [README](../../README.md) 与源码为准） · 基于 [Blood v0.0.26 源码调研](technical-research.md)
 
 建议用一个 Pinshot.app 进程运行 Blood 事件循环。Blood 管理工作流、选区、标注、贴图和设置。优先复用 ui.app 与 ui.desktop，先把 Objective-C 限定在系统截图等确有缺口的接口。Tinycast 只发命令，不传图像，也不持有窗口。以下类型名表达职责，具体签名以原生验证为准。
 

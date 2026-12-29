@@ -1,6 +1,6 @@
 # Blood 能否支撑 Pinshot？
 
-2026-12-29 · P4 源码调研 · 结论适用于 [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+2026-12-29 · P4 源码调研 · 已归档 · 结论适用于 [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
 
 **建议进入小规模原生验证。** 先用 Blood 写一个能贴测试图的窗口，验证「刚贴完直接 ⌘C，切回编辑器正常复制」和多窗口内存。两项都符合预期后，再接系统截图。这样可以在授予屏幕录制权限之前判断 Blood 是否适合日常使用。
 

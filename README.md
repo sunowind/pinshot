@@ -112,6 +112,6 @@ integrations/tinycast/verify.sh
 
 ## 项目资料
 
-- [产品需求与验收](docs/PRD.md) · [交互设计](docs/interaction-design.md) · [浏览器原型](docs/prototypes/pinshot.html)
-- [路线图](docs/roadmap.md) · [Blood 调研](docs/technical-research.md) · [架构提案](docs/architecture.md) · [原生验证记录](docs/native-validation.md)
+- [路线图](docs/roadmap.md) · [分阶段功能迁移计划](docs/migration-plan.md) · [原生验证记录](docs/native-validation.md)
+- 历史归档：[产品需求与验收](docs/archive/PRD.md) · [交互设计](docs/archive/interaction-design.md) · [Blood 调研](docs/archive/technical-research.md) · [架构提案](docs/archive/architecture.md) · [浏览器原型](docs/prototypes/pinshot.html)
 - [Agent 协作规则](AGENTS.md)
