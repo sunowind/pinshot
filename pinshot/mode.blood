@@ -16,7 +16,7 @@ struct ShellState {
     quit_requested: bool = false
     relaunch_requested: bool = false
     fullscreen_capture: bool = false
-    delay_ticks: i32 = 0
+    delay_deadline_ns: u64 = 0
     tray_active: bool = false
     prefs: desktop_ui.Prefs = desktop_ui.default_prefs()
 }

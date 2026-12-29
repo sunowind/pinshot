@@ -31,9 +31,15 @@ pub fn receive(mut q: launch.State) -> u64 needs { launch.Native, hotkey.Native,
 }
 
 fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
-    needs { launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, std.sys.Stdio } {
+    needs { launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, std.sys.Stdio, std.sys.Clock } {
     let prev_mode = q.mode
+    let prev_active = q.active
+    let prev_qlen = q.queue.len()
     let count = receive(mut q)
+    if q.active != prev_active || q.queue.len() != prev_qlen {
+        shell.fullscreen_capture = false
+        shell.delay_deadline_ns = 0
+    }
     if q.mode != prev_mode {
         if q.mode == .Standalone {
             let (cap, clip) = load_saved_specs()
@@ -49,23 +55,25 @@ fn receive_with_shell(mut q: launch.State, mut shell: ShellState) -> u64
         if ev == desktop_ui.EVENT_NONE { break }
         if ev == desktop_ui.EVENT_CAPTURE {
             shell.fullscreen_capture = false
-            shell.delay_ticks = 0
+            shell.delay_deadline_ns = 0
             let _ = admit(mut q, 1)
             count += 1
         } else if ev == desktop_ui.EVENT_CAPTURE_FULLSCREEN {
             shell.fullscreen_capture = true
-            shell.delay_ticks = 0
+            shell.delay_deadline_ns = 0
             let _ = admit(mut q, 1)
             count += 1
         } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_3 {
             shell.fullscreen_capture = false
-            shell.delay_ticks = 60
+            shell.delay_deadline_ns = std.sys.Clock.now() + 3_000_000_000u64
             desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_3)
         } else if ev == desktop_ui.EVENT_CAPTURE_DELAY_5 {
             shell.fullscreen_capture = false
-            shell.delay_ticks = 100
+            shell.delay_deadline_ns = std.sys.Clock.now() + 5_000_000_000u64
             desktop_ui.Native.toast(desktop_ui.TOAST_DELAY_5)
         } else if ev == desktop_ui.EVENT_CLIPBOARD {
+            shell.fullscreen_capture = false
+            shell.delay_deadline_ns = 0
             let _ = admit(mut q, 2)
             count += 1
         } else if ev == desktop_ui.EVENT_TOGGLE_WINDOW_SNAP {

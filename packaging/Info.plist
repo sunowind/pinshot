@@ -12,5 +12,8 @@
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSDesktopFolderUsageDescription</key><string>用于将快速保存的截图写入桌面目录。</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>用于将快速保存的截图写入文稿目录。</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>用于将快速保存的截图写入下载目录。</string>
 </dict>
 </plist>

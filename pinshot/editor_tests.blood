@@ -628,3 +628,33 @@ test "M3 smart selection snaps to hovered windows, cycles with Tab and snaps to 
         assert s3.area == .Some(capture.Box { x0: 120, y0: 90, x1: 278, y1: 212 })
     }
 }
+
+test "escape cancels active gesture first, typing forwards save, and multiline text rasterizes" {
+    provide { ui.desktop.Host.Memory, AnnotationNative } {
+        let s = editor()
+        s.area = .Some(capture.Box { x0: 40, y0: 40, x1: 440, y1: 240 })
+        s.tool = .Rectangle
+        change(mut s, .Down { x: 80, y: 80 })
+        change(mut s, .Move { x: 160, y: 140 })
+        assert s.gesture == .Draw
+        // First Esc cancels the active stroke without exiting the editor.
+        change(mut s, .Run { action: .Cancel })
+        assert s.gesture == .Ignore && s.output.is_none()
+        // Second Esc cancels the capture.
+        change(mut s, .Run { action: .Cancel })
+        assert s.output == .Some(.Cancel)
+
+        // Typing mode accepts Cmd+S / Save by confirming text first.
+        let t = editor()
+        t.area = .Some(capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 })
+        t.tool = .Text
+        change(mut t, .Down { x: 700, y: 430 })
+        assert t.typing && t.start_x == 570 && t.start_y == 392
+        change(mut t, .Run { action: .Save })
+        assert t.confirm && t.pending_output == .Some(.Save)
+
+        // Multi-line pasted text normalizes newlines and rasterizes cleanly.
+        let img = raster_text("Line1\nLine2\r\nLine3", 40, 720, 2, 1, .Red)
+        assert img.is_some()
+    }
+}

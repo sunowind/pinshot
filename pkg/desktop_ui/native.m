@@ -5,6 +5,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 
 #include <stdint.h>
+#include <unistd.h>
 
 // Native macOS shell for Pinshot: status bar item, on-demand settings window,
 // non-activating toast panel and screen recording permission helpers.
@@ -126,6 +127,35 @@ static BOOL pinshot_ui_is_in_applications(void) {
     }
     NSString *userApps = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"];
     return [path hasPrefix:@"/Applications/"] || [path hasPrefix:[userApps stringByAppendingString:@"/"]];
+}
+
+static void pinshot_ui_activate_app_strong(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [NSApp activateIgnoringOtherApps:YES];
+    [[NSRunningApplication currentApplication]
+        activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
+#pragma clang diagnostic pop
+}
+
+static BOOL pinshot_ui_is_function_key(int32_t key_code) {
+    switch (key_code) {
+        case 122: // F1
+        case 120: // F2
+        case 99:  // F3
+        case 118: // F4
+        case 96:  // F5
+        case 97:  // F6
+        case 98:  // F7
+        case 100: // F8
+        case 101: // F9
+        case 109: // F10
+        case 103: // F11
+        case 111: // F12
+            return YES;
+        default:
+            return NO;
+    }
 }
 
 static void pinshot_ui_reveal_app_in_finder(void) {
@@ -1517,7 +1547,15 @@ willBeInsertedIntoToolbar:(BOOL)flag {
     if (flags & NSEventModifierFlagOption) mods |= PINSHOT_UI_MOD_OPT;
     if (flags & NSEventModifierFlagControl) mods |= PINSHOT_UI_MOD_CTRL;
     int32_t keyCode = (int32_t)event.keyCode;
-    if (keyCode < 0 || keyCode > 127 || mods == 0) {
+    if (keyCode < 0 || keyCode > 127) {
+        return nil;
+    }
+    BOOL bareFunctionKey = (mods == 0 && pinshot_ui_is_function_key(keyCode));
+    BOOL hasPrimaryModifier = (mods & (PINSHOT_UI_MOD_CMD | PINSHOT_UI_MOD_OPT
+                                       | PINSHOT_UI_MOD_CTRL)) != 0;
+    if (!bareFunctionKey && !hasPrimaryModifier) {
+        self.errorLabel.stringValue = @"请配合 ⌘ / ⌥ / ⌃ 使用，或直接按 F1–F12";
+        [self.errorLabel setHidden:NO];
         return nil;
     }
     int32_t spec = PINSHOT_UI_SPEC_VALID | mods | keyCode;
@@ -1650,12 +1688,21 @@ willBeInsertedIntoToolbar:(BOOL)flag {
     pinshot_ui_rebuild_tray_menu();
 }
 
+- (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    if (self.keyMonitor || self.recordingTarget != 0) {
+        [self stopRecording];
+    }
+}
+
 - (void)present {
     [self.window center];
-    if (@available(macOS 14.0, *)) {
-        [NSApp activate];
-    }
+    self.window.collectionBehavior = self.window.collectionBehavior
+        | NSWindowCollectionBehaviorMoveToActiveSpace;
+    pinshot_ui_activate_app_strong();
+    [self.window deminiaturize:nil];
     [self.window makeKeyAndOrderFront:nil];
+    [self.window orderFrontRegardless];
 }
 
 - (void)setSettingsErrorCode:(int32_t)code {
@@ -1673,6 +1720,10 @@ willBeInsertedIntoToolbar:(BOOL)flag {
     self.recordingTarget = 0;
     [self updateErrorLabel:code];
     [self refreshLabels];
+    if (code != 0) {
+        self.toolbar.selectedItemIdentifier = @"shortcuts";
+        [self showPaneWithIdentifier:@"shortcuts"];
+    }
 }
 
 - (void)closeFromNative {
@@ -1716,6 +1767,9 @@ void pinshot_ui_tray_sync(int32_t capture_spec, int32_t clipboard_spec, int32_t 
         g_tray_clipboard_spec = clipboard_spec;
         g_standalone = standalone;
         g_has_perm = has_perm;
+        if ([NSApp activationPolicy] != NSApplicationActivationPolicyAccessory) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        }
         if (!g_status_item) {
             g_status_item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
             if (g_status_item) {
@@ -1901,9 +1955,10 @@ int32_t pinshot_ui_has_screen_permission(void) {
 
 void pinshot_ui_prompt_screen_permission(void) {
     @autoreleasepool {
-        if (@available(macOS 14.0, *)) {
-            [NSApp activate];
+        if (!CGPreflightScreenCaptureAccess()) {
+            (void)CGRequestScreenCaptureAccess();
         }
+        pinshot_ui_activate_app_strong();
         NSAlert *alert = [[NSAlert alloc] init];
         alert.messageText = @"需要屏幕录制权限";
         NSString *locationHint = pinshot_ui_is_in_applications()
@@ -1929,7 +1984,8 @@ void pinshot_ui_prompt_screen_permission(void) {
 
 int32_t pinshot_ui_prefs_load(void) {
     @autoreleasepool {
-        return pinshot_ui_ensure_prefs_loaded();
+        NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:kPinshotPrefsKey];
+        return (int32_t)saved;
     }
 }
 
@@ -1953,11 +2009,16 @@ void pinshot_ui_relaunch(void) {
         if (bundlePath.length == 0 || ![bundlePath hasSuffix:@".app"]) {
             return;
         }
+        NSString *script = [NSString stringWithFormat:
+            @"pid=%d; i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done; /usr/bin/open -n \"$1\"",
+            (int)getpid()];
         NSTask *task = [[NSTask alloc] init];
         task.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
-        task.arguments = @[@"-c", @"sleep 0.35; /usr/bin/open -n \"$1\"", @"_", bundlePath];
+        task.arguments = @[@"-c", script, @"_", bundlePath];
         NSError *error = nil;
-        (void)[task launchAndReturnError:&error];
+        if (![task launchAndReturnError:&error]) {
+            NSLog(@"Pinshot relaunch failed: %@", error.localizedDescription);
+        }
     }
 }
 

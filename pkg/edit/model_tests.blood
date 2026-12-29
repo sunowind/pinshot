@@ -37,6 +37,21 @@ test "hit_mark distinguishes hollow rectangle borders from interior and respects
     assert edit.hit_top(h, 12, 45, 4) == .Some(3u64)
 }
 
+test "hit_top matches render layer order with censor marks underneath" {
+    let h: edit.History = edit.history()
+    let rect: edit.Mark = edit.mark_rect(20, 20, 60, 60, 4u32, .Blue)
+    let censor: edit.Mark = edit.mark_pixelate(10, 10, 80, 80, 4u16)
+    assert edit.add(mut h, rect)
+    assert edit.add(mut h, censor)
+    // Censor marks render first, so the rect on top is hit even though the censor is newer.
+    assert edit.hit_top(h, 20, 40, 0) == .Some(0u64)
+    // Censor-only area still resolves to the censor mark.
+    assert edit.hit_top(h, 70, 70, 0) == .Some(1u64)
+    // Non-censor marks still follow reverse insertion order among themselves.
+    assert edit.add(mut h, edit.mark_rect(20, 20, 60, 60, 4u32, .Yellow))
+    assert edit.hit_top(h, 20, 40, 0) == .Some(2u64)
+}
+
 test "translate_mark clamps within bounds without changing size" {
     let r: edit.Mark = edit.mark_rect(10, 20, 50, 40, 4u32, .Red)
     let moved: edit.Mark = edit.translate_mark(r, -30, 100, 100, 80)

@@ -71,6 +71,7 @@ struct Editor {
     censor_level: u32 = 1
     typing: bool = false
     confirm: bool = false
+    pending_output: Option<Action> = .None
     field: ui.TextField = ui.TextField {}
     textures: Vec<TextTexture> = []
     texts: Vec<TextMeta> = []
@@ -458,6 +459,15 @@ fn commit_freeform(mut s: Editor) {
 
 fn act(mut s: Editor, action: Action) {
     if action == .Cancel {
+        if s.gesture != .Ignore || s.edit_mode != .None {
+            s.space = false
+            s.gesture = .Ignore
+            s.draft = .None
+            s.free_pts.clear()
+            s.edit_mode = .None
+            s.live_mark = .None
+            return
+        }
         if s.selected.is_some() {
             s.selected = .None
             s.edit_mode = .None
@@ -521,7 +531,19 @@ fn change(mut s: Editor, input: Input) {
         match input {
             .Edit(ch) => { let _ = s.field.apply_change(ch) }
             .Confirm => s.confirm = true
-            .Discard => end_text(mut s)
+            .Discard => {
+                s.pending_output = .None
+                end_text(mut s)
+            }
+            .Run { action } => {
+                if action == .Save || action == .Copy || action == .Pin {
+                    s.pending_output = .Some(action)
+                    s.confirm = true
+                } else if action == .Cancel {
+                    s.pending_output = .None
+                    end_text(mut s)
+                }
+            }
             _ => {}
         }
         return
@@ -545,6 +567,10 @@ fn change(mut s: Editor, input: Input) {
         .CycleSnap => {
             if s.area.is_some() || s.gesture != .Ignore { return }
             let cands = capture.window_candidates_at(s.windows.view_of(), s.hover_x, s.hover_y)
+            if cands.is_empty() {
+                refresh_hover(mut s)
+                return
+            }
             let (nm, nd) = capture.snap_step_tab(s.snap_mode, s.snap_depth, cands.len())
             s.snap_mode = nm
             s.snap_depth = nd
@@ -638,6 +664,8 @@ fn change(mut s: Editor, input: Input) {
                 }
                 s.selected = .None
                 if s.tool == .Text {
+                    s.start_x = std.num.max(0i64, std.num.min(x, s.width - 150))
+                    s.start_y = std.num.max(0i64, std.num.min(y, s.height - 48))
                     s.gesture = .Ignore
                     s.typing = true
                     return
@@ -878,7 +906,7 @@ fn editor_shell(s: Editor, mut sh: ui.app.Shell<u64, Input>) {
     })
 }
 
-fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let w = WIDTH.to_u64() * 2
     let h = HEIGHT.to_u64() * 2
     let frame = pinclip.RgbaImage { width: w.to_u32(), height: h.to_u32(), pixels: pin.test_image(w, h, 70) }
@@ -887,13 +915,15 @@ fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, u
 }
 
 fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     apply_prefs(mut s, shell.prefs)
     let raw_prefs = desktop_ui.Native.prefs_load()
     if (raw_prefs & desktop_ui.PREFS_VALID) == 0i32 {
         s.style = decode_style(AnnotationNative.load())
     }
     let saved = encode_style(s.style)
+    let saved_censor_mode = s.censor_mode
+    let saved_censor_level = s.censor_level
     let w = frame.width.to_u64()
     let h = frame.height.to_u64()
     s.snap_frame = .Some(move frame)
@@ -906,12 +936,16 @@ fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State
         editor_update) {
         let _ = receive_with_shell(mut q, mut shell)
         if shell.quit_requested { return .None }
-        if encode_style(s.style) != saved {
+        if encode_style(s.style) != saved || s.censor_mode != saved_censor_mode || s.censor_level != saved_censor_level {
             saved = encode_style(s.style)
+            saved_censor_mode = s.censor_mode
+            saved_censor_level = s.censor_level
             AnnotationNative.save(saved)
             shell.prefs.default_ink = ink_to_pref(s.style.ink)
             shell.prefs.default_line = s.style.line.to_i32()
             shell.prefs.default_font = s.style.font.to_i32()
+            shell.prefs.default_censor_mode = match s.censor_mode { .Pixelate => 0i32, .Blur => 1i32, .Solid => 2i32 }
+            shell.prefs.default_censor_level = s.censor_level.to_i32()
             desktop_ui.Native.prefs_save(desktop_ui.encode_prefs(shell.prefs))
         }
         let kept = s.history.tiles.len()
@@ -929,9 +963,20 @@ fn edit_frame(move frame: pinclip.RgbaImage, move s: Editor, mut q: launch.State
         }
         if s.confirm {
             s.confirm = false
-            let _ = r.with_window(1, |mut sh| { commit_text(mut s, mut sh) })
-            s.rev += 1
-            s.redo_steps = 0
+            let committed = false
+            let _ = r.with_window(1, |mut sh| { committed = commit_text(mut s, mut sh) })
+            if committed {
+                s.rev += 1
+                s.redo_steps = 0
+            }
+            if !s.failed {
+                if s.pending_output is .Some(out_act) {
+                    s.pending_output = .None
+                    s.output = .Some(out_act)
+                }
+            } else {
+                s.pending_output = .None
+            }
             r.invalidate_all()
         }
         if !s.textures.is_empty() {
@@ -1023,7 +1068,7 @@ fn screen_editor(screen: capture.Screen) -> Option<Editor> {
 }
 
 fn edit_screen_with_mode(move screen: capture.Screen, fullscreen_preselect: bool, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let .Some(s) = screen_editor(screen) else {
         std.sys.Stdio.eprintln("Pinshot: unsupported display size or backing scale.")
         desktop_ui.Native.toast(desktop_ui.TOAST_CAPTURE_FAILED)
@@ -1036,6 +1081,6 @@ fn edit_screen_with_mode(move screen: capture.Screen, fullscreen_preselect: bool
 }
 
 fn edit_screen(move screen: capture.Screen, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     edit_screen_with_mode(move screen, false, mut q, mut shell)
 }

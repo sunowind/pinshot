@@ -25,25 +25,54 @@ app_dst="/Applications/Pinshot.app"
 
 scripts/build.sh app
 
-if pgrep -x Pinshot >/dev/null 2>&1; then
+app_bin="$app_dst/Contents/MacOS/Pinshot"
+if pgrep -f "$app_bin" >/dev/null 2>&1; then
     echo "Stopping running Pinshot instance..."
-    pkill -x Pinshot || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        if ! pgrep -x Pinshot >/dev/null 2>&1; then
+    pkill -f "$app_bin" || true
+    for _ in $(seq 1 30); do
+        if ! pgrep -f "$app_bin" >/dev/null 2>&1; then
             break
         fi
         sleep 0.1
     done
+    if pgrep -f "$app_bin" >/dev/null 2>&1; then
+        echo "Force stopping stuck Pinshot instance..."
+        pkill -9 -f "$app_bin" || true
+        sleep 0.2
+    fi
 fi
 
-rm -rf "$app_dst"
-ditto "$app_src" "$app_dst"
-xattr -dr com.apple.quarantine "$app_dst" 2>/dev/null || true
+app_stage="/Applications/.Pinshot.app.new.$$"
+app_backup="/Applications/.Pinshot.app.old.$$"
+cleanup_stage() {
+    rm -rf "$app_stage"
+}
+trap cleanup_stage EXIT
+
+rm -rf "$app_stage" "$app_backup"
+ditto "$app_src" "$app_stage"
+xattr -dr com.apple.quarantine "$app_stage" 2>/dev/null || true
+
+if [[ -d "$app_dst" ]]; then
+    mv "$app_dst" "$app_backup"
+fi
+if mv "$app_stage" "$app_dst"; then
+    rm -rf "$app_backup"
+else
+    if [[ -d "$app_backup" ]]; then
+        mv "$app_backup" "$app_dst" || true
+    fi
+    echo "Failed to replace $app_dst" >&2
+    exit 1
+fi
 
 sig_info=$(codesign -dvv "$app_dst" 2>&1 | grep -E '^(Authority|Signature)=' | head -n 2 | tr '\n' ' ')
 echo "Installed: $app_dst"
 if [[ -n "$sig_info" ]]; then
     echo "Signing:   $sig_info"
+    if [[ "$sig_info" == *"Signature=adhoc"* ]]; then
+        echo "WARNING: ad-hoc signature may reset macOS Screen Recording permission after reinstall." >&2
+    fi
 fi
 
 if [[ "$open_after" -eq 1 ]]; then

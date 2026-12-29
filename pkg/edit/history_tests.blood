@@ -43,6 +43,43 @@ test "empty history ignores undo and redo" {
     assert h.marks.len() == 0u64
 }
 
+test "can_undo and can_redo reflect available history" {
+    let h: edit.History = edit.history()
+    assert !edit.can_undo(h) && !edit.can_redo(h)
+    assert edit.add(mut h, history_mark(1, 1, 5, 4, 1u32))
+    assert edit.can_undo(h) && !edit.can_redo(h)
+    assert edit.undo(mut h)
+    assert !edit.can_undo(h) && edit.can_redo(h)
+    assert edit.redo(mut h)
+    assert edit.can_undo(h) && !edit.can_redo(h)
+    assert edit.add(mut h, history_mark(2, 2, 6, 5, 1u32))
+    assert edit.undo(mut h)
+    assert edit.add(mut h, history_mark(3, 3, 7, 6, 1u32))
+    assert edit.can_undo(h) && !edit.can_redo(h)
+}
+
+test "freeform path capacity failure preserves redo history" {
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, history_mark(1, 1, 5, 5, 1u32))
+    assert edit.undo(mut h)
+    assert edit.can_redo(h)
+    let i: u64 = 0u64
+    while i < 65534u64 {
+        let empty: Vec<edit.Point> = Vec.new()
+        h.paths.push(empty)
+        i += 1u64
+    }
+    let pts: Vec<edit.Point> = [
+        edit.Point { x: 10, y: 10 },
+        edit.Point { x: 20, y: 20 },
+    ]
+    assert !edit.add_freeform(mut h, pts.view_of(), .Pencil, 2u32, .Red, 0u32)
+    assert h.paths.len() == 65534u64
+    assert edit.can_redo(h)
+    assert edit.redo(mut h)
+    assert h.marks.len() == 1u64
+}
+
 test "repeated undo and redo restore marks in order" {
     let h: edit.History = edit.history()
     let a: edit.Mark = history_mark(1i64, 1i64, 5i64, 4i64, 1u32)

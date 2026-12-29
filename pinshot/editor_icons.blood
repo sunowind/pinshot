@@ -197,9 +197,15 @@ fn ico_pin(mut c: ui.canvas.Ctx, ink: ui.Color) {
 }
 
 fn ico_copy(mut c: ui.canvas.Ctx, ink: ui.Color) {
-    let st = ico_pen(ink, 1.9)
-    ico_line(mut c, 3.4, 9.4, 7.0, 13.0, st)
-    ico_line(mut c, 7.0, 13.0, 14.6, 5.4, st)
+    let st = ico_pen(ink, 1.5)
+    // Back sheet (top-left)
+    ico_line(mut c, 3.6, 11.4, 3.6, 3.8, st)
+    ico_line(mut c, 3.6, 3.8, 11.2, 3.8, st)
+    // Front sheet (bottom-right)
+    ico_line(mut c, 6.6, 6.6, 14.4, 6.6, st)
+    ico_line(mut c, 14.4, 6.6, 14.4, 14.4, st)
+    ico_line(mut c, 14.4, 14.4, 6.6, 14.4, st)
+    ico_line(mut c, 6.6, 14.4, 6.6, 6.6, st)
 }
 
 fn draw_toolbar_icon(

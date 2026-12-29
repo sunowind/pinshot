@@ -69,6 +69,53 @@ priv fn hit_ellipse_stroke(b: Bounds, thickness: u32, x: i64, y: i64, slop: i64)
     true
 }
 
+priv fn tri_edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+priv fn hit_triangle(px: f64, py: f64, tri: Triangle, margin: f64) -> bool {
+    let d1: f64 = tri_edge(tri.ax, tri.ay, tri.bx, tri.by, px, py)
+    let d2: f64 = tri_edge(tri.bx, tri.by, tri.cx, tri.cy, px, py)
+    let d3: f64 = tri_edge(tri.cx, tri.cy, tri.ax, tri.ay, px, py)
+    let has_neg: bool = d1 < 0.0 || d2 < 0.0 || d3 < 0.0
+    let has_pos: bool = d1 > 0.0 || d2 > 0.0 || d3 > 0.0
+    if !(has_neg && has_pos) {
+        return true
+    }
+    let m2: f64 = margin * margin
+    let d_ab: f64 = dist_sq_segment(px, py, tri.ax, tri.ay, tri.bx, tri.by)
+    if d_ab <= m2 { return true }
+    let d_bc: f64 = dist_sq_segment(px, py, tri.bx, tri.by, tri.cx, tri.cy)
+    if d_bc <= m2 { return true }
+    let d_ca: f64 = dist_sq_segment(px, py, tri.cx, tri.cy, tri.ax, tri.ay)
+    d_ca <= m2
+}
+
+priv fn hit_arrow(m: Mark, x: i64, y: i64, pad: i64) -> bool {
+    let px: f64 = x.to_f64()
+    let py: f64 = y.to_f64()
+    let t: f64 = m.thickness.to_f64()
+    let r: f64 = t * 0.5 + pad.to_f64() + 1.0
+    let d2: f64 = dist_sq_segment(
+        px, py,
+        m.x0.to_f64(), m.y0.to_f64(),
+        m.x1.to_f64(), m.y1.to_f64(),
+    )
+    if d2 <= r * r {
+        return true
+    }
+    let margin: f64 = pad.to_f64() + 1.0
+    let tris: Vec<Triangle> = arrow_triangles(m.x0, m.y0, m.x1, m.y1, m.thickness)
+    let i: u64 = 0u64
+    while i < tris.len() {
+        if hit_triangle(px, py, tris[i], margin) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Tests whether `(x, y)` in original-image pixels hits annotation `m` within `slop`.
 pub fn hit_mark(m: Mark, x: i64, y: i64, slop: i64) -> bool {
     let pad: i64 = if slop > 0i64 { slop } else { 0i64 }
@@ -76,23 +123,7 @@ pub fn hit_mark(m: Mark, x: i64, y: i64, slop: i64) -> bool {
     match mark_kind(m) {
         .Rect => hit_rect_stroke(b, m.thickness, x, y, pad),
         .Ellipse => hit_ellipse_stroke(b, m.thickness, x, y, pad),
-        .Arrow => {
-            let t: f64 = m.thickness.to_f64()
-            let r: f64 = (if pad.to_f64() > t { pad.to_f64() } else { t }) + 2.0
-            let d2: f64 = dist_sq_segment(
-                x.to_f64(), y.to_f64(),
-                m.x0.to_f64(), m.y0.to_f64(),
-                m.x1.to_f64(), m.y1.to_f64(),
-            )
-            if d2 <= r * r {
-                return true
-            }
-            // Check wider arrowhead region near the tip.
-            let tip_r: f64 = t * 2.5 + pad.to_f64()
-            let tdx: f64 = x.to_f64() - m.x1.to_f64()
-            let tdy: f64 = y.to_f64() - m.y1.to_f64()
-            tdx * tdx + tdy * tdy <= tip_r * tip_r
-        }
+        .Arrow => hit_arrow(m, x, y, pad),
         .Line => {
             let half: f64 = m.thickness.to_f64() * 0.5
             let r: f64 = (if pad.to_f64() > half { pad.to_f64() } else { half }) + 2.0
@@ -165,25 +196,39 @@ priv fn hit_path_stroke(pts: [Point], ox: i64, oy: i64, thickness: u32, x: i64, 
     false
 }
 
-/// Finds the topmost (most recently added) annotation hit by `(x, y)` within `slop`.
+priv fn hit_mark_index(h: History, i: u64, x: i64, y: i64, pad: i64) -> bool {
+    let m: Mark = h.marks[i]
+    let kind: Kind = mark_kind(m)
+    if (kind == .Pencil || kind == .Marker) && m.path > 0u16 {
+        let pidx: u64 = (m.path - 1u16).to_u64()
+        if pidx < h.paths.len() {
+            return hit_path_stroke(h.paths[pidx].view_of(), m.x0, m.y0, m.thickness, x, y, pad)
+        }
+    }
+    hit_mark(m, x, y, pad)
+}
+
+/// Finds the topmost annotation hit by `(x, y)` within `slop`.
+/// Matches render layer order: non-censor marks sit above censor marks, so they
+/// are tested first in reverse insertion order, then censor marks in reverse order.
 pub fn hit_top(h: History, x: i64, y: i64, slop: i64) -> Option<u64> {
     let pad: i64 = if slop > 0i64 { slop } else { 0i64 }
     let i: u64 = h.marks.len()
     while i > 0u64 {
         i -= 1u64
-        let m: Mark = h.marks[i]
-        let kind: Kind = mark_kind(m)
-        if (kind == .Pencil || kind == .Marker) && m.path > 0u16 {
-            let pidx: u64 = (m.path - 1u16).to_u64()
-            if pidx < h.paths.len() {
-                if hit_path_stroke(h.paths[pidx].view_of(), m.x0, m.y0, m.thickness, x, y, pad) {
-                    return .Some(i)
-                }
-                continue
+        if !is_censor(mark_kind(h.marks[i])) {
+            if hit_mark_index(h, i, x, y, pad) {
+                return .Some(i)
             }
         }
-        if hit_mark(m, x, y, pad) {
-            return .Some(i)
+    }
+    let j: u64 = h.marks.len()
+    while j > 0u64 {
+        j -= 1u64
+        if is_censor(mark_kind(h.marks[j])) {
+            if hit_mark_index(h, j, x, y, pad) {
+                return .Some(j)
+            }
         }
     }
     .None

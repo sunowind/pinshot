@@ -84,7 +84,7 @@ pub fn number_badge(mut dst: pinclip.RgbaImage, x0: i64, y0: i64, x1: i64, y1: i
     let cy: f64 = (min_y + max_y).to_f64() * 0.5
     let (r, g, b) = rgb(ink)
     let luma: u64 = 299u64 * r.to_u64() + 587u64 * g.to_u64() + 114u64 * b.to_u64()
-    let (tr, tg, tb) = if luma > 153000u64 { (18u8, 22u8, 30u8) } else { (255u8, 255u8, 255u8) }
+    let (tr, tg, tb) = if luma > 140000u64 { (18u8, 22u8, 30u8) } else { (255u8, 255u8, 255u8) }
 
     let img_w: i64 = dst.width.to_i64()
     let img_h: i64 = dst.height.to_i64()

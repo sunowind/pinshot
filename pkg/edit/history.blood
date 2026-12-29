@@ -281,10 +281,10 @@ pub fn add_freeform(mut h: History, pts: [Point], kind: Kind, thickness: u32, in
     if !valid_position(min_x, min_y) || !valid_position(max_x, max_y) {
         return false
     }
-    clear_redo(mut h)
     if h.paths.len() >= 65534u64 {
         return false
     }
+    clear_redo(mut h)
     let rel: Vec<Point> = Vec.with_capacity(smoothed.len())
     let k: u64 = 0u64
     while k < smoothed.len() {
@@ -468,6 +468,16 @@ pub fn redo(mut h: History) -> bool {
         }
     }
     true
+}
+
+/// Returns whether there is an action available to undo.
+pub fn can_undo(h: History) -> bool {
+    !h.undo_stack.is_empty()
+}
+
+/// Returns whether there is an undone action available to redo.
+pub fn can_redo(h: History) -> bool {
+    !h.redo_stack.is_empty()
 }
 
 /// Keeps translated coordinates bounded while remaining far outside any `u32` image,

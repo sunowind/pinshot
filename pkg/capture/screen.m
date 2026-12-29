@@ -88,6 +88,17 @@ static PinshotScreenResult *result_of(uint64_t handle) {
     return (PinshotScreenResult *)(uintptr_t)handle;
 }
 
+static int32_t screen_failure_status(NSError *error) {
+    if (!CGPreflightScreenCaptureAccess()) {
+        return PINSHOT_SCREEN_ERR_PERMISSION;
+    }
+    if (error && [error.domain isEqualToString:SCStreamErrorDomain]
+        && (error.code == SCStreamErrorUserDeclined || error.code == SCStreamErrorMissingEntitlements)) {
+        return PINSHOT_SCREEN_ERR_PERMISSION;
+    }
+    return PINSHOT_SCREEN_ERR_FAILED;
+}
+
 // Pure coordinate conversion and candidate filtering from CG top-left global window
 // bounds into screen-local top-left logical points `[x0, x1) x [y0, y1)`.
 static int pinshot_map_cg_window_to_screen(
@@ -273,7 +284,7 @@ static void capture_into_result(PinshotScreenResult *res) {
         return;
     }
     if (contentBox.error || !contentBox.content) {
-        res->status = PINSHOT_SCREEN_ERR_FAILED;
+        res->status = screen_failure_status(contentBox.error);
         return;
     }
 
@@ -332,7 +343,7 @@ static void capture_into_result(PinshotScreenResult *res) {
         return;
     }
     if (shotBox.error || !shotBox.image) {
-        res->status = PINSHOT_SCREEN_ERR_FAILED;
+        res->status = screen_failure_status(shotBox.error);
         return;
     }
 
@@ -469,8 +480,7 @@ int32_t pinshot_screen_copy_pixels(uint64_t handle, uint8_t *out, size_t out_len
         size_t height = (size_t)res->height;
         size_t expected = width * height * 4u;
         if (!out || out_len != expected) {
-            res->status = PINSHOT_SCREEN_ERR_CONVERT;
-            return res->status;
+            return PINSHOT_SCREEN_ERR_CONVERT;
         }
 
         CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

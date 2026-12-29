@@ -86,7 +86,19 @@ fn raster_text(text: str, start_x: i64, canvas_w: i64, scale: i64, font_idx: u32
     let (r, g, b) = edit.rgb(ink)
     let rgb = r.to_u32() * 65536 + g.to_u32() * 256 + b.to_u32()
     let bytes: Vec<u8> = []
-    for i in 0..text.len() { bytes.push(text.byte(i)) }
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = text.byte(i)
+        if ch == 13u8 {
+            bytes.push(32u8)
+            if i + 1 < text.len() && text.byte(i + 1) == 10u8 { i += 1 }
+        } else if ch == 10u8 {
+            bytes.push(32u8)
+        } else {
+            bytes.push(ch)
+        }
+        i += 1
+    }
     let n = (width * height * 4).to_u64()
     let pixels = Vec.filled<u8>(n, 0)
     let ok = {
@@ -101,22 +113,23 @@ fn raster(s: Editor) -> Option<pinclip.RgbaImage> needs { AnnotationNative } {
     raster_text(s.field.value, s.start_x, s.width, s.scale, s.style.font, s.style.ink)
 }
 
-fn commit_text(mut s: Editor, mut sh: ui.Window) needs { AnnotationNative, ui.WindowHost } {
-    if s.field.value.trim().is_empty() { end_text(mut s); return }
-    let .Some(img) = raster(s) else { s.failed = true; return }
+fn commit_text(mut s: Editor, mut sh: ui.Window) -> bool needs { AnnotationNative, ui.WindowHost } {
+    if s.field.value.trim().is_empty() { end_text(mut s); return false }
+    let .Some(img) = raster(s) else { s.failed = true; return false }
     let texture = sh.upload_image(img.pixels.view_of(), img.width.to_u64(), img.height.to_u64())
-    if texture.is_none() { s.failed = true; return }
+    if texture.is_none() { s.failed = true; return false }
     let value = s.field.value.clone()
     let font = s.style.font
     if !edit.add_text_ink(mut s.history, s.start_x * s.scale, s.start_y * s.scale, s.style.ink, move img) {
         sh.release_image(texture)
         s.failed = true
-        return
+        return false
     }
     trim_textures(mut s, mut sh, s.history.tiles.len() - 1)
     s.textures.push(TextTexture { id: texture, x: s.start_x, y: s.start_y, crop_x: 0, crop_y: 0 })
     s.texts.push(TextMeta { value, font })
     end_text(mut s)
+    true
 }
 
 /// Applies a pending recolor/font-size edit on a selected text mark without requiring a window.
@@ -146,7 +159,7 @@ fn apply_restyle_data(mut s: Editor) -> Option<u64> needs { AnnotationNative } {
 
 fn apply_restyle(mut s: Editor, mut sh: ui.Window) -> bool needs { AnnotationNative, ui.WindowHost } {
     let .Some(new_tile) = apply_restyle_data(mut s) else { return false }
-    trim_textures(mut s, mut sh, new_tile)
+    trim_gpu_textures(mut s, mut sh, new_tile)
     let tile = s.history.tiles[new_tile]
     let id = sh.upload_image(tile.pixels.view_of(), tile.width.to_u64(), tile.height.to_u64())
     if id.is_none() { s.failed = true; return false }
@@ -163,12 +176,16 @@ fn apply_restyle(mut s: Editor, mut sh: ui.Window) -> bool needs { AnnotationNat
     true
 }
 
-// A new mark after undo discards redo tiles. Release the corresponding GPU images too.
-fn trim_textures(mut s: Editor, mut sh: ui.Window, keep: u64) needs { ui.WindowHost } {
+fn trim_gpu_textures(mut s: Editor, mut sh: ui.Window, keep: u64) needs { ui.WindowHost } {
     while s.textures.len() > keep {
         let old = s.textures.pop() catch { std.NotFound {} => break }
         sh.release_image(old.id)
     }
+}
+
+// A new mark after undo discards redo tiles. Release the corresponding GPU images too.
+fn trim_textures(mut s: Editor, mut sh: ui.Window, keep: u64) needs { ui.WindowHost } {
+    trim_gpu_textures(mut s, mut sh, keep)
     while s.texts.len() > keep {
         let _ = s.texts.pop() catch { std.NotFound {} => break }
     }

@@ -117,6 +117,26 @@ test "number badges auto-increment, fall back on undo/delete and auto-contrast t
     assert dark_in_yellow > 15u64
 }
 
+test "green number badge uses dark high-contrast digits" {
+    let h: edit.History = edit.history()
+    assert edit.add(mut h, edit.mark_number(40, 40, 4u32, .Green, 1u16))
+    let img: pinclip.RgbaImage = flat_image(80u32, 80u32, 50u8, 50u8, 50u8)
+    edit.render(h, mut img, 0, 0)
+    let dark: u64 = 0u64
+    let white: u64 = 0u64
+    for y in 24u64..56u64 {
+        for x in 24u64..56u64 {
+            let p = px(img, x, y)
+            if p == (18u8, 22u8, 30u8, 255u8) { dark += 1u64 }
+            if p == (255u8, 255u8, 255u8, 255u8) { white += 1u64 }
+        }
+    }
+    assert dark > 15u64
+    assert white == 0u64
+    let (r, g, b, a) = px(img, 40u64, 27u64)
+    assert r == 0u8 && g == 255u8 && b == 0u8 && a == 255u8
+}
+
 test "ellipse, line and 45-degree / square snapping render cleanly at 1x and 2x" {
     // 45-degree snap from (10,10) toward (48, 20) -> horizontal (0 deg) or 45 deg.
     let (sx, sy) = edit.snap_45(10, 10, 50, 14)

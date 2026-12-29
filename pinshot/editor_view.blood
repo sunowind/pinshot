@@ -28,12 +28,13 @@ const BAR_W: i64 = TOOL_CONTENT_W + TOOLBAR_PAD * 2
 const BAR_H: i64 = ROW2_Y + BTN_H + TOOLBAR_PAD * 2
 
 fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
-    let x = std.num.max(4i64, std.num.min(s.width - 4, b.x1) - BAR_W)
-    let y = if b.y1 + 9 + BAR_H <= s.height {
+    let x = std.num.clamp(std.num.min(s.width - 4, b.x1) - BAR_W, 4i64, std.num.max(4i64, s.width - BAR_W - 4))
+    let raw_y = if b.y1 + 9 + BAR_H <= s.height {
         b.y1 + 8
     } else if b.y0 >= BAR_H + 9 {
         b.y0 - BAR_H - 8
     } else { b.y1 - BAR_H - 8 }
+    let y = std.num.clamp(raw_y, 4i64, std.num.max(4i64, s.height - BAR_H - 4))
     (x, y)
 }
 
@@ -451,7 +452,20 @@ fn option_labels(s: Editor) -> (str, str) {
     (color_label(s.style.ink), w_str)
 }
 
-fn tooltip_label(action: Action) -> str {
+fn active_censor_mode(s: Editor) -> Option<CensorMode> {
+    if selected_mark(s) is .Some(sel) {
+        let kind = edit.mark_kind(sel)
+        if kind == .Pixelate { return .Some(.Pixelate) }
+        if kind == .Blur { return .Some(.Blur) }
+        if kind == .Solid { return .Some(.Solid) }
+        return .None
+    }
+    if s.tool == .Censor { return .Some(s.censor_mode) }
+    .None
+}
+
+fn tooltip_label(s: Editor, action: Action) -> str {
+    let censor = active_censor_mode(s)
     match action {
         .Select => "选择 (V)"
         .Rectangle => "矩形 (R)"
@@ -463,8 +477,18 @@ fn tooltip_label(action: Action) -> str {
         .Censor => "脱敏 / 马赛克 (B)"
         .Number => "序号 (N)"
         .Text => "文字 (T)"
-        .Color => "颜色"
-        .Size => "粗细"
+        .Color => if censor is .Some(cm) { "脱敏方式：${censor_label(cm)}" } else { "颜色" }
+        .Size => {
+            if censor is .Some(cm) {
+                if cm == .Solid { "实心遮挡颜色" } else { "脱敏强度" }
+            } else if selected_mark(s) is .Some(sel) && edit.mark_kind(sel) == .Text {
+                "字号"
+            } else if s.tool == .Text {
+                "字号"
+            } else {
+                "粗细"
+            }
+        }
         .Undo => "撤销 (⌘Z)"
         .Redo => "重做 (⇧⌘Z)"
         .Cancel => "取消 (Esc)"
@@ -537,12 +561,14 @@ fn tool_button(s: Editor, mut v: ui.View<Input>, col: i64, action: Action) {
 fn action_button(s: Editor, mut v: ui.View<Input>, col: i64, action: Action) {
     let lx = action_x(action)
     let lw = action_w(action)
-    let disabled = (action == .Undo && s.history.marks.is_empty()) || (action == .Redo && s.redo_steps == 0)
+    let disabled = (action == .Undo && !edit.can_undo(s.history)) || (action == .Redo && !edit.can_redo(s.history))
     let primary = action == .Copy
     let style = button_style(mut v, s, action, primary, disabled)
     let ink = button_ink(s, action)
-    let swatch = color(s.style.ink)
-    let censor_active = s.tool == .Censor && action == .Color
+    let swatch = if selected_mark(s) is .Some(sel) { color(sel.ink) } else { color(s.style.ink) }
+    let censor_opt = active_censor_mode(s)
+    let censor_active = action == .Color && censor_opt.is_some()
+    let censor_mode = censor_opt ?? s.censor_mode
     v.stack("act-$col", ui.Box { h: .Fill, pad: ui.Insets { left: lx.to_f32(), top: ROW2_Y.to_f32() } }) { mut v =>
         if action == .Copy {
             let text_style = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 12.0 } })
@@ -561,7 +587,7 @@ fn action_button(s: Editor, mut v: ui.View<Input>, col: i64, action: Action) {
         } else {
             v.row("chip", ui.Box { style, w: .Fixed { pt: lw.to_f32() }, h: .Fixed { pt: BTN_H.to_f32() }, align: .Center, justify: .Center }) { mut v =>
                 v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
-                    draw_toolbar_icon(mut c, action, ink, swatch, censor_active, s.censor_mode)
+                    draw_toolbar_icon(mut c, action, ink, swatch, censor_active, censor_mode)
                 }
             }
         }
@@ -698,11 +724,16 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
             } else if s.gesture == .Ignore && s.edit_mode == .None {
                 draw_toolbar(s, mut v, x, y)
                 if s.hovered is .Some(hover_action) {
-                    let tip_label = tooltip_label(hover_action)
+                    let tip_label = tooltip_label(s, hover_action)
                     let tip_font = ui.Font { size_pt: 11.0 }
                     let measured = v.measure_text(tip_label, tip_font)
                     let tw = std.num.max(56i64, (measured + 22.0).to_i64())
-                    let tx = std.num.clamp(x + (BAR_W - tw) / 2, 4i64, std.num.max(4i64, s.width - tw - 4))
+                    let anchor_cx = if action_bounds(s, b, hover_action) is .Some((bx, _, bw, _)) {
+                        bx + bw / 2
+                    } else {
+                        x + BAR_W / 2
+                    }
+                    let tx = std.num.clamp(anchor_cx - tw / 2, 4i64, std.num.max(4i64, s.width - tw - 4))
                     let ty = if y + BAR_H + 8 + 24 <= s.height {
                         y + BAR_H + 8
                     } else { std.num.max(4i64, y - 32) }

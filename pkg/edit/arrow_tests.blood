@@ -59,6 +59,19 @@ test "arrow preview returns finite triangles and rejects degenerate inputs" {
     assert triangle_has_vertex(reverse_head, 2.0, 3.0)
 }
 
+test "arrow hit geometry matches shaft radius and head triangle" {
+    // Slim shaft radius is thickness/2 + slop + 1 rather than thickness + 2.
+    let slim: edit.Mark = edit.mark_arrow(10, 20, 80, 20, 4u32, .Red)
+    assert edit.hit_mark(slim, 40, 23, 0)
+    assert !edit.hit_mark(slim, 40, 24, 0)
+    // Thick arrow: inside the head wing triangle hits even far from the tip.
+    let thick: edit.Mark = edit.mark_arrow(10, 50, 70, 50, 10u32, .Red)
+    assert edit.hit_mark(thick, 32, 33, 0)
+    // Just outside the wing misses without slop, but hits within slop.
+    assert !edit.hit_mark(thick, 26, 20, 0)
+    assert edit.hit_mark(thick, 26, 20, 10)
+}
+
 test "arrow direction is preserved for forward and reverse drags" {
     let forward: pinclip.RgbaImage = arrow_image(32u32, 20u32)
     let reverse: pinclip.RgbaImage = arrow_image(32u32, 20u32)

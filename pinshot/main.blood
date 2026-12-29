@@ -16,7 +16,9 @@ fn show_pins(hosts: Vec<u64>, visible: i32) needs { pin.Native } {
 }
 
 fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q: launch.State, mut shell: ShellState) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+    let fullscreen = shell.fullscreen_capture
+    shell.fullscreen_capture = false
     let hosts: Vec<u64> = []
     for p in state.panels {
         let _ = r.with_window(p.id, |mut sh| { hosts.push(sh.host_handle()) })
@@ -33,8 +35,6 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         }
         return 7u8
     }
-    let fullscreen = shell.fullscreen_capture
-    shell.fullscreen_capture = false
     if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_COPY {
         let copied = (try pinclip.copy_rgba_png(screen.frame.pixels.view_of(), screen.frame.width, screen.frame.height)).is_ok()
         if copied {
@@ -131,7 +131,7 @@ fn startup() -> Startup needs { std.sys.Env } {
     }
 }
 
-fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, pin.Native, capture.ScreenNative, launch.Native, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative } {
     let mode = startup()
     if mode == .Invalid || mode == .Help {
         std.sys.Stdio.eprintln("Usage: Pinshot [--demo | --edit | --sample | --capture | --clipboard | --standalone [X V] | --command | --help]")
@@ -238,12 +238,10 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             }
             return status
         }
-        if shell.delay_ticks > 0 {
-            shell.delay_ticks -= 1
-            if shell.delay_ticks == 0 {
-                let _ = admit(mut q, 1)
-                r.wake_now()
-            }
+        if shell.delay_deadline_ns != 0 && std.sys.Clock.now() >= shell.delay_deadline_ns {
+            shell.delay_deadline_ns = 0
+            let _ = admit(mut q, 1)
+            r.wake_now()
         }
         q.pins = state.panels.len()
         if launch.should_exit(q) && launch.Native.stop_idle() != 0 { return status }
