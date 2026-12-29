@@ -1,8 +1,14 @@
 # Pinshot 验证记录
 
-2026-12-29 · Apple Silicon，macOS 27.3.1，Blood 0.0.26 · Pinshot 0.1.3（构建 4）
+2026-12-29 · Apple Silicon，macOS 27.3.1，Blood 0.0.26
 
-## 本次验证
+## 0.1.4（构建 5）覆盖安装
+
+- `scripts/verify.sh` 通过，lint 零告警，244 项 Blood 测试通过（190 项执行，54 项缓存）。
+- 运行 `scripts/install.sh --open`，从 0.1.3（构建 4）覆盖安装到 `/Applications/Pinshot.app`。已安装的可执行文件与构建产物一致，版本和构建号正确，严格签名校验通过，签名要求与升级前一致。
+- 新进程从安装目录启动，已监听 `launch.sock` 和 `ctrl.sock`。未触发真实截图，屏幕录制授权是否延续仍待确认。
+
+## 0.1.3（构建 4）移除扩展后的验证
 
 | 检查 | 结果与范围 |
 | --- | --- |
