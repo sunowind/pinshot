@@ -27,6 +27,26 @@ fn frame_for_test() -> pinclip.RgbaImage {
     pinclip.RgbaImage { width: 1440, height: 880, pixels: Vec.filled<u8>(1440 * 880 * 4, 85) }
 }
 
+fn eyedropper_pattern_frame() -> pinclip.RgbaImage {
+    let w: i64 = 400
+    let h: i64 = 240
+    let pixels: Vec<u8> = Vec.filled<u8>((w * h * 4).to_u64(), 0u8)
+    let y: i64 = 0
+    while y < h {
+        let x: i64 = 0
+        while x < w {
+            let off: u64 = ((y * w + x) * 4).to_u64()
+            pixels[off] = (x % 256i64).to_u8()
+            pixels[off + 1u64] = (y % 256i64).to_u8()
+            pixels[off + 2u64] = ((x + y) % 256i64).to_u8()
+            pixels[off + 3u64] = 255u8
+            x += 1i64
+        }
+        y += 1i64
+    }
+    pinclip.RgbaImage { width: 400u32, height: 240u32, pixels: move pixels }
+}
+
 test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
     provide { ui.desktop.Host.Memory } {
         let s = editor()
@@ -46,7 +66,9 @@ test "editor routes drag, shortcuts, toolbar pin and subsequent copy" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
         let key = ui.Id.root().child("editor").child("toolbar").child("glass").child("act-6").child("chip")
         let .Some(rect) = w.rect_of(key) else { assert false; return }
-        assert rect.x == 312.0 && rect.y == 288.0 && rect.w == 34.0 && rect.h == 30.0
+        let .Some(area_now) = s.area else { assert false; return }
+        let .Some((bx, by, bw, bh)) = action_rect(s, area_now, .Pin) else { assert false; return }
+        assert rect.x == bx.to_f32() && rect.y == by.to_f32() && rect.w == bw.to_f32() && rect.h == bh.to_f32()
         click_action(mut w, mut s, .Pin)
         assert s.output == .Some(.Pin)
         let result = finish(frame_for_test(), s, -800.0, 50.0)?
@@ -728,5 +750,295 @@ test "double click inside selection copies and closes while protecting toolbar a
         change(mut sp, .Down { x: 160, y: 120, clicks: 2u32 })
         change(mut sp, .Up { x: 160, y: 120 })
         assert sp.output == .Some(.Copy) && sp.history.marks.is_empty()
+    }
+}
+
+test "highlight tool draws dims strength, and select mode edits it with undo redo" {
+    let s = editor()
+    s.area = .Some(capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 })
+    act(mut s, .Highlight)
+    assert s.tool == .Highlight && s.highlight_level == 1u32 && highlight_alpha(1) == 140u16
+    change(mut s, .Down { x: 40, y: 30 })
+    change(mut s, .Move { x: 100, y: 80 })
+    assert s.draft == .Some(capture.Box { x0: 40, y0: 30, x1: 100, y1: 80 })
+    change(mut s, .Up { x: 100, y: 80 })
+    assert s.history.marks.len() == 1
+    let hl = s.history.marks[0]
+    assert edit.mark_kind(hl) == .Highlight
+    assert hl.x0 == 80 && hl.y0 == 60 && hl.x1 == 200 && hl.y1 == 160 && hl.param == 140u16
+
+    let frame = pinclip.RgbaImage { width: 400u32, height: 240u32, pixels: Vec.filled<u8>(400u64 * 240u64 * 4u64, 200u8) }
+    let .Some(out) = compose(frame, s) else { assert false; return }
+    let inside = out.pixels[(100u64 * 400u64 + 120u64) * 4u64]
+    let outside = out.pixels[(20u64 * 400u64 + 20u64) * 4u64]
+    assert inside == 200u8 && outside < 110u8 && outside > 70u8
+
+    act(mut s, .Size)
+    assert s.highlight_level == 2u32 && highlight_alpha(2) == 192u16
+    change(mut s, .Down { x: 120, y: 20 })
+    change(mut s, .Move { x: 160, y: 50 })
+    change(mut s, .Up { x: 160, y: 50 })
+    assert s.history.marks.len() == 2 && s.history.marks[1].param == 192u16
+    act(mut s, .Size)
+    assert s.highlight_level == 0u32 && highlight_alpha(0) == 96u16
+    act(mut s, .Size)
+    assert s.highlight_level == 1u32
+
+    act(mut s, .Undo)
+    assert s.history.marks.len() == 1
+    act(mut s, .Redo)
+    assert s.history.marks.len() == 2
+
+    act(mut s, .Select)
+    change(mut s, .Down { x: 60, y: 50 })
+    change(mut s, .Up { x: 60, y: 50 })
+    assert s.selected == edit.mark_id(s.history, 0u64)
+
+    // Size cycles the selected highlight's dim strength, not future thickness.
+    act(mut s, .Size)
+    assert s.history.marks[0].param == 192u16 && s.highlight_level == 2u32
+
+    // Move the selected highlight by (+10, +10) logical points (+20 px).
+    change(mut s, .Down { x: 60, y: 50 })
+    change(mut s, .Move { x: 70, y: 60 })
+    change(mut s, .Up { x: 70, y: 60 })
+    assert s.history.marks[0].x0 == 100 && s.history.marks[0].y0 == 80
+    assert s.history.marks[0].x1 == 220 && s.history.marks[0].y1 == 180
+
+    // Resize via bottom-right handle from (110, 90) to (120, 100) logical.
+    change(mut s, .Down { x: 110, y: 90 })
+    change(mut s, .Move { x: 120, y: 100 })
+    change(mut s, .Up { x: 120, y: 100 })
+    assert s.history.marks[0].x1 == 240 && s.history.marks[0].y1 == 200
+
+    change(mut s, .Nudge { dx: 5, dy: -2 })
+    assert s.history.marks[0].x0 == 110 && s.history.marks[0].y0 == 76
+    assert s.history.marks[0].x1 == 250 && s.history.marks[0].y1 == 196
+
+    change(mut s, .DeleteSelected)
+    assert s.history.marks.len() == 1 && s.selected.is_none()
+    act(mut s, .Undo)
+    assert s.history.marks.len() == 2
+    act(mut s, .Redo)
+    assert s.history.marks.len() == 1
+}
+
+test "loupe tool draws magnifies, cycles mag, and select mode edits it" {
+    let s = editor()
+    s.area = .Some(capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 })
+    act(mut s, .Loupe)
+    assert s.tool == .Loupe && s.loupe_mag == 0u32 && loupe_mag_value(0) == 2u16
+    change(mut s, .Down { x: 60, y: 40 })
+    change(mut s, .Move { x: 120, y: 100 })
+    assert s.draft == .Some(capture.Box { x0: 60, y0: 40, x1: 120, y1: 100 })
+    change(mut s, .Up { x: 120, y: 100 })
+    assert s.history.marks.len() == 1
+    let lp = s.history.marks[0]
+    assert edit.mark_kind(lp) == .Loupe && lp.param == 2u16
+    assert lp.x0 == 120 && lp.y0 == 80 && lp.x1 == 240 && lp.y1 == 200
+
+    let frame = pinclip.RgbaImage { width: 400u32, height: 240u32, pixels: Vec.filled<u8>(400u64 * 240u64 * 4u64, 80u8) }
+    let off_center: u64 = (140u64 * 400u64 + 180u64) * 4u64
+    frame.pixels[off_center] = 250u8
+    frame.pixels[off_center + 1u64] = 20u8
+    frame.pixels[off_center + 2u64] = 30u8
+    frame.pixels[off_center + 3u64] = 255u8
+    let off_src: u64 = (138u64 * 400u64 + 180u64) * 4u64
+    frame.pixels[off_src] = 10u8
+    frame.pixels[off_src + 1u64] = 240u8
+    frame.pixels[off_src + 2u64] = 20u8
+    let .Some(out) = compose(frame, s) else { assert false; return }
+    let oc: u64 = (140u64 * 400u64 + 180u64) * 4u64
+    assert out.pixels[oc] > 200u8 && out.pixels[oc + 1u64] < 80u8 && out.pixels[oc + 2u64] < 80u8
+    let mag_off: u64 = (136u64 * 400u64 + 180u64) * 4u64
+    assert out.pixels[mag_off + 1u64] > 200u8
+    assert out.pixels[(20u64 * 400u64 + 180u64) * 4u64] == 80u8
+
+    act(mut s, .Size)
+    assert s.loupe_mag == 1u32 && loupe_mag_value(1) == 3u16
+    change(mut s, .Down { x: 150, y: 20 })
+    change(mut s, .Move { x: 190, y: 60 })
+    change(mut s, .Up { x: 190, y: 60 })
+    assert s.history.marks.len() == 2 && s.history.marks[1].param == 3u16
+    act(mut s, .Size)
+    assert s.loupe_mag == 2u32 && loupe_mag_value(2) == 4u16
+    act(mut s, .Size)
+    assert s.loupe_mag == 0u32
+
+    act(mut s, .Undo)
+    assert s.history.marks.len() == 1
+    act(mut s, .Redo)
+    assert s.history.marks.len() == 2
+
+    act(mut s, .Select)
+    change(mut s, .Down { x: 90, y: 70 })
+    change(mut s, .Up { x: 90, y: 70 })
+    assert s.selected == edit.mark_id(s.history, 0u64)
+    act(mut s, .Size)
+    assert s.history.marks[0].param == 3u16 && s.loupe_mag == 1u32
+
+    change(mut s, .Down { x: 90, y: 70 })
+    change(mut s, .Move { x: 100, y: 75 })
+    change(mut s, .Up { x: 100, y: 75 })
+    assert s.history.marks[0].x0 == 140 && s.history.marks[0].y0 == 90
+    assert s.history.marks[0].x1 == 260 && s.history.marks[0].y1 == 210
+
+    change(mut s, .Down { x: 130, y: 105 })
+    change(mut s, .Move { x: 140, y: 115 })
+    change(mut s, .Up { x: 140, y: 115 })
+    assert s.history.marks[0].x1 == 280 && s.history.marks[0].y1 == 230
+
+    change(mut s, .Nudge { dx: -3, dy: 4 })
+    assert s.history.marks[0].x0 == 134 && s.history.marks[0].y0 == 98
+    change(mut s, .DeleteSelected)
+    assert s.history.marks.len() == 1 && s.selected.is_none()
+}
+
+test "eyedropper samples pixels and 7x7 grid, clicks copy text, toggles format and clears" {
+    let s = editor()
+    s.area = .Some(capture.Box { x0: 0, y0: 0, x1: 720, y1: 440 })
+    s.snap_frame = .Some(eyedropper_pattern_frame())
+    act(mut s, .Eyedropper)
+    assert s.tool == .Eyedropper
+    change(mut s, .Move { x: 50, y: 30 })
+    assert s.eyedropper_pt == .Some(edit.Point { x: 50, y: 30 })
+    let .Some(col) = s.eyedropper_color else { assert false; return }
+    assert col.r == 100u8 && col.g == 60u8 && col.b == 160u8 && col.a == 255u8
+    let .Some(grid) = s.eyedropper_grid else { assert false; return }
+    assert grid.radius == 3i64 && grid.side == 7u32 && grid.cells.len() == 49u64 && grid.valid.len() == 49u64
+    assert grid.cells[24u64] == col && grid.valid[24u64]
+    assert grid.cells[0u64].r == 97u8 && grid.cells[0u64].g == 57u8 && grid.cells[0u64].b == 154u8
+    assert grid.cells[48u64].r == 103u8 && grid.cells[48u64].g == 63u8 && grid.cells[48u64].b == 166u8
+
+    change(mut s, .Down { x: 50, y: 30 })
+    assert s.picked_hex == .Some("#643CA0")
+    assert s.pending_copy_text == .Some("#643CA0")
+    assert s.history.marks.is_empty() && s.output.is_none() && s.gesture == .Ignore
+    change(mut s, .Down { x: 50, y: 30, clicks: 2u32 })
+    change(mut s, .Up { x: 50, y: 30 })
+    assert s.history.marks.is_empty() && s.output.is_none()
+
+    act(mut s, .Size)
+    assert s.eyedropper_rgb_mode
+    let (_, fmt_label) = option_labels(s)
+    assert fmt_label == "RGB"
+    change(mut s, .Down { x: 20, y: 10 })
+    assert s.picked_hex == .Some("rgb(40, 20, 60)")
+    assert s.pending_copy_text == .Some("rgb(40, 20, 60)")
+    act(mut s, .Size)
+    assert !s.eyedropper_rgb_mode
+    let (_, fmt_label2) = option_labels(s)
+    assert fmt_label2 == "HEX"
+
+    // Clamp sampling at the top-left and bottom-right frame edges.
+    change(mut s, .Move { x: -10, y: -10 })
+    let .Some(tl) = s.eyedropper_color else { assert false; return }
+    assert tl.r == 0u8 && tl.g == 0u8 && tl.b == 0u8
+    let .Some(tl_grid) = s.eyedropper_grid else { assert false; return }
+    assert !tl_grid.valid[0u64] && tl_grid.valid[24u64] && tl_grid.valid[48u64]
+    change(mut s, .Move { x: 500, y: 300 })
+    let .Some(br) = s.eyedropper_color else { assert false; return }
+    assert br.r == 143u8 && br.g == 239u8 && br.b == 126u8
+    let .Some(br_grid) = s.eyedropper_grid else { assert false; return }
+    assert br_grid.valid[24u64] && br_grid.valid[0u64] && !br_grid.valid[48u64]
+
+    // HUD placement stays on-screen and flips near edges.
+    let center = eyedropper_hud_rect(s, edit.Point { x: 300, y: 200 })
+    assert center.x1 - center.x0 == ED_CARD_W && center.y1 - center.y0 == ED_CARD_H
+    let corner = eyedropper_hud_rect(s, edit.Point { x: 0, y: 0 })
+    assert corner.x0 >= 4 && corner.y0 >= 4
+    let opposite = eyedropper_hud_rect(s, edit.Point { x: 719, y: 439 })
+    assert opposite.x1 <= 716 && opposite.y1 <= 436
+
+    // Switching tools or blurring/cancelling clears ephemeral sampling state.
+    act(mut s, .Highlight)
+    assert s.eyedropper_pt.is_none() && s.eyedropper_color.is_none() && s.eyedropper_grid.is_none()
+    act(mut s, .Eyedropper)
+    change(mut s, .Move { x: 50, y: 30 })
+    assert s.eyedropper_pt.is_some()
+    change(mut s, .Blur)
+    assert s.eyedropper_pt.is_none() && s.eyedropper_grid.is_none()
+    change(mut s, .Move { x: 50, y: 30 })
+    act(mut s, .Cancel)
+    assert s.eyedropper_pt.is_none() && s.eyedropper_grid.is_none() && s.output == .Some(.Cancel)
+}
+
+test "M2 enhanced tools wire H/G/I shortcuts, 13 toolbar tools and HUD rendering" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        drag_in(mut w, mut s, 20.0, 20.0, 680.0, 300.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        let .Some(area) = s.area else { assert false; return }
+
+        assert TOOL_COLS == 13 && ACT_COLS == 8 && BAR_W <= 460
+        let expected: [Action; 13] = [
+            .Select, .Rectangle, .Ellipse, .Line, .Arrow, .Pencil, .Marker, .Censor,
+            .Highlight, .Loupe, .Number, .Text, .Eyedropper,
+        ]
+        for col in 0i64..TOOL_COLS {
+            let action = tool_at_col(col)
+            assert action == expected[col.to_u64()] && tool_col_of(action) == col
+            assert action_bounds(s, area, action).is_some()
+            assert button_at(s, 0, 0).is_none()
+        }
+        assert tool_from_pref(9) == .Highlight && tool_from_pref(10) == .Loupe
+        assert tool_from_pref(11) == .Eyedropper && tool_from_pref(0) == .Rectangle
+        assert tool_from_pref(1) == .Ellipse && tool_from_pref(8) == .Text
+
+        w.input_with(mut s, .Key { key: .Char { ch: 104 } }, editor_draw, dispatch)
+        assert s.tool == .Highlight
+        w.input_with(mut s, .Key { key: .Char { ch: 103 } }, editor_draw, dispatch)
+        assert s.tool == .Loupe
+        w.input_with(mut s, .Key { key: .Char { ch: 105 } }, editor_draw, dispatch)
+        assert s.tool == .Eyedropper
+        assert tooltip_label(s, .Highlight) == "聚光灯高亮 (H)"
+        assert tooltip_label(s, .Loupe) == "放大镜 (G)"
+        assert tooltip_label(s, .Eyedropper) == "取色器 (I)"
+
+        // Double-clicking any new tool button selects it without triggering Copy.
+        let new_tools: [Action; 3] = [.Highlight, .Loupe, .Eyedropper]
+        for action in new_tools {
+            let .Some((bx, by, bw, bh)) = action_bounds(s, area, action) else { assert false; continue }
+            let cx = bx + bw / 2
+            let cy = by + bh / 2
+            change(mut s, .Down { x: cx, y: cy, clicks: 2u32 })
+            change(mut s, .Up { x: cx, y: cy })
+            assert s.tool == action && s.output.is_none()
+        }
+
+        // Render the eyedropper HUD card and 7x7 grid at clamped on-screen bounds.
+        s.snap_frame = .Some(eyedropper_pattern_frame())
+        act(mut s, .Eyedropper)
+        change(mut s, .Move { x: 100, y: 100 })
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+        let card_key = ui.Id.root().child("editor").child("eyedrop-hud").child("card")
+        let .Some(rect) = w.rect_of(card_key) else { assert false; return }
+        assert rect.w == ED_CARD_W.to_f32() && rect.h == ED_CARD_H.to_f32()
+        assert rect.x >= 4.0 && rect.y >= 4.0 && rect.x + rect.w <= 716.0 && rect.y + rect.h <= 436.0
+        let grid_key = ui.Id.root().child("editor").child("eyedrop-hud").child("card").child("grid")
+        assert w.rect_of(grid_key).is_some()
+    }
+}
+
+test "eyedropper flush copies pending color text via desktop_ui" {
+    provide { desktop_ui.Native.Memory } {
+        let s = editor()
+        s.scale = 1
+        s.area = .Some(capture.Box { x0: 0, y0: 0, x1: 60, y1: 60 })
+        s.snap_frame = .Some(eyedropper_pattern_frame())
+        act(mut s, .Eyedropper)
+        change(mut s, .Down { x: 10, y: 10 })
+        change(mut s, .Up { x: 10, y: 10 })
+        let .Some(expected) = s.pending_copy_text.clone() else { assert false; return }
+        assert flush_pending_copy_text(mut s) == .Some(desktop_ui.TOAST_COLOR_COPIED)
+        assert s.pending_copy_text.is_none()
+        assert desktop_ui.MemoryCtrl.last_copied_text() == expected
+        assert desktop_ui.MemoryCtrl.copy_text_count() == 1u64
+        assert flush_pending_copy_text(mut s).is_none()
     }
 }

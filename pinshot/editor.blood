@@ -3,6 +3,7 @@ namespace pinshot
 // Default generated frame. Pointer coordinates are whole logical points.
 const WIDTH: i64 = 720
 const HEIGHT: i64 = 440
+const EYEDROP_RADIUS: i64 = 3
 
 @derive(Copy, Eq)
 enum Action {
@@ -14,8 +15,11 @@ enum Action {
     Pencil
     Marker
     Censor
+    Highlight
+    Loupe
     Number
     Text
+    Eyedropper
     Color
     Size
     Undo
@@ -78,6 +82,16 @@ struct Editor {
     style: Preset = Preset {}
     censor_mode: CensorMode = .Pixelate
     censor_level: u32 = 1
+    highlight_level: u32 = 1
+    loupe_mag: u32 = 0
+    eyedropper_rgb_mode: bool = false
+    eyedropper_pt: Option<edit.Point> = .None
+    eyedropper_color: Option<edit.RgbaColor> = .None
+    eyedropper_grid: Option<edit.ColorGrid> = .None
+    eyedropper_need_native: bool = false
+    eyedropper_copy_pending: bool = false
+    picked_hex: Option<str> = .None
+    pending_copy_text: Option<str> = .None
     typing: bool = false
     confirm: bool = false
     pending_output: Option<Action> = .None
@@ -133,9 +147,25 @@ fn editor() -> Editor {
 
 fn is_tool_action(a: Action) -> bool {
     match a {
-        .Select | .Rectangle | .Ellipse | .Line | .Arrow | .Pencil | .Marker | .Censor | .Number | .Text => true
+        .Select | .Rectangle | .Ellipse | .Line | .Arrow | .Pencil | .Marker | .Censor | .Highlight | .Loupe | .Number | .Text | .Eyedropper => true
         _ => false
     }
+}
+
+fn highlight_alpha(level: u32) -> u16 {
+    match level { 0 => 96u16, 2 => 192u16, _ => 140u16 }
+}
+
+fn highlight_level_for(alpha: u16) -> u32 {
+    if alpha <= 96u16 { 0u32 } else if alpha >= 192u16 { 2u32 } else { 1u32 }
+}
+
+fn loupe_mag_value(level: u32) -> u16 {
+    match level { 1 => 3u16, 2 => 4u16, _ => 2u16 }
+}
+
+fn loupe_level_for(mag: i64) -> u32 {
+    if mag <= 2i64 { 0u32 } else if mag == 3i64 { 1u32 } else { 2u32 }
 }
 
 fn is_directional_tool(a: Action) -> bool {
@@ -169,6 +199,9 @@ fn tool_from_pref(code: i32) -> Action {
         6 => .Censor
         7 => .Number
         8 => .Text
+        9 => .Highlight
+        10 => .Loupe
+        11 => .Eyedropper
         _ => .Rectangle
     }
 }
@@ -218,6 +251,8 @@ fn mark(s: Editor, b: capture.Box) -> edit.Mark {
         .Arrow => edit.mark_arrow(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
         .Line => edit.mark_line(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
         .Ellipse => edit.mark_ellipse(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, t, s.style.ink)
+        .Highlight => edit.mark_highlight(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, highlight_alpha(s.highlight_level))
+        .Loupe => edit.mark_loupe_mag(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, loupe_mag_value(s.loupe_mag))
         .Censor => match s.censor_mode {
             .Pixelate => edit.mark_pixelate(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, censor_param(.Pixelate, s.censor_level, k))
             .Blur => edit.mark_blur(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, censor_param(.Blur, s.censor_level, k))
@@ -425,6 +460,35 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
         }
         return true
     }
+    if kind == .Highlight {
+        if color_change { return true }
+        let next = (highlight_level_for(m.param) + 1u32) % 3u32
+        let updated = edit.Mark { param: highlight_alpha(next), ..m }
+        if edit.update_at(mut s.history, idx, updated) {
+            s.rev += 1
+            s.redo_steps = 0
+            s.highlight_level = next
+        }
+        return true
+    }
+    if kind == .Loupe {
+        if color_change {
+            let updated = edit.Mark { ink: next_ink(m.ink), ..m }
+            if edit.update_at(mut s.history, idx, updated) {
+                s.rev += 1
+                s.redo_steps = 0
+            }
+            return true
+        }
+        let next = (loupe_level_for(edit.loupe_mag(m)) + 1u32) % 3u32
+        let updated = edit.Mark { param: loupe_mag_value(next), ..m }
+        if edit.update_at(mut s.history, idx, updated) {
+            s.rev += 1
+            s.redo_steps = 0
+            s.loupe_mag = next
+        }
+        return true
+    }
     let updated = if color_change {
         edit.Mark { ink: next_ink(m.ink), ..m }
     } else if kind == .Marker {
@@ -439,6 +503,59 @@ fn apply_style_to_selected(mut s: Editor, color_change: bool) -> bool {
         s.redo_steps = 0
     }
     true
+}
+
+fn format_eyedropper(c: edit.RgbaColor, rgb_mode: bool) -> str {
+    if rgb_mode { edit.format_rgb(c) } else { edit.format_hex(c) }
+}
+
+fn clear_eyedropper_sample(mut s: Editor) {
+    s.eyedropper_pt = .None
+    s.eyedropper_color = .None
+    s.eyedropper_grid = .None
+    s.eyedropper_need_native = false
+}
+
+fn clear_eyedropper_pending(mut s: Editor) {
+    clear_eyedropper_sample(mut s)
+    s.eyedropper_copy_pending = false
+    s.pending_copy_text = .None
+}
+
+fn sample_frame_eyedropper(mut s: Editor, x: i64, y: i64) {
+    if s.snap_frame is .Some(frame) {
+        let fw: i64 = frame.width.to_i64()
+        let fh: i64 = frame.height.to_i64()
+        if fw <= 0i64 || fh <= 0i64 {
+            clear_eyedropper_sample(mut s)
+            return
+        }
+        let px: i64 = std.num.clamp(x * s.scale, 0i64, fw - 1i64)
+        let py: i64 = std.num.clamp(y * s.scale, 0i64, fh - 1i64)
+        s.eyedropper_pt = .Some(edit.Point { x: x, y: y })
+        s.eyedropper_color = edit.sample_pixel(frame, px, py)
+        s.eyedropper_grid = edit.sample_grid(frame, px, py, EYEDROP_RADIUS)
+        s.eyedropper_need_native = false
+    }
+}
+
+fn update_eyedropper_at(mut s: Editor, x: i64, y: i64) {
+    if s.native_handle == 0u64 || s.snap_frame is .Some(_) {
+        sample_frame_eyedropper(mut s, x, y)
+        return
+    }
+    if s.eyedropper_pt != .Some(edit.Point { x: x, y: y }) {
+        s.eyedropper_pt = .Some(edit.Point { x: x, y: y })
+        s.eyedropper_color = .None
+        s.eyedropper_grid = .None
+        s.eyedropper_need_native = true
+    }
+}
+
+fn commit_eyedropper_pick(mut s: Editor, c: edit.RgbaColor) {
+    let txt: str = format_eyedropper(c, s.eyedropper_rgb_mode)
+    s.picked_hex = .Some(txt.clone())
+    s.pending_copy_text = .Some(txt)
 }
 
 fn push_free_point(mut s: Editor, x: i64, y: i64) {
@@ -478,6 +595,7 @@ fn commit_freeform(mut s: Editor) {
 fn act(mut s: Editor, action: Action) {
     s.last_click_mark = .None
     if action == .Cancel {
+        clear_eyedropper_pending(mut s)
         if s.gesture != .Ignore || s.edit_mode != .None {
             s.space = false
             s.gesture = .Ignore
@@ -498,6 +616,10 @@ fn act(mut s: Editor, action: Action) {
     }
     if s.area.is_none() || s.gesture != .Ignore || s.edit_mode != .None { return }
     if is_tool_action(action) {
+        if action != .Eyedropper || s.tool != .Eyedropper {
+            clear_eyedropper_sample(mut s)
+            s.eyedropper_copy_pending = false
+        }
         s.tool = action
         if action != .Select { s.selected = .None }
         return
@@ -514,7 +636,13 @@ fn act(mut s: Editor, action: Action) {
         }
         .Size => {
             if !apply_style_to_selected(mut s, false) {
-                if s.tool == .Censor {
+                if s.tool == .Highlight {
+                    s.highlight_level = (s.highlight_level + 1u32) % 3u32
+                } else if s.tool == .Loupe {
+                    s.loupe_mag = (s.loupe_mag + 1u32) % 3u32
+                } else if s.tool == .Eyedropper {
+                    s.eyedropper_rgb_mode = !s.eyedropper_rgb_mode
+                } else if s.tool == .Censor {
                     if s.censor_mode == .Solid {
                         cycle_color(mut s.style)
                     } else {
@@ -630,6 +758,7 @@ fn change(mut s: Editor, input: Input) {
             s.free_pts.clear()
             s.edit_mode = .None
             s.live_mark = .None
+            clear_eyedropper_pending(mut s)
         }
         .Run { action } => act(mut s, action)
         .Down { x, y, shift, opt, clicks } => {
@@ -640,6 +769,21 @@ fn change(mut s: Editor, input: Input) {
             if s.pressed.is_some() {
                 s.last_click_mark = .None
                 s.hovered = s.pressed
+                return
+            }
+            if s.area.is_some() && s.tool == .Eyedropper {
+                s.last_click_mark = .None
+                s.hovered = .None
+                s.gesture = .Ignore
+                s.draft = .None
+                s.free_pts.clear()
+                update_eyedropper_at(mut s, x, y)
+                if s.eyedropper_color is .Some(c) {
+                    commit_eyedropper_pick(mut s, c)
+                    s.eyedropper_copy_pending = false
+                } else if s.native_handle != 0u64 && s.snap_frame is .None {
+                    s.eyedropper_copy_pending = true
+                }
                 return
             }
             s.hovered = .None
@@ -784,6 +928,13 @@ fn change(mut s: Editor, input: Input) {
             }
             if s.area.is_some() {
                 s.hovered = button_at(s, x, y)
+                if s.tool == .Eyedropper {
+                    if s.hovered.is_none() {
+                        update_eyedropper_at(mut s, x, y)
+                    } else {
+                        clear_eyedropper_sample(mut s)
+                    }
+                }
             } else {
                 s.hovered = .None
             }
@@ -880,6 +1031,92 @@ fn compose(frame: pinclip.RgbaImage, s: Editor) -> Option<pinclip.RgbaImage> {
     let .Some(img) = move cropped else { return .None }
     edit.render(s.history, mut img, b.x0 * s.scale, b.y0 * s.scale)
     .Some(move img)
+}
+
+fn sample_native_eyedropper(mut s: Editor) -> bool needs { capture.ScreenNative } {
+    let w: i64 = s.native_px_w.to_i64()
+    let h: i64 = s.native_px_h.to_i64()
+    if s.native_handle == 0u64 || w <= 0i64 || h <= 0i64 {
+        return false
+    }
+    let .Some(pt) = s.eyedropper_pt else { return false }
+    let cx: i64 = std.num.clamp(pt.x * s.scale, 0i64, w - 1i64)
+    let cy: i64 = std.num.clamp(pt.y * s.scale, 0i64, h - 1i64)
+    let radius: i64 = EYEDROP_RADIUS
+    let left: i64 = std.num.max(0i64, cx - radius)
+    let top: i64 = std.num.max(0i64, cy - radius)
+    let right: i64 = std.num.min(w, cx + radius + 1i64)
+    let bottom: i64 = std.num.min(h, cy + radius + 1i64)
+    let pw: i64 = right - left
+    let ph: i64 = bottom - top
+    if pw <= 0i64 || ph <= 0i64 {
+        return false
+    }
+    let byte_len: u64 = (pw * ph * 4i64).to_u64()
+    let pixels: Vec<u8> = Vec.filled<u8>(byte_len, 0u8)
+    let code = {
+        let dst = pixels.slice_mut(0u64, byte_len)
+        capture.ScreenNative.crop_rgba(s.native_handle, left.to_u32(), top.to_u32(), pw.to_u32(), ph.to_u32(), mut dst)
+    }
+    if code != 0i32 {
+        return false
+    }
+    let side: i64 = radius * 2i64 + 1i64
+    let count: u64 = (side * side).to_u64()
+    let cells: Vec<edit.RgbaColor> = Vec.with_capacity(count)
+    let valid: Vec<bool> = Vec.with_capacity(count)
+    let center: edit.RgbaColor = edit.RgbaColor { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
+    let dy: i64 = -radius
+    while dy <= radius {
+        let dx: i64 = -radius
+        while dx <= radius {
+            let gx: i64 = cx + dx
+            let gy: i64 = cy + dy
+            if gx >= left && gx < right && gy >= top && gy < bottom {
+                let off: u64 = (((gy - top) * pw + (gx - left)) * 4i64).to_u64()
+                let c: edit.RgbaColor = edit.RgbaColor {
+                    r: pixels[off]
+                    g: pixels[off + 1u64]
+                    b: pixels[off + 2u64]
+                    a: pixels[off + 3u64]
+                }
+                cells.push(c)
+                valid.push(true)
+                if dx == 0i64 && dy == 0i64 { center = c }
+            } else {
+                cells.push(edit.RgbaColor { r: 0u8, g: 0u8, b: 0u8, a: 0u8 })
+                valid.push(false)
+            }
+            dx += 1i64
+        }
+        dy += 1i64
+    }
+    s.eyedropper_color = .Some(center)
+    s.eyedropper_grid = .Some(edit.ColorGrid {
+        radius: radius
+        side: side.to_u32()
+        cells: move cells
+        valid: move valid
+    })
+    true
+}
+
+fn refresh_native_eyedropper(mut s: Editor) -> bool needs { capture.ScreenNative } {
+    if s.tool != .Eyedropper || s.native_handle == 0u64 || s.snap_frame is .Some(_) {
+        return false
+    }
+    if !s.eyedropper_need_native && !s.eyedropper_copy_pending {
+        return false
+    }
+    let ok: bool = sample_native_eyedropper(mut s)
+    s.eyedropper_need_native = false
+    if ok && s.eyedropper_copy_pending {
+        if s.eyedropper_color is .Some(c) {
+            commit_eyedropper_pick(mut s, c)
+        }
+    }
+    s.eyedropper_copy_pending = false
+    ok
 }
 
 fn compose_editor(s: Editor) -> Option<pinclip.RgbaImage> needs { capture.ScreenNative } {
@@ -1079,6 +1316,17 @@ fn cleanup_editor_textures(mut r: ui.app.Runner<u64, Input>, mut s: Editor) need
     })
 }
 
+fn flush_pending_copy_text(mut s: Editor) -> Option<i32> needs { desktop_ui.Native } {
+    let .Some(text) = s.pending_copy_text.clone() else { return .None }
+    s.pending_copy_text = .None
+    let raw = std.bytes.of_str(text)
+    if desktop_ui.Native.copy_text(raw.view_of()) == 1i32 {
+        .Some(desktop_ui.TOAST_COLOR_COPIED)
+    } else {
+        .Some(desktop_ui.TOAST_COPY_FAILED)
+    }
+}
+
 fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
     apply_prefs(mut s, shell.prefs)
@@ -1100,6 +1348,13 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
         let _ = receive_with_shell(mut q, mut shell)
         if shell.quit_requested { return .None }
         if apply_pending_native_snap(mut s) {
+            r.invalidate_all()
+        }
+        if refresh_native_eyedropper(mut s) {
+            r.invalidate_all()
+        }
+        if flush_pending_copy_text(mut s) is .Some(toast_kind) {
+            show_toast(shell, toast_kind)
             r.invalidate_all()
         }
         if encode_style(s.style) != saved || s.censor_mode != saved_censor_mode || s.censor_level != saved_censor_level {

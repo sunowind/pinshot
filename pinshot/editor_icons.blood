@@ -112,6 +112,47 @@ fn ico_censor(mut c: ui.canvas.Ctx, ink: ui.Color) {
     ico_fill_rect(mut c, 10.0, 10.0, 15.0, 15.0, ink)
 }
 
+fn ico_highlight(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ico_pen(ink, 1.55)
+    // Crisp corner brackets framing a glowing spotlight core.
+    ico_line(mut c, 3.2, 6.6, 3.2, 3.2, st)
+    ico_line(mut c, 3.2, 3.2, 6.6, 3.2, st)
+    ico_line(mut c, 11.4, 3.2, 14.8, 3.2, st)
+    ico_line(mut c, 14.8, 3.2, 14.8, 6.6, st)
+    ico_line(mut c, 3.2, 11.4, 3.2, 14.8, st)
+    ico_line(mut c, 3.2, 14.8, 6.6, 14.8, st)
+    ico_line(mut c, 11.4, 14.8, 14.8, 14.8, st)
+    ico_line(mut c, 14.8, 14.8, 14.8, 11.4, st)
+    let glow = ui.Color.with_alpha(ink, 0.34)
+    ico_disc(mut c, 9.0, 9.0, 3.6, glow)
+    ico_disc(mut c, 9.0, 9.0, 2.0, ink)
+    let ray = ico_pen(ui.Color.with_alpha(ink, 0.75), 1.15)
+    ico_line(mut c, 9.0, 3.6, 9.0, 4.7, ray)
+    ico_line(mut c, 9.0, 13.3, 9.0, 14.4, ray)
+    ico_line(mut c, 3.6, 9.0, 4.7, 9.0, ray)
+    ico_line(mut c, 13.3, 9.0, 14.4, 9.0, ray)
+}
+
+fn ico_loupe(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ico_pen(ink, 1.65)
+    c.arc(ico_pt(7.9, 7.9), 4.9, 0.0, std.f32.TAU, st)
+    ico_line(mut c, 11.5, 11.5, 15.1, 15.1, ico_pen(ink, 1.8))
+    let plus = ico_pen(ink, 1.35)
+    ico_line(mut c, 7.9, 5.5, 7.9, 10.3, plus)
+    ico_line(mut c, 5.5, 7.9, 10.3, 7.9, plus)
+}
+
+fn ico_eyedropper(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ico_pen(ink, 1.5)
+    // Diagonal bulb + collar + tapered pipette tube.
+    ico_disc(mut c, 12.8, 5.2, 2.5, ink)
+    ico_line(mut c, 9.9, 6.3, 11.7, 8.1, st)
+    ico_line(mut c, 4.4, 12.4, 10.4, 6.4, st)
+    ico_line(mut c, 6.0, 14.0, 12.0, 8.0, st)
+    ico_line(mut c, 4.3, 12.4, 3.4, 14.8, st)
+    ico_line(mut c, 3.4, 14.8, 5.9, 14.2, st)
+}
+
 fn ico_number(mut c: ui.canvas.Ctx, ink: ui.Color) {
     let st = ico_pen(ink, 1.65)
     c.arc(ico_pt(9.0, 9.0), 6.2, 0.0, std.f32.TAU, st)
@@ -225,8 +266,11 @@ fn draw_toolbar_icon(
         .Pencil => ico_pencil(mut c, ink)
         .Marker => ico_marker(mut c, ink)
         .Censor => ico_censor(mut c, ink)
+        .Highlight => ico_highlight(mut c, ink)
+        .Loupe => ico_loupe(mut c, ink)
         .Number => ico_number(mut c, ink)
         .Text => ico_text(mut c, ink)
+        .Eyedropper => ico_eyedropper(mut c, ink)
         .Color => {
             if censor_active {
                 ico_censor_mode(mut c, ink, mode)

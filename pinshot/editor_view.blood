@@ -1,31 +1,41 @@
 namespace pinshot
 
-// Unified floating glass toolbar: 10 tools on row 1 + style/history/output on row 2.
+// Unified floating glass toolbar: 13 tools on row 1 + style/history/output on row 2.
 const TOOLBAR_PAD: i64 = 6
-const BTN_W: i64 = 34
+const BTN_W: i64 = 32
 const BTN_H: i64 = 30
 const BTN_GAP: i64 = 2
 const ROW_GAP: i64 = 4
-const TOOL_COLS: i64 = 10
+const TOOL_COLS: i64 = 13
 const ACT_COLS: i64 = 8
-const SIZE_W: i64 = 42
-const SEP_W: i64 = 9
-const COPY_W: i64 = 76
+const ACT_GAP: i64 = 4
+const COLOR_W: i64 = 44
+const SIZE_W: i64 = 64
+const ACT_W: i64 = 36
+const SEP_W: i64 = 11
+const COPY_W: i64 = 94
 const TOOL_CONTENT_W: i64 = TOOL_COLS * BTN_W + (TOOL_COLS - 1) * BTN_GAP
 const ROW2_Y: i64 = BTN_H + ROW_GAP
 const X_COLOR: i64 = 0
-const X_SIZE: i64 = X_COLOR + BTN_W + BTN_GAP
-const X_SEP1: i64 = X_SIZE + SIZE_W + BTN_GAP
-const X_UNDO: i64 = X_SEP1 + SEP_W + BTN_GAP
-const X_REDO: i64 = X_UNDO + BTN_W + BTN_GAP
-const X_SEP2: i64 = X_REDO + BTN_W + BTN_GAP
-const X_CANCEL: i64 = X_SEP2 + SEP_W + BTN_GAP
-const X_SAVE: i64 = X_CANCEL + BTN_W + BTN_GAP
-const X_PIN: i64 = X_SAVE + BTN_W + BTN_GAP
-const X_COPY: i64 = X_PIN + BTN_W + BTN_GAP
+const X_SIZE: i64 = X_COLOR + COLOR_W + ACT_GAP
+const X_SEP1: i64 = X_SIZE + SIZE_W + ACT_GAP
+const X_UNDO: i64 = X_SEP1 + SEP_W + ACT_GAP
+const X_REDO: i64 = X_UNDO + ACT_W + ACT_GAP
+const X_SEP2: i64 = X_REDO + ACT_W + ACT_GAP
+const X_CANCEL: i64 = X_SEP2 + SEP_W + ACT_GAP
+const X_SAVE: i64 = X_CANCEL + ACT_W + ACT_GAP
+const X_PIN: i64 = X_SAVE + ACT_W + ACT_GAP
+const X_COPY: i64 = X_PIN + ACT_W + ACT_GAP
 const ROW2_W: i64 = X_COPY + COPY_W
 const BAR_W: i64 = TOOL_CONTENT_W + TOOLBAR_PAD * 2
 const BAR_H: i64 = ROW2_Y + BTN_H + TOOLBAR_PAD * 2
+const ED_CELL: i64 = 12
+const ED_SIDE: i64 = 7
+const ED_GRID: i64 = ED_CELL * ED_SIDE
+const ED_PAD: i64 = 10
+const ED_INFO_W: i64 = 132
+const ED_CARD_W: i64 = ED_PAD * 2 + ED_GRID + ED_PAD + ED_INFO_W
+const ED_CARD_H: i64 = ED_PAD * 2 + ED_GRID
 
 fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
     let x = std.num.clamp(std.num.min(s.width - 4, b.x1) - BAR_W, 4i64, std.num.max(4i64, s.width - BAR_W - 4))
@@ -48,8 +58,11 @@ fn tool_at_col(col: i64) -> Action {
         5 => .Pencil
         6 => .Marker
         7 => .Censor
-        8 => .Number
-        _ => .Text
+        8 => .Highlight
+        9 => .Loupe
+        10 => .Number
+        11 => .Text
+        _ => .Eyedropper
     }
 }
 
@@ -76,8 +89,11 @@ fn tool_col_of(action: Action) -> i64 {
         .Pencil => 5
         .Marker => 6
         .Censor => 7
-        .Number => 8
-        .Text => 9
+        .Highlight => 8
+        .Loupe => 9
+        .Number => 10
+        .Text => 11
+        .Eyedropper => 12
         _ => -1
     }
 }
@@ -98,9 +114,10 @@ fn action_x(action: Action) -> i64 {
 
 fn action_w(action: Action) -> i64 {
     match action {
+        .Color => COLOR_W
         .Size => SIZE_W
         .Copy => COPY_W
-        _ => BTN_W
+        _ => ACT_W
     }
 }
 
@@ -203,13 +220,13 @@ fn draw_selection_overlay(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64) {
     for hp in handles {
         let x = (hp.x / scale).to_f32()
         let y = (hp.y / scale).to_f32()
-        handle_disc(mut c, x, y, 3.6, white)
+        handle_disc(mut c, x, y, 3.5, white)
         c.arc(
             ui.canvas.Pt { x, y },
-            4.2,
+            4.1,
             0.0,
             std.f32.TAU,
-            ui.canvas.StrokeStyle { width: 1.6, ink: ring, caps: ui.CAP_ROUND },
+            ui.canvas.StrokeStyle { width: 1.5, ink: ring, caps: ui.CAP_ROUND },
         )
     }
 }
@@ -273,10 +290,55 @@ fn draw_ellipse_preview(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64, ink: ui.
     }
 }
 
+fn cpt(x: i64, y: i64) -> ui.canvas.Pt {
+    ui.canvas.Pt { x: x.to_f32(), y: y.to_f32() }
+}
+
 fn draw_mark(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64, ink: ui.Color) {
     let kind = edit.mark_kind(m)
     let k = scale.to_f64()
     match kind {
+        .Highlight => {
+            let mb = edit.mark_bounds(m)
+            let bx = capture.Box { x0: mb.x0 / scale, y0: mb.y0 / scale, x1: mb.x1 / scale, y1: mb.y1 / scale }
+            border(mut c, bx, 2, ui.Color.srgb(255, 204, 77, 1.0))
+            let inset: i64 = 4
+            let len: i64 = 8
+            if bx.x1 - bx.x0 > inset * 2 + len && bx.y1 - bx.y0 > inset * 2 + len {
+                let st = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.srgb(255, 255, 255, 0.92), caps: ui.CAP_ROUND }
+                let x0 = bx.x0 + inset
+                let y0 = bx.y0 + inset
+                let x1 = bx.x1 - inset
+                let y1 = bx.y1 - inset
+                c.line(cpt(x0, y0), cpt(x0 + len, y0), st)
+                c.line(cpt(x0, y0), cpt(x0, y0 + len), st)
+                c.line(cpt(x1, y0), cpt(x1 - len, y0), st)
+                c.line(cpt(x1, y0), cpt(x1, y0 + len), st)
+                c.line(cpt(x0, y1), cpt(x0 + len, y1), st)
+                c.line(cpt(x0, y1), cpt(x0, y1 - len), st)
+                c.line(cpt(x1, y1), cpt(x1 - len, y1), st)
+                c.line(cpt(x1, y1), cpt(x1, y1 - len), st)
+            }
+        }
+        .Loupe => {
+            let mb = edit.mark_bounds(m)
+            let w = (mb.x1 - mb.x0).to_f64() / k
+            let h = (mb.y1 - mb.y0).to_f64() / k
+            let r = std.f64.min(w, h) * 0.5
+            if r > 0.5 {
+                let cx = (mb.x0.to_f64() + mb.x1.to_f64()) * 0.5 / k
+                let cy = (mb.y0.to_f64() + mb.y1.to_f64()) * 0.5 / k
+                let center = ui.canvas.Pt { x: cx.to_f32(), y: cy.to_f32() }
+                let rf = r.to_f32()
+                c.arc(center, rf, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 3.2, ink: ui.Color.srgb(15, 20, 30, 0.55) })
+                c.arc(center, rf, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.srgb(255, 255, 255, 0.96) })
+                c.arc(center, rf * 0.74, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(255, 255, 255, 0.3) })
+                let cross = ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.srgb(255, 214, 102, 0.85), caps: ui.CAP_ROUND }
+                let arm = rf * 0.34
+                c.line(ui.canvas.Pt { x: center.x - arm, y: center.y }, ui.canvas.Pt { x: center.x + arm, y: center.y }, cross)
+                c.line(ui.canvas.Pt { x: center.x, y: center.y - arm }, ui.canvas.Pt { x: center.x, y: center.y + arm }, cross)
+            }
+        }
         .Arrow => {
             let triangles = edit.arrow_triangles(m.x0, m.y0, m.x1, m.y1, m.thickness)
             for t in triangles {
@@ -411,8 +473,11 @@ fn shortcuts(mut v: ui.View<Input>) {
     v.key(.Char { ch: 112 }, ui.Mods {}, .Run { action: .Pencil })
     v.key(.Char { ch: 109 }, ui.Mods {}, .Run { action: .Marker })
     v.key(.Char { ch: 98 }, ui.Mods {}, .Run { action: .Censor })
+    v.key(.Char { ch: 104 }, ui.Mods {}, .Run { action: .Highlight })
+    v.key(.Char { ch: 103 }, ui.Mods {}, .Run { action: .Loupe })
     v.key(.Char { ch: 110 }, ui.Mods {}, .Run { action: .Number })
     v.key(.Char { ch: 116 }, ui.Mods {}, .Run { action: .Text })
+    v.key(.Char { ch: 105 }, ui.Mods {}, .Run { action: .Eyedropper })
 }
 
 fn display_mark(s: Editor, i: u64) -> (edit.Mark, bool) {
@@ -436,12 +501,17 @@ fn option_labels(s: Editor) -> (str, str) {
         if kind == .Pixelate { return ("马赛克", "${sel.param / s.scale.to_u16()}px") }
         if kind == .Blur { return ("模糊", "r${sel.param / s.scale.to_u16()}") }
         if kind == .Solid { return ("实心", color_label(sel.ink)) }
+        if kind == .Highlight { return ("聚光灯", level_label(highlight_level_for(sel.param))) }
+        if kind == .Loupe { return ("放大镜", "${edit.loupe_mag(sel)}×") }
         return (color_label(sel.ink), "${sel.thickness.to_i64() / s.scale}pt")
     }
     if s.tool == .Censor {
         let right = if s.censor_mode == .Solid { color_label(s.style.ink) } else { level_label(s.censor_level) }
         return (censor_label(s.censor_mode), right)
     }
+    if s.tool == .Highlight { return ("聚光灯", level_label(s.highlight_level)) }
+    if s.tool == .Loupe { return ("放大镜", "${loupe_mag_value(s.loupe_mag)}×") }
+    if s.tool == .Eyedropper { return ("取色器", if s.eyedropper_rgb_mode { "RGB" } else { "HEX" }) }
     let w_str = if s.tool == .Text {
         "${font_size(s.style)}pt"
     } else if s.tool == .Marker {
@@ -475,16 +545,29 @@ fn tooltip_label(s: Editor, action: Action) -> str {
         .Pencil => "画笔 (P)"
         .Marker => "荧光笔 (M)"
         .Censor => "脱敏 / 马赛克 (B)"
+        .Highlight => "聚光灯高亮 (H)"
+        .Loupe => "放大镜 (G)"
         .Number => "序号 (N)"
         .Text => "文字 (T)"
+        .Eyedropper => "取色器 (I)"
         .Color => if censor is .Some(cm) { "脱敏方式：${censor_label(cm)}" } else { "颜色" }
         .Size => {
             if censor is .Some(cm) {
                 if cm == .Solid { "实心遮挡颜色" } else { "脱敏强度" }
             } else if selected_mark(s) is .Some(sel) && edit.mark_kind(sel) == .Text {
                 "字号"
+            } else if selected_mark(s) is .Some(sel) && edit.mark_kind(sel) == .Highlight {
+                "聚光灯强度"
+            } else if selected_mark(s) is .Some(sel) && edit.mark_kind(sel) == .Loupe {
+                "放大镜倍率"
             } else if s.tool == .Text {
                 "字号"
+            } else if s.tool == .Highlight {
+                "聚光灯强度"
+            } else if s.tool == .Loupe {
+                "放大镜倍率"
+            } else if s.tool == .Eyedropper {
+                "取色格式：${if s.eyedropper_rgb_mode { "RGB" } else { "HEX" }}"
             } else {
                 "粗细"
             }
@@ -512,9 +595,19 @@ priv fn button_style(mut v: ui.View<Input>, s: Editor, action: Action, primary: 
         let bg = if hovered { ui.Color.srgb(37, 122, 246, 1.0) } else { ui.Color.srgb(29, 111, 242, 1.0) }
         return v.style(ui.Style {
             bg: .Some(bg),
+            radius: 8.0,
+            border_w: 1.0,
+            border: .Some(ui.Color.srgb(147, 197, 253, 0.45)),
+        })
+    }
+    if action == .Color || action == .Size {
+        let bg = if hovered { ui.Color.srgb(255, 255, 255, 0.15) } else { ui.Color.srgb(255, 255, 255, 0.07) }
+        let rim = if hovered { ui.Color.srgb(255, 255, 255, 0.22) } else { ui.Color.srgb(255, 255, 255, 0.1) }
+        return v.style(ui.Style {
+            bg: .Some(bg),
             radius: 7.0,
             border_w: 1.0,
-            border: .Some(ui.Color.srgb(147, 197, 253, 0.35)),
+            border: .Some(rim),
         })
     }
     if active {
@@ -639,6 +732,156 @@ fn tooltip_pill(mut v: ui.View<Input>, label: str, x: i64, y: i64, w: i64, h: i6
     }
 }
 
+fn eyedropper_hud_rect(s: Editor, pt: edit.Point) -> capture.Box {
+    let margin: i64 = 4
+    let gap: i64 = 16
+    let max_x: i64 = std.num.max(margin, s.width - ED_CARD_W - margin)
+    let max_y: i64 = std.num.max(margin, s.height - ED_CARD_H - margin)
+    let mut_x: i64 = pt.x + gap
+    if mut_x > max_x { mut_x = pt.x - gap - ED_CARD_W }
+    let x: i64 = std.num.clamp(mut_x, margin, max_x)
+    let mut_y: i64 = pt.y + gap
+    if mut_y > max_y { mut_y = pt.y - gap - ED_CARD_H }
+    let y: i64 = std.num.clamp(mut_y, margin, max_y)
+    capture.Box { x0: x, y0: y, x1: x + ED_CARD_W, y1: y + ED_CARD_H }
+}
+
+fn eyedropper_pixel_coord(s: Editor, pt: edit.Point) -> (i64, i64) {
+    let max_w: i64 = if s.native_handle != 0u64 && s.snap_frame is .None {
+        s.native_px_w.to_i64()
+    } else if s.snap_frame is .Some(frame) {
+        frame.width.to_i64()
+    } else {
+        s.width * s.scale
+    }
+    let max_h: i64 = if s.native_handle != 0u64 && s.snap_frame is .None {
+        s.native_px_h.to_i64()
+    } else if s.snap_frame is .Some(frame) {
+        frame.height.to_i64()
+    } else {
+        s.height * s.scale
+    }
+    let px: i64 = std.num.clamp(pt.x * s.scale, 0i64, std.num.max(0i64, max_w - 1i64))
+    let py: i64 = std.num.clamp(pt.y * s.scale, 0i64, std.num.max(0i64, max_h - 1i64))
+    (px, py)
+}
+
+fn draw_eyedrop_grid(mut c: ui.canvas.Ctx, grid: edit.ColorGrid) {
+    if grid.side.to_i64() != ED_SIDE {
+        return
+    }
+    let idx: u64 = 0u64
+    let row: i64 = 0i64
+    while row < ED_SIDE {
+        let col: i64 = 0i64
+        while col < ED_SIDE {
+            let x0: i64 = col * ED_CELL
+            let y0: i64 = row * ED_CELL
+            let ink: ui.Color = ui.Color.srgb(24, 30, 42, 0.9)
+            if idx < grid.cells.len() && idx < grid.valid.len() && grid.valid[idx] {
+                let px: edit.RgbaColor = grid.cells[idx]
+                ink = ui.Color.srgb(px.r, px.g, px.b, 1.0)
+            }
+            fill(mut c, x0, y0, x0 + ED_CELL, y0 + ED_CELL, ink)
+            idx += 1u64
+            col += 1i64
+        }
+        row += 1i64
+    }
+    let grid_line = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(0, 0, 0, 0.16) }
+    for i in 1i64..ED_SIDE {
+        let p: i64 = i * ED_CELL
+        c.line(cpt(p, 0), cpt(p, ED_GRID), grid_line)
+        c.line(cpt(0, p), cpt(ED_GRID, p), grid_line)
+    }
+    let edge_dark = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.srgb(0, 0, 0, 0.55) }
+    let edge_light = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(255, 255, 255, 0.35) }
+    c.line(cpt(1, 1), cpt(ED_GRID - 1, 1), edge_dark)
+    c.line(cpt(1, ED_GRID - 1), cpt(ED_GRID - 1, ED_GRID - 1), edge_dark)
+    c.line(cpt(1, 1), cpt(1, ED_GRID - 1), edge_dark)
+    c.line(cpt(ED_GRID - 1, 1), cpt(ED_GRID - 1, ED_GRID - 1), edge_dark)
+    c.line(cpt(1, 1), cpt(ED_GRID - 1, 1), edge_light)
+    c.line(cpt(1, ED_GRID - 1), cpt(ED_GRID - 1, ED_GRID - 1), edge_light)
+    c.line(cpt(1, 1), cpt(1, ED_GRID - 1), edge_light)
+    c.line(cpt(ED_GRID - 1, 1), cpt(ED_GRID - 1, ED_GRID - 1), edge_light)
+    let cr: i64 = 3i64 * ED_CELL - 1i64
+    let cr2: i64 = 4i64 * ED_CELL + 1i64
+    let arm: i64 = 5i64
+    let rim_dark = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.srgb(0, 0, 0, 0.72), caps: ui.CAP_ROUND }
+    let rim_light = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.srgb(255, 255, 255, 0.98), caps: ui.CAP_ROUND }
+    reticle_seg(mut c, cr, cr, cr + arm, cr, rim_dark, rim_light)
+    reticle_seg(mut c, cr, cr, cr, cr + arm, rim_dark, rim_light)
+    reticle_seg(mut c, cr2, cr, cr2 - arm, cr, rim_dark, rim_light)
+    reticle_seg(mut c, cr2, cr, cr2, cr + arm, rim_dark, rim_light)
+    reticle_seg(mut c, cr, cr2, cr + arm, cr2, rim_dark, rim_light)
+    reticle_seg(mut c, cr, cr2, cr, cr2 - arm, rim_dark, rim_light)
+    reticle_seg(mut c, cr2, cr2, cr2 - arm, cr2, rim_dark, rim_light)
+    reticle_seg(mut c, cr2, cr2, cr2, cr2 - arm, rim_dark, rim_light)
+}
+
+fn reticle_seg(mut c: ui.canvas.Ctx, ax: i64, ay: i64, bx: i64, by: i64, dark: ui.canvas.StrokeStyle, light: ui.canvas.StrokeStyle) {
+    c.line(cpt(ax, ay), cpt(bx, by), dark)
+    c.line(cpt(ax, ay), cpt(bx, by), light)
+}
+
+fn eyedropper_hud(s: Editor, mut v: ui.View<Input>, pt: edit.Point, col: edit.RgbaColor, grid: edit.ColorGrid) {
+    let rect = eyedropper_hud_rect(s, pt)
+    let card_style = v.style(ui.Style {
+        overlay: true,
+        blocks_input: false,
+        radius: 10.0,
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(255, 255, 255, 0.18)),
+        bg: .Some(ui.Color.srgb(15, 20, 30, 0.9)),
+        shadow_blur: 16.0,
+        shadow_dy: 5.0,
+        shadow_alpha: 0.42,
+    })
+    let label: str = format_eyedropper(col, s.eyedropper_rgb_mode)
+    let swatch = ui.Color.srgb(col.r, col.g, col.b, 1.0)
+    let (px, py) = eyedropper_pixel_coord(s, pt)
+    let coord: str = "(${px}, ${py})"
+    let feedback: str = if s.picked_hex is .Some(picked) && picked == label { "已复制" } else { "点击复制" }
+    v.stack("eyedrop-hud", ui.Box { h: .Fill, pad: ui.Insets { left: rect.x0.to_f32(), top: rect.y0.to_f32() } }) { mut v =>
+        v.row("card", ui.Box {
+            style: card_style,
+            w: .Fixed { pt: ED_CARD_W.to_f32() },
+            h: .Fixed { pt: ED_CARD_H.to_f32() },
+            pad: ui.Insets.all(ED_PAD.to_f32()),
+            gap: ED_PAD.to_f32(),
+            align: .Center,
+        }) { mut v =>
+            v.canvas_static("grid", ui.Size { w: ED_GRID.to_f32(), h: ED_GRID.to_f32() }) { mut c =>
+                draw_eyedrop_grid(mut c, grid)
+            }
+            v.col("info", ui.Box {
+                w: .Fixed { pt: ED_INFO_W.to_f32() },
+                h: .Fixed { pt: ED_GRID.to_f32() },
+                gap: 5.0,
+                justify: .Center,
+            }) { mut v =>
+                v.row("value-row", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 20.0 } }) { mut v =>
+                    let dot_st = v.style(ui.Style {
+                        bg: .Some(swatch),
+                        corners: .Circle,
+                        border_w: 1.0,
+                        border: .Some(ui.Color.srgb(255, 255, 255, 0.85)),
+                        shadow_blur: 4.0,
+                        shadow_alpha: 0.3,
+                    })
+                    v.rect("swatch", ui.Box { style: dot_st, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } })
+                    let value_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 0.98)), font: ui.Font { size_pt: 12.5 } })
+                    v.text("value", label, value_st)
+                }
+                let coord_st = v.style(ui.Style { color: .Some(ui.Color.srgb(186, 198, 218, 0.9)), font: ui.Font { size_pt: 10.5 } })
+                v.text("coord", coord, coord_st)
+                let fb_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 214, 102, 0.95)), font: ui.Font { size_pt: 10.5 } })
+                v.text("feedback", feedback, fb_st)
+            }
+        }
+    }
+}
+
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
     if s.typing {
         v.key(.Escape, ui.Mods {}, .Discard)
@@ -736,6 +979,15 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
                         y + BAR_H + 8
                     } else { std.num.max(4i64, y - 32) }
                     tooltip_pill(mut v, tip_label, tx, ty, tw, 24, tip_font)
+                }
+            }
+            if s.tool == .Eyedropper && s.gesture == .Ignore && s.edit_mode == .None {
+                if s.eyedropper_pt is .Some(ed_pt) {
+                    if s.eyedropper_color is .Some(ed_col) {
+                        if s.eyedropper_grid is .Some(ed_grid) {
+                            eyedropper_hud(s, mut v, ed_pt, ed_col, ed_grid)
+                        }
+                    }
                 }
             }
         } else {
