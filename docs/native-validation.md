@@ -187,3 +187,16 @@
 - **M2 增强批核心（`5b4b829`）**：在 `pkg/edit/` 新增 `highlight.blood`（行区间并集一次压暗，插入 `脱敏 → 高亮并集 → 矢量/文字/放大镜` 三层渲染与命中顺序）、`loupe.blood`（单圆/双圆 2× 放大镜，局部缓冲防原位污染，源偏移压缩至 `Mark.group` 守住 64B Copy 结构体上限）与 `eyedropper.blood`（像素采样、`#RRGGBB` / `rgb(...)` 与局部网格），新增 10 项离线单测。
 - **M4 多屏核心（`ecde64c`）**：在 `pkg/capture/` 新增 `multiscreen.blood` 与 `multiscreen_tests.blood`，覆盖 AppKit 左下 ↔ 顶左虚拟画布双向换算（含负坐标左/下副屏）、指针屏优先排序、多屏窗口投影、混用 1×/2× 跨屏选区裁剪拼接与 32×32 网格欠绘制帧检测，新增 9 项离线单测。
 - **整合验证**：`scripts/verify.sh && scripts/check-hotkeys.sh` 全绿通过（**187** 项 Blood 测试全部通过、0 lint 告警、全部原生离线检查、应用打包临时签名与真实 Carbon 热键探针通过）。尚未接入 `pinshot/` 编辑器 UI 按钮、取色 HUD 及 `pkg/capture/screen.m` 多屏原生捕获。
+
+## 原生桌面 UI 精修、M2 增强批编辑器接线与单测扩充（2026-12-29）
+
+- **原生桌面 UI 精修（`pkg/desktop_ui/`）**：
+  - 重构 `PinshotSettingsController`：按分页自然高度平滑动画缩放窗口（保持左上角锚定）并同步窗口标题，改用 `NSSwitch` 分组行卡片与内缩分隔线；快捷键页升级高亮录制按钮与两列快捷键速查表；标注默认页改为 4 色圆形色板 + 线宽/字号/脱敏方式/脱敏强度 `NSSegmentedControl` 与一键恢复默认偏好；精修关于分页与独立关于窗口，复制版本信息后触发 `TOAST_VERSION_COPIED` 提示。
+  - 菜单栏托盘菜单使用 macOS 14+ 分组标题与 SF Symbols 整理层级，继续保持 `menuWillOpen:` 懒构建与纯 CoreGraphics `PinshotToastView`（无 `NSVisualEffectView` / Metal 层），守住常驻 Shell ~11–13 MiB 内存边界。
+  - 新增 `pinshot_ui_copy_text`（UTF-8 校验写入剪贴板）与 `TOAST_COLOR_COPIED` / `TOAST_VERSION_COPIED`，新增无头原生辅助测试 [pkg/desktop_ui/check_native_tests.m](../pkg/desktop_ui/check_native_tests.m) 纳入 `pkg/desktop_ui/check-native.sh` 离线门禁。
+- **M2 增强批编辑器接线（`pinshot/editor*.blood`）**：
+  - 工具栏扩展为 13 工具紧凑布局（452pt 宽，保持零全屏毛玻璃），接入聚光灯高亮（`H`，轻/中/强压暗）、放大镜（`G`，2×/3×/4×）与取色器（`I`，HEX/RGB 切换）；新增 3 个 18×18 矢量图标及 7×7 放大像素网格取色 HUD（98 三角形，稳低于 128 上限）；原生 `mmap` 截帧模式下按需仅经 `crop_rgba` 采样局部小块（≤196B，无整屏拷贝），点击通过 `desktop_ui.Native.copy_text` 复制色值并经 `show_toast` 提示。
+- **贴图窗口精修与核心单测扩充（`pkg/{pin,pinclip,hotkey,launch,capture}/`）**：
+  - 贴图右键菜单补齐 SF Symbols 图标与 `⌘0` 快捷键提示，面板新增 `⌘0`（重置缩放）、`⌘=`/`⌘+`/`⌘-`（键盘缩放）、`⌘W`（关闭）与 1pt 细边框对比，并过滤已关闭面板的陈旧右键事件。
+  - 新增 34 项离线 Blood 单测与无头 `desktop_ui` 原生辅助单测，覆盖增强工具/取色 HUD、剪贴板文本复制、偏好位域编解码、贴图快捷键与负坐标拖动、PNG 边界与损坏输入、KeySpec 与队列边界以及选区/窗口/边缘吸附。
+- **整合验证**：完整运行 `scripts/verify.sh` 全绿通过（**221** 项 Blood 测试全部通过、0 lint 告警、21 个 `desktop_ui` 导出符号与无头原生测试、所有 C/ObjC 离线检查、`Pinshot.app` 构建/plist/临时签名及 `--worker` 隔离验证全绿）。真机视觉效果（偏好设置窗动画、托盘分组菜单、取色 HUD 与贴图边框）仍待人工打开 `build/Pinshot.app` 实机目视验收。
