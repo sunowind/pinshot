@@ -37,7 +37,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
     }
     show_pins(hosts, 0)
     defer { show_pins(hosts, 1) }
-    let .Some(screen) = capture.capture_native() else {
+    let .Some(screens) = capture.capture_screens_native() else {
         let perm = desktop_ui.Native.has_screen_permission()
         if !shell.worker_mode { sync_tray(q, mut shell) }
         if perm == 0i32 {
@@ -47,12 +47,17 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         }
         return 7u8
     }
-    let handle = screen.handle
-    defer capture.release_native(handle)
+    let set_handle = screens.handle
+    defer capture.release_screens_native(set_handle)
+    if screens.displays.is_empty() {
+        show_toast(shell, desktop_ui.TOAST_CAPTURE_FAILED)
+        return 7u8
+    }
     if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_COPY {
-        let .Some(img) = capture.crop_native(handle, screen.pixel_width, screen.pixel_height,
-            screen.width.to_f64(), screen.height.to_f64(),
-            0.0, 0.0, screen.width.to_f64(), screen.height.to_f64()) else {
+        let primary = screens.displays[0u64]
+        let .Some(img) = capture.crop_native(primary.handle, primary.pixel_width, primary.pixel_height,
+            primary.width.to_f64(), primary.height.to_f64(),
+            0.0, 0.0, primary.width.to_f64(), primary.height.to_f64()) else {
             show_toast(shell, desktop_ui.TOAST_COPY_FAILED)
             return 7u8
         }
@@ -65,9 +70,10 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         return 7u8
     }
     if fullscreen && shell.prefs.fullscreen_action == desktop_ui.FULLSCREEN_SAVE {
-        let .Some(img) = capture.crop_native(handle, screen.pixel_width, screen.pixel_height,
-            screen.width.to_f64(), screen.height.to_f64(),
-            0.0, 0.0, screen.width.to_f64(), screen.height.to_f64()) else {
+        let primary = screens.displays[0u64]
+        let .Some(img) = capture.crop_native(primary.handle, primary.pixel_width, primary.pixel_height,
+            primary.width.to_f64(), primary.height.to_f64(),
+            0.0, 0.0, primary.width.to_f64(), primary.height.to_f64()) else {
             show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
             return 7u8
         }
@@ -95,7 +101,7 @@ fn capture_again(mut r: ui.app.Runner<u64, pin.Msg>, mut state: pin.State, mut q
         show_toast(shell, desktop_ui.TOAST_SAVE_FAILED)
         return 7u8
     }
-    let result = edit_screen_native_with_mode(move screen, fullscreen, mut q, mut shell)
+    let result = edit_screens_native_with_mode(move screens, fullscreen, mut q, mut shell)
     if move result is .Some(p) {
         let _ = pin.append_panel(mut state, move p)
         r.wake_now()

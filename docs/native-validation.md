@@ -200,3 +200,14 @@
   - 贴图右键菜单补齐 SF Symbols 图标与 `⌘0` 快捷键提示，面板新增 `⌘0`（重置缩放）、`⌘=`/`⌘+`/`⌘-`（键盘缩放）、`⌘W`（关闭）与 1pt 细边框对比，并过滤已关闭面板的陈旧右键事件。
   - 新增 34 项离线 Blood 单测与无头 `desktop_ui` 原生辅助单测，覆盖增强工具/取色 HUD、剪贴板文本复制、偏好位域编解码、贴图快捷键与负坐标拖动、PNG 边界与损坏输入、KeySpec 与队列边界以及选区/窗口/边缘吸附。
 - **整合验证**：完整运行 `scripts/verify.sh` 全绿通过（**221** 项 Blood 测试全部通过、0 lint 告警、21 个 `desktop_ui` 导出符号与无头原生测试、所有 C/ObjC 离线检查、`Pinshot.app` 构建/plist/临时签名及 `--worker` 隔离验证全绿）。真机视觉效果（偏好设置窗动画、托盘分组菜单、取色 HUD 与贴图边框）仍待人工打开 `build/Pinshot.app` 实机目视验收。
+
+## M4 多屏原生捕获桥接与编辑器多窗覆盖接线（2026-12-29）
+
+- **原生多屏捕获桥与跨屏零拷贝封装（`pkg/capture/{screen.m,screen.blood,package.blood}`、`scripts/check-screen.m`）**：
+  - `pkg/capture/screen.m` 新增 `PinshotScreenSet` 与 `pinshot_screens_{capture,free,status,count,display_handle,display_id}`、`pinshot_screen_is_underdrawn`（7 个新 FFI 符号已纳入 `pkg/capture/package.blood`）：枚举全部 1×/2× 显示器并按指针所在屏优先排序（未命中按曼哈顿距离最近），单次 `SCShareableContent` + 8 秒总预算串行 `SCScreenshotManager` 捕获，每屏光栅化至独立匿名 `mmap` 后立即释放 `CGImageRef`，命中 32×32 网格欠绘制时等待 40ms 重试 1 次，部分副屏失败保留已成功屏，单次 `CGWindowListCopyWindowInfo` 批量投影各屏可见窗口，退出时 `pinshot_screens_free` 一次性 `munmap` 归还全部屏缓冲。
+  - `pkg/capture/screen.blood` 新增 `NativeDisplay`、`NativeScreenSet`、`capture_screens_native`、`release_screens_native`、`display_at_virtual_point`、`output_scale_for_native_area`、`crop_screens_native` / `crop_screens_native_at_scale`（单屏直接走 `crop_native`，跨屏仅逐屏裁交集子块拼合，无整屏拷贝）及 `snap_{select,resize}_screens_native`。
+  - `scripts/check-screen.m` 新增离线检查：验证 `pinshot_screen_is_underdrawn`（空句柄、全透明、全黑、纯色平帧、边界极差 6/7 与正常卡片）、`PinshotScreenSet` 借用句柄/越界保护及双屏大尺寸匿名 `mmap` 经 `pinshot_screens_free` 批量释放后的 `phys_footprint` 回收。
+- **多屏编辑器布局、每屏独立覆盖窗与跨屏交互（`pinshot/{multiscreen,editor,editor_view,annotation,main}.blood`）**：
+  - 新增 `pinshot/multiscreen.blood` 与 6 组布局单测：实现覆盖窗路由、局部↔虚拟画布双向坐标投影、跨屏选区投影、不规则拼接死角空洞避让的工具栏/尺寸标签/取色 HUD 定位，以及跨屏与负 X/负 Y 副屏的 AppKit 贴图原点换算。
+  - `pinshot/main.blood`、`pinshot/editor.blood`、`pinshot/editor_view.blood` 与 `pinshot/annotation.blood` 全面接入多屏捕获集合：每屏独立 `FloatingPanel` 覆盖窗并零拷贝上传各自 `mmap` 外部纹理；跨屏选区按相交覆盖窗切片上传离屏合成预览（含跨屏文字）；未标注前按选区所在屏动态同步 1×/2× 缩放，保证 1×/2× 混用导出像素一致；取色器按光标所在屏仅裁 7×7 局部 patch；全屏快捷截屏默认仅作用于指针所在主屏；保存对话框弹出前统一下调全部覆盖窗层级；结束/取消/失败后经 `defer capture.release_screens_native` 立即释放全部屏幕 `mmap`。
+- **整合验证**：完整运行 `scripts/verify.sh` 全绿通过（**232** 项 Blood 测试全部通过、0 lint 告警、含欠绘制与多屏 `mmap` 释放验证的 `check-screen` 及全部原生离线检查、`Pinshot.app` 构建/plist/临时签名与 `--worker` 隔离验证全绿）。未覆盖项：真实多显示器（含 1×/2× 混用与负坐标副屏）的实体鼠标跨屏拖拽、全屏空间覆盖层级与 TCC 授权延续性仍待 P8 真机手工验收。

@@ -1,6 +1,6 @@
 # Pinshot 产品与开发计划
 
-2026-12-29 · 当前阶段 **P8（打包安装与日常试用验收）** · P5–P7 核心实现、M1–M3 功能迁移（含 M2 增强批 UI 接线）、原生桌面 UI 打磨与阶段 A+B 性能优化已完成 · M4 多屏捕获纯 Blood 核心已落地（待原生/UI 接线）· [实测记录](native-validation.md)
+2026-12-29 · 当前阶段 **P8（打包安装与日常试用验收）** · P5–P7 核心实现、M1–M4 功能迁移（含 M2 增强批与 M4 多屏捕获/多窗覆盖 UI 接线）、原生桌面 UI 打磨与阶段 A+B 性能优化均已完成 · [实测记录](native-validation.md)
 
 Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出重点，通常直接复制给别人，偶尔把图片钉在屏幕上作参考。目标是用一个可独立启动的 Pinshot.app 完成这些操作，减少后台资源占用，同时用真实项目评估 [Blood](https://github.com/anomalyco/blood) 的桌面开发体验。
 
@@ -54,12 +54,12 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | P4 技术调研 | Codex | [Blood 调研](archive/technical-research.md) 已记录工具链、平台能力和风险，[架构提案](archive/architecture.md) 已划分模块、接口与验证顺序 |
 | P5 工程与技术验证（已完成） | Codex、Pi | 锁定 Blood 0.0.26 与离线门禁，完成窗口焦点、内存前置实验、单屏捕获、文字/PNG 编解码及 Shell+Worker 原生验证 |
 | P6 首版并行实现（已完成） | Pi、Codex | 完成首版截图/贴图/剪贴板/热键/Tinycast 适配，并落地 M1 标注编辑、M2 优先批工具集、M3 智能吸附、偏好设置窗与双击选区复制 |
-| P7 集成与性能（已完成） | Codex、Pi | 落地阶段 A（去全屏毛玻璃、`mmap` 静帧零拷贝、ImageIO PNG、事件驱动唤醒）与阶段 B（常驻壳 ~11–13 MiB + 2 秒保活 Worker 分离），并完成原生偏好/菜单栏/关于页与贴图/编辑器 UI 精修；当前 221 项 Blood 自动测试、原生无头单测、离线门禁与 Tinycast 校验全绿 |
+| P7 集成与性能（已完成） | Codex、Pi | 落地阶段 A（去全屏毛玻璃、`mmap` 静帧零拷贝、ImageIO PNG、事件驱动唤醒）与阶段 B（常驻壳 ~11–13 MiB + 2 秒保活 Worker 分离），完成原生偏好/菜单栏/关于页、贴图/编辑器 UI 精修与 M4 多屏原生捕获/多窗覆盖接线；当前 232 项 Blood 自动测试、原生无头单测、离线门禁与 Tinycast 校验全绿 |
 | P8 打包与使用验收（进行中） | Codex、用户 | 已通过本机实测双击选区复制与 Worker/Shell 内存回收；待安装 `/Applications/Pinshot.app` 验证 TCC 签名延续、多屏/全屏及日常试用一周后决定是否替换 macshot |
 
 - 产品边界、优先级与端到端验收（归档）：[docs/archive/PRD.md](archive/PRD.md) · 分阶段功能迁移计划：[docs/migration-plan.md](migration-plan.md)
 
-以上设计文档及原型路径均相对 docs/。构建入口见 [README](../README.md)，协作规则见 [AGENTS](../AGENTS.md)。原型仅模拟交互；P5–P7 核心工程、M1–M3 功能迁移（含 M2 增强批聚光灯高亮/放大镜/取色器 UI 接线）、原生桌面 UI 打磨与性能瘦身已完成，M4 多屏捕获的纯算法核心及单测已落地、尚待接入原生桥与编辑器 UI；当前处于 P8 真机安装与日常试用验收阶段，实测数据与未覆盖项见 [原生验证记录](native-validation.md) 和 [分阶段功能迁移计划](migration-plan.md)。
+以上设计文档及原型路径均相对 docs/。构建入口见 [README](../README.md)，协作规则见 [AGENTS](../AGENTS.md)。原型仅模拟交互；P5–P7 核心工程、M1–M4 功能迁移（含 M2 增强批与 M4 多屏捕获/多窗覆盖 UI 接线）、原生桌面 UI 打磨与性能瘦身已全部完成；当前处于 P8 真机安装与日常试用验收阶段，实测数据与未覆盖项见 [原生验证记录](native-validation.md) 和 [分阶段功能迁移计划](migration-plan.md)。
 
 ## 4. 技术验证顺序
 

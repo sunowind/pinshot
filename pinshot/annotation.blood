@@ -113,6 +113,24 @@ fn raster(s: Editor) -> Option<pinclip.RgbaImage> needs { AnnotationNative } {
     raster_text(s.field.value, s.start_x, s.width, s.scale, s.style.font, s.style.ink)
 }
 
+fn commit_text_data(mut s: Editor) -> bool needs { AnnotationNative } {
+    if s.field.value.trim().is_empty() { end_text(mut s); return false }
+    let .Some(img) = raster(s) else { s.failed = true; return false }
+    let value = s.field.value.clone()
+    let font = s.style.font
+    if !edit.add_text_ink(mut s.history, s.start_x * s.scale, s.start_y * s.scale, s.style.ink, move img) {
+        s.failed = true
+        return false
+    }
+    let keep = s.history.tiles.len() - 1
+    while s.texts.len() > keep {
+        let _ = s.texts.pop() catch { std.NotFound {} => break }
+    }
+    s.texts.push(TextMeta { value, font })
+    end_text(mut s)
+    true
+}
+
 fn commit_text(mut s: Editor, mut sh: ui.Window) -> bool needs { AnnotationNative, ui.WindowHost } {
     if s.field.value.trim().is_empty() { end_text(mut s); return false }
     let .Some(img) = raster(s) else { s.failed = true; return false }

@@ -48,6 +48,18 @@ fn bar(s: Editor, b: capture.Box) -> (i64, i64) {
     (x, y)
 }
 
+fn toolbar_virtual_origin(s: Editor, b: capture.Box) -> (i64, i64) {
+    if s.layout is .Some(layout) {
+        if toolbar_placement(layout, b, BAR_W, BAR_H) is .Some(pl) {
+            if pl.overlay_index < layout.overlays.len() {
+                let ov = layout.overlays[pl.overlay_index]
+                return (ov.virtual_box.x0 + pl.x, ov.virtual_box.y0 + pl.y)
+            }
+        }
+    }
+    bar(s, b)
+}
+
 fn tool_at_col(col: i64) -> Action {
     match col {
         0 => .Select
@@ -122,7 +134,7 @@ fn action_w(action: Action) -> i64 {
 }
 
 fn action_bounds(s: Editor, b: capture.Box, action: Action) -> Option<(i64, i64, i64, i64)> {
-    let (bx, by) = bar(s, b)
+    let (bx, by) = toolbar_virtual_origin(s, b)
     let ox = bx + TOOLBAR_PAD
     let oy = by + TOOLBAR_PAD
     let col = tool_col_of(action)
@@ -166,26 +178,46 @@ fn border(mut c: ui.canvas.Ctx, b: capture.Box, t: i64, ink: ui.Color) {
     fill(mut c, std.num.max(b.x1 - t, b.x0), b.y0 + t, b.x1, b.y1 - t, ink)
 }
 
-fn mask(s: Editor, mut c: ui.canvas.Ctx, b: capture.Box) {
+fn mask_in_bounds(width: i64, height: i64, b: capture.Box) -> capture.Box {
+    capture.Box {
+        x0: std.num.clamp(b.x0, 0i64, width)
+        y0: std.num.clamp(b.y0, 0i64, height)
+        x1: std.num.clamp(b.x1, 0i64, width)
+        y1: std.num.clamp(b.y1, 0i64, height)
+    }
+}
+
+fn mask_overlay(width: i64, height: i64, mut c: ui.canvas.Ctx, lb: capture.Box) {
     let dark = ui.Color.srgb(10, 15, 28, 0.58)
-    fill(mut c, 0, 0, s.width, b.y0, dark)
-    fill(mut c, 0, b.y1, s.width, s.height, dark)
-    fill(mut c, 0, b.y0, b.x0, b.y1, dark)
-    fill(mut c, b.x1, b.y0, s.width, b.y1, dark)
+    let vis = mask_in_bounds(width, height, lb)
+    if vis.x0 >= vis.x1 || vis.y0 >= vis.y1 {
+        fill(mut c, 0, 0, width, height, dark)
+        return
+    }
+    fill(mut c, 0, 0, width, vis.y0, dark)
+    fill(mut c, 0, vis.y1, width, height, dark)
+    fill(mut c, 0, vis.y0, vis.x0, vis.y1, dark)
+    fill(mut c, vis.x1, vis.y0, width, vis.y1, dark)
     let blue = ui.Color.srgb(25, 123, 255, 1.0)
-    border(mut c, b, 1, blue)
-    let xs: Vec<i64> = [b.x0, (b.x0 + b.x1) / 2, b.x1]
-    let ys: Vec<i64> = [b.y0, (b.y0 + b.y1) / 2, b.y1]
+    border(mut c, lb, 1, blue)
+    let xs: Vec<i64> = [lb.x0, (lb.x0 + lb.x1) / 2, lb.x1]
+    let ys: Vec<i64> = [lb.y0, (lb.y0 + lb.y1) / 2, lb.y1]
     for i in 0..3u64 {
         for j in 0..3u64 {
             if i != 1 || j != 1 {
                 let x = xs[i]
                 let y = ys[j]
-                fill(mut c, x - 4, y - 4, x + 4, y + 4, blue)
-                fill(mut c, x - 3, y - 3, x + 3, y + 3, ui.Color.srgb(255, 255, 255, 1.0))
+                if x >= -4 && x <= width + 4 && y >= -4 && y <= height + 4 {
+                    fill(mut c, x - 4, y - 4, x + 4, y + 4, blue)
+                    fill(mut c, x - 3, y - 3, x + 3, y + 3, ui.Color.srgb(255, 255, 255, 1.0))
+                }
             }
         }
     }
+}
+
+fn mask(s: Editor, mut c: ui.canvas.Ctx, b: capture.Box) {
+    mask_overlay(s.width, s.height, mut c, b)
 }
 
 fn handle_disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
@@ -379,7 +411,16 @@ fn draw_mark(mut c: ui.canvas.Ctx, m: edit.Mark, scale: i64, ink: ui.Color) {
     }
 }
 
-fn draw_freeform_draft(s: Editor, mut c: ui.canvas.Ctx) {
+fn shift_mark(m: edit.Mark, dx_px: i64, dy_px: i64) -> edit.Mark {
+    let shifted = m
+    shifted.x0 = m.x0 + dx_px
+    shifted.y0 = m.y0 + dy_px
+    shifted.x1 = m.x1 + dx_px
+    shifted.y1 = m.y1 + dy_px
+    shifted
+}
+
+fn draw_freeform_draft_offset(s: Editor, mut c: ui.canvas.Ctx, ox: i64, oy: i64) {
     if s.free_pts.is_empty() { return }
     let (r, g, b) = edit.rgb(s.style.ink)
     let alpha: f32 = if s.tool == .Marker { 0.35 } else { 1.0 }
@@ -387,7 +428,7 @@ fn draw_freeform_draft(s: Editor, mut c: ui.canvas.Ctx) {
     let st = ui.canvas.StrokeStyle { width, ink: ui.Color.srgb(r, g, b, alpha) }
     if s.free_pts.len() == 1 {
         let p = s.free_pts[0]
-        c.line(ui.canvas.Pt { x: p.x.to_f32(), y: p.y.to_f32() }, ui.canvas.Pt { x: (p.x + 1).to_f32(), y: p.y.to_f32() }, st)
+        c.line(ui.canvas.Pt { x: (p.x - ox).to_f32(), y: (p.y - oy).to_f32() }, ui.canvas.Pt { x: (p.x - ox + 1).to_f32(), y: (p.y - oy).to_f32() }, st)
         return
     }
     let step: u64 = if s.free_pts.len() > 80 { s.free_pts.len() / 80 } else { 1 }
@@ -395,9 +436,13 @@ fn draw_freeform_draft(s: Editor, mut c: ui.canvas.Ctx) {
     while i + step < s.free_pts.len() {
         let a = s.free_pts[i]
         let b_pt = s.free_pts[i + step]
-        c.line(ui.canvas.Pt { x: a.x.to_f32(), y: a.y.to_f32() }, ui.canvas.Pt { x: b_pt.x.to_f32(), y: b_pt.y.to_f32() }, st)
+        c.line(ui.canvas.Pt { x: (a.x - ox).to_f32(), y: (a.y - oy).to_f32() }, ui.canvas.Pt { x: (b_pt.x - ox).to_f32(), y: (b_pt.y - oy).to_f32() }, st)
         i += step
     }
+}
+
+fn draw_freeform_draft(s: Editor, mut c: ui.canvas.Ctx) {
+    draw_freeform_draft_offset(s, mut c, 0i64, 0i64)
 }
 
 fn color(ink: edit.Ink) -> ui.Color {
@@ -417,19 +462,23 @@ fn level_label(level: u32) -> str {
     match level { 0 => "轻", 2 => "强", _ => "中" }
 }
 
-fn text_entry(s: Editor, mut v: ui.View<Input>) {
-    let x = std.num.min(s.start_x, s.width - 150)
-    let y = std.num.min(s.start_y, s.height - 48)
+fn text_entry_at(s: Editor, mut v: ui.View<Input>, local_x: i64, local_y: i64, max_w: i64, max_h: i64) {
+    let x = std.num.clamp(local_x, 0i64, std.num.max(0i64, max_w - 150))
+    let y = std.num.clamp(local_y, 0i64, std.num.max(0i64, max_h - 48))
     let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 34, 48, 0.96)),
         color: .Some(color(s.style.ink)), radius: 5.0 })
     v.stack("entry", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut v =>
         v.text_field("text", "标注文字", s.field, ui.FieldSpec {
-            w: .Fixed { pt: std.num.min(350i64, s.width - x).to_f32() }
+            w: .Fixed { pt: std.num.min(350i64, std.num.max(120i64, max_w - x)).to_f32() }
             h: .Fixed { pt: 42.0 }
             font: .Some(ui.Font { size_pt: font_size(s.style).to_f32() })
             style
         }, |move ch| .Edit(move ch))
     }
+}
+
+fn text_entry(s: Editor, mut v: ui.View<Input>) {
+    text_entry_at(s, mut v, s.start_x, s.start_y, s.width, s.height)
 }
 
 fn text_preview(s: Editor, mut v: ui.View<Input>, b: capture.Box, m: edit.Mark, index: u64, live: bool) {
@@ -747,6 +796,24 @@ fn eyedropper_hud_rect(s: Editor, pt: edit.Point) -> capture.Box {
 }
 
 fn eyedropper_pixel_coord(s: Editor, pt: edit.Point) -> (i64, i64) {
+    if s.screens is .Some(set) {
+        if capture.display_at_virtual_point(set, pt.x, pt.y) is .Some(idx) {
+            let disp = set.displays[idx]
+            let info = capture.native_display_info(disp)
+            let box = capture.display_virtual_box(set.canvas, info)
+            let lx = pt.x - box.x0
+            let ly = pt.y - box.y0
+            let w = disp.pixel_width.to_i64()
+            let h = disp.pixel_height.to_i64()
+            if w > 0i64 && h > 0i64 && disp.width > 0i64 {
+                let k = w / disp.width
+                return (
+                    std.num.clamp(lx * k, 0i64, w - 1i64),
+                    std.num.clamp(ly * k, 0i64, h - 1i64),
+                )
+            }
+        }
+    }
     let max_w: i64 = if s.native_handle != 0u64 && s.snap_frame is .None {
         s.native_px_w.to_i64()
     } else if s.snap_frame is .Some(frame) {
@@ -824,8 +891,7 @@ fn reticle_seg(mut c: ui.canvas.Ctx, ax: i64, ay: i64, bx: i64, by: i64, dark: u
     c.line(cpt(ax, ay), cpt(bx, by), light)
 }
 
-fn eyedropper_hud(s: Editor, mut v: ui.View<Input>, pt: edit.Point, col: edit.RgbaColor, grid: edit.ColorGrid) {
-    let rect = eyedropper_hud_rect(s, pt)
+fn eyedropper_hud_at(s: Editor, mut v: ui.View<Input>, rect: capture.Box, pt: edit.Point, col: edit.RgbaColor, grid: edit.ColorGrid) {
     let card_style = v.style(ui.Style {
         overlay: true,
         blocks_input: false,
@@ -880,6 +946,10 @@ fn eyedropper_hud(s: Editor, mut v: ui.View<Input>, pt: edit.Point, col: edit.Rg
             }
         }
     }
+}
+
+fn eyedropper_hud(s: Editor, mut v: ui.View<Input>, pt: edit.Point, col: edit.RgbaColor, grid: edit.ColorGrid) {
+    eyedropper_hud_at(s, mut v, eyedropper_hud_rect(s, pt), pt, col, grid)
 }
 
 fn editor_draw(s: Editor, mut v: ui.View<Input>) {
@@ -1030,4 +1100,229 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
             _ => .Pass
         }
     }
+}
+
+fn find_overlay_preview(s: Editor, window_id: u64, b: capture.Box) -> Option<OverlayPreview> {
+    if s.edit_mode != .None { return .None }
+    for item in s.overlay_previews {
+        if item.window_id == window_id && item.area == b && item.rev == s.rev {
+            return .Some(item)
+        }
+    }
+    .None
+}
+
+fn editor_draw_overlay(layout: MultiScreenLayout, ov: DisplayOverlay, s: Editor, mut v: ui.View<Input>) {
+    if s.typing {
+        v.key(.Escape, ui.Mods {}, .Discard)
+        v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Run { action: .Save })
+        v.key(.Enter, ui.Mods {}, .Confirm)
+    } else {
+        shortcuts(mut v)
+        if s.area.is_none() {
+            v.key(.Tab, ui.Mods {}, .CycleSnap)
+        }
+    }
+    let sw = ov.info.width
+    let sh = ov.info.height
+    let ox = ov.virtual_box.x0
+    let oy = ov.virtual_box.y0
+    let size = ui.Size { w: sw.to_f32(), h: sh.to_f32() }
+    let dark = ui.Color.srgb(24, 30, 44, 0.96)
+    let bg_img = if ov.display_index < s.overlay_images.len() {
+        s.overlay_images[ov.display_index]
+    } else {
+        ui.ImageId.none()
+    }
+    v.stack("editor", ui.Box { h: .Fill }) { mut v =>
+        v.image("frame", size, bg_img)
+        if selection(s) is .Some(b) {
+            let (lx0, ly0) = virtual_to_window_local(ov, b.x0, b.y0)
+            let (lx1, ly1) = virtual_to_window_local(ov, b.x1, b.y1)
+            let lb = capture.Box { x0: lx0, y0: ly0, x1: lx1, y1: ly1 }
+            let proj = project_box_to_overlay(ov, b)
+            if proj is .Some(vis) {
+                let clip = ui.Rect.new(vis.x0.to_f32(), vis.y0.to_f32(), (vis.x1 - vis.x0).to_f32(), (vis.y1 - vis.y0).to_f32())
+                let use_composed = false
+                if find_overlay_preview(s, ov.window_id, b) is .Some(pt) {
+                    use_composed = true
+                    v.stack("composed-wrap", ui.Box { h: .Fill, pad: ui.Insets { left: pt.local_box.x0.to_f32(), top: pt.local_box.y0.to_f32() } }) { mut v =>
+                        v.image("composed", ui.Size { w: (pt.local_box.x1 - pt.local_box.x0).to_f32(), h: (pt.local_box.y1 - pt.local_box.y0).to_f32() }, pt.id)
+                    }
+                }
+                if !use_composed {
+                    let dx_px = -ox * s.scale
+                    let dy_px = -oy * s.scale
+                    let start: u64 = 0
+                    while start < s.history.marks.len() {
+                        let (m0, _) = display_mark(s, start)
+                        if m0.tile.is_some() {
+                            let sm = shift_mark(m0, dx_px, dy_px)
+                            let mb = edit.mark_bounds(sm)
+                            v.canvas_static("text-box-$start", size) { mut c =>
+                                c.set_clip(clip)
+                                border(mut c, capture.Box { x0: mb.x0 / s.scale, y0: mb.y0 / s.scale, x1: mb.x1 / s.scale, y1: mb.y1 / s.scale }, 1, color(sm.ink))
+                            }
+                            start += 1
+                            continue
+                        }
+                        let end = start + 1
+                        while end < std.num.min(start + 12, s.history.marks.len()) && s.history.marks[end].tile.is_none() {
+                            end += 1
+                        }
+                        v.canvas_static("marks-$start", size) { mut c =>
+                            c.set_clip(clip)
+                            for i in start..end {
+                                let (m, _) = display_mark(s, i)
+                                draw_mark(mut c, shift_mark(m, dx_px, dy_px), s.scale, color(m.ink))
+                            }
+                        }
+                        start = end
+                    }
+                }
+                if selected_mark(s) is .Some(sel) {
+                    let dx_px = -ox * s.scale
+                    let dy_px = -oy * s.scale
+                    v.canvas_static("selected-mark", size) { mut c =>
+                        c.set_clip(clip)
+                        draw_selection_overlay(mut c, shift_mark(sel, dx_px, dy_px), s.scale)
+                    }
+                }
+            }
+            v.canvas_static("selection", size) { mut c =>
+                if s.gesture == .Draw {
+                    if proj is .Some(vis) {
+                        let clip = ui.Rect.new(vis.x0.to_f32(), vis.y0.to_f32(), (vis.x1 - vis.x0).to_f32(), (vis.y1 - vis.y0).to_f32())
+                        c.set_clip(clip)
+                        if is_freeform_tool(s.tool) {
+                            draw_freeform_draft_offset(s, mut c, ox, oy)
+                        } else if s.draft is .Some(d) {
+                            let dm = shift_mark(mark(s, d), -ox * s.scale, -oy * s.scale)
+                            draw_mark(mut c, dm, s.scale, color(s.style.ink))
+                        }
+                        c.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+                    }
+                }
+                mask_overlay(sw, sh, mut c, lb)
+            }
+            if toolbar_placement(layout, b, BAR_W, BAR_H) is .Some(tb) {
+                if s.show_size {
+                    if size_chip_placement(layout, b, tb, BAR_H, 100) is .Some(sc) {
+                        if sc.window_id == ov.window_id {
+                            chip(mut v, "size", "${b.x1 - b.x0} × ${b.y1 - b.y0}", sc.x, sc.y, 100, 24, dark)
+                        }
+                    }
+                }
+                if s.typing {
+                    if tb.window_id == ov.window_id {
+                        chip(mut v, "confirm", "回车确认文字  ·  Esc 放弃文字", tb.x, tb.y, 220, BTN_H, dark)
+                    }
+                    if nearest_overlay_index_for_virtual_point(layout, s.start_x, s.start_y) == .Some(ov.display_index) {
+                        let (tx, ty) = virtual_to_window_local(ov, s.start_x, s.start_y)
+                        text_entry_at(s, mut v, tx, ty, sw, sh)
+                    }
+                } else if s.gesture == .Ignore && s.edit_mode == .None && tb.window_id == ov.window_id {
+                    draw_toolbar(s, mut v, tb.x, tb.y)
+                    if s.hovered is .Some(hover_action) {
+                        let tip_label = tooltip_label(s, hover_action)
+                        let tip_font = ui.Font { size_pt: 11.0 }
+                        let measured = v.measure_text(tip_label, tip_font)
+                        let tw = std.num.max(56i64, (measured + 22.0).to_i64())
+                        let anchor_cx = if action_bounds(s, b, hover_action) is .Some((bx, _, bw, _)) {
+                            (bx - ox) + bw / 2
+                        } else {
+                            tb.x + BAR_W / 2
+                        }
+                        let tx = std.num.clamp(anchor_cx - tw / 2, 4i64, std.num.max(4i64, sw - tw - 4))
+                        let ty = if tb.y + BAR_H + 8 + 24 <= sh {
+                            tb.y + BAR_H + 8
+                        } else { std.num.max(4i64, tb.y - 32) }
+                        tooltip_pill(mut v, tip_label, tx, ty, tw, 24, tip_font)
+                    }
+                }
+            }
+            if s.tool == .Eyedropper && s.gesture == .Ignore && s.edit_mode == .None {
+                if s.eyedropper_pt is .Some(ed_pt) {
+                    if s.eyedropper_color is .Some(ed_col) {
+                        if s.eyedropper_grid is .Some(ed_grid) {
+                            if eyedropper_hud_placement(layout, ed_pt.x, ed_pt.y, ED_CARD_W, ED_CARD_H) is .Some(hp) {
+                                if hp.window_id == ov.window_id {
+                                    let rect = capture.Box { x0: hp.x, y0: hp.y, x1: hp.x + ED_CARD_W, y1: hp.y + ED_CARD_H }
+                                    eyedropper_hud_at(s, mut v, rect, ed_pt, ed_col, ed_grid)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if s.hover_box is .Some(hb) {
+                if project_box_to_overlay(ov, hb) is .Some(lhb) {
+                    v.canvas_static("snap-hover", size) { mut c =>
+                        fill(mut c, lhb.x0, lhb.y0, lhb.x1, lhb.y1, ui.Color.srgb(56, 189, 248, 0.16))
+                        border(mut c, lhb, 2, ui.Color.srgb(56, 189, 248, 0.95))
+                    }
+                    let ly = if lhb.y0 >= 32 { lhb.y0 - 28 } else { lhb.y0 + 8 }
+                    chip(mut v, "snap-size", "${hb.x1 - hb.x0} × ${hb.y1 - hb.y0}", std.num.min(lhb.x0, sw - 100), ly, 100, 24, dark)
+                }
+                if ov.display_index == layout.primary_index {
+                    hint_bar(mut v, sw, "点击吸附窗口 · 拖动框选 · Tab 切换 · Esc 取消", 308)
+                }
+            } else if ov.display_index == layout.primary_index {
+                if s.snap_mode == .Off && !s.windows.is_empty() {
+                    hint_bar(mut v, sw, "自由框选（窗口吸附已关 · Tab 开启）· Esc 取消", 324)
+                } else {
+                    hint_bar(mut v, sw, "拖动框选区域 · Esc 取消", 208)
+                }
+            }
+        }
+        if s.failed && ov.display_index == layout.primary_index {
+            chip(mut v, "error", if s.typing { "文字绘制失败，请缩短或重试" } else { "导出失败，请重试" }, (sw - 184) / 2, 64, 184, 32, dark)
+        }
+    }
+    if s.typing { return }
+    let win_id = ov.window_id
+    v.on_input { move e =>
+        let lx = e.x.to_i64()
+        let ly = e.y.to_i64()
+        let (x, y) = match window_local_to_virtual(layout, win_id, lx, ly) {
+            .Some(pt) => pt,
+            .None => (lx + ox, ly + oy),
+        }
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(.Down { x, y, shift: e.mods.shift, opt: e.mods.opt, clicks })
+            .Move => {
+                if s.gesture != .Ignore || s.edit_mode != .None || s.area.is_some() {
+                    .Send(.Move { x, y, shift: e.mods.shift, opt: e.mods.opt })
+                } else if !s.windows.is_empty() {
+                    .Send(.Hover { x, y })
+                } else {
+                    .Pass
+                }
+            }
+            .Up { button: .Left } => .Send(.Up { x, y, shift: e.mods.shift, opt: e.mods.opt })
+            .Mods => .Send(.Mods { shift: e.mods.shift, opt: e.mods.opt })
+            .Cancel => .Send(.Blur)
+            .Blur => {
+                if s.gesture != .Ignore || s.edit_mode != .None {
+                    .Pass
+                } else {
+                    .Send(.Blur)
+                }
+            }
+            .Key { key: .Space, .. } => .Send(.Space { held: true })
+            .KeyUp { key: .Space } => .Send(.Space { held: false })
+            _ => .Pass
+        }
+    }
+}
+
+fn editor_draw_window(window_id: u64, s: Editor, mut v: ui.View<Input>) {
+    if s.layout is .Some(layout) {
+        if overlay_for_window(layout, window_id) is .Some(ov) {
+            editor_draw_overlay(layout, ov, s, mut v)
+            return
+        }
+    }
+    editor_draw(s, mut v)
 }

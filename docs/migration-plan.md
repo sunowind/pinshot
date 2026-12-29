@@ -1,6 +1,6 @@
 # Pinshot 分阶段功能迁移计划（M0–M5）
 
-2026-12-29 · 已定稿 · **首期（M1–M3）+ M2 增强批 UI 接线 + 原生桌面 UI 精修 + 性能瘦身（阶段 A/B）已完成；M4 多屏纯 Blood 核心已落地（待 UI/原生接线）** · 待进入 P8 日常试用，M5 按实际使用频率决定
+2026-12-29 · 已定稿 · **M1–M4 全部核心与原生/UI 接线 + 原生桌面 UI 精修 + 性能瘦身（阶段 A/B）已完成** · 待进入 P8 日常试用，M5 按实际使用频率决定
 
 在保持 Pinshot 轻量、低常驻占用与高可测性的前提下，以洁净室方式借鉴成熟 macOS 截图工具的交互设计、架构分层与纯算法逻辑，以 Blood 为主分阶段补齐标注编辑、高频工具与智能选区能力。
 
@@ -31,7 +31,7 @@
 | 系统集成与 UI 打磨 | 已完成 | `/Applications` 安装脚本、标签页偏好设置窗、矢量图标工具栏与双击选区复制关闭（`ddb2fcf`、`557ce56`、`d2d6481`、`3f6c80b`） |
 | 性能与内存优化（阶段 A + B） | 已完成 | 去全屏毛玻璃、`mmap` 零拷贝、ImageIO PNG、事件驱动唤醒、常驻壳（~11–13 MiB）+ 2 秒保活 Worker 分离（`9d952f4`、`382f3f1`、`3f6c80b`） |
 | M2（增强批）高亮 / 放大镜 / 取色器 | 已完成 | `pkg/edit/{highlight,loupe,eyedropper}.blood` 核心算法（`5b4b829`）与 `pinshot/editor*.blood` 13 工具栏、矢量图标、7×7 取色 HUD、`copy_text` 剪贴板写入及 Toast 反馈全部接线完成 |
-| M4 多屏捕获与跨屏选区 | 纯 Blood 核心已完成（待原生/UI 接线） | `pkg/capture/multiscreen.blood`（虚拟画布负坐标换算、指针屏优先、窗口投影、1×/2× 混用跨屏裁剪与欠绘制检测，9 项单测；`ecde64c`），待接入 `screen.m` 多屏枚举捕获与 `editor.blood` 多窗覆盖 |
+| M4 多屏捕获与跨屏选区 | 已完成 | `pkg/capture/{multiscreen,screen}.blood`、`pkg/capture/screen.m` 多屏串行捕获/欠绘制重试/批量 `mmap` 回收与零整屏拷贝跨屏裁剪，`pinshot/{multiscreen,editor*,main}.blood` 每屏独立覆盖窗、跨屏选区/标注/取色/工具栏空洞避让与负坐标贴图原点全部接线完成 |
 | M5 滚动长截图 & 快速 OCR | 可选待定 | 按实际使用频率决定是否启动 |
 
 ---
@@ -90,9 +90,9 @@
 - **要点**：聚光灯高亮（`H`）采用全高亮并集一次压暗（轻/中/强可调）；放大镜（`G`）支持 2×/3×/4× 局部放大与二次编辑；取色器（`I`）离线直接采样静帧、真机按需仅裁 7×7 局部 patch（无全屏复制），通过 7×7 放大网格 HUD 展示 `#RRGGBB` / `rgb(...)` 并在点击后写入剪贴板并弹出 Toast 提示。
 
 #### M4：多屏捕获与跨屏选区（中度桥接）
-- **状态**：纯 Blood 核心已完成（待原生捕获与 UI 接线）
-- **落位**：`pkg/capture/screen.m`、`pkg/capture/multiscreen.blood`、`pinshot/editor.blood`。
-- **要点**：指针所在屏优先的串行多屏 `SCScreenshotManager` 捕获 + 欠绘制检测与回退；AppKit 左下与顶左多屏负坐标/混用 1×/2× 缩放换算；每屏独立覆盖窗；结束/取消/失败后立即释放全部整屏缓冲；更新 `docs/native-validation.md` 记录真机多屏/全屏验收项。虚拟画布换算、窗口投影、跨屏裁剪与欠绘制检测核心及 9 项单测已完成，待接入 `screen.m` 多屏枚举捕获与编辑器多窗覆盖。
+- **状态**：已完成
+- **落位**：`pkg/capture/screen.m`、`pkg/capture/{multiscreen,screen}.blood`、`pinshot/{multiscreen,editor,editor_view,annotation,main}.blood`。
+- **要点**：指针所在屏优先的串行多屏 `SCScreenshotManager` 捕获 + 32×32 网格欠绘制检测与 40ms 重试回退；AppKit 左下与顶左多屏负坐标/混用 1×/2× 缩放换算与 1×/2× 动态标注缩放同步；每屏独立覆盖窗与独立零拷贝外部纹理上传；不规则多屏拼接空洞避让的工具栏/尺寸标签/取色 HUD 定位；结束/取消/失败后经 `pinshot_screens_free` 立即 `munmap` 释放全部整屏缓冲；真机多屏与全屏空间目视验收项已登记于 `docs/native-validation.md`。
 
 #### M5（可选扩展，按需启用）：纯算法长截图拼接 & 薄封装快速 OCR
 - **滚动拼接**：`pkg/scroll/` 纯 Blood 实现忽略固定顶栏/底栏/侧栏的位移匹配与增量拼接（上限 30,000px，像素级离线单测），外层仅补极薄截帧驱动。

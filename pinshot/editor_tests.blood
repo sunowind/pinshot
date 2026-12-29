@@ -153,11 +153,15 @@ test "toolbar stays on canvas and releasing outside cancels a button press" {
 
 test "1x display preserves reverse horizontal arrows, undo and original pin position" {
     provide { ui.desktop.Host.Memory } {
-        let screen = capture.Screen {
-            frame: pinclip.RgbaImage { width: 800, height: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 85) }
-            x: -800, y: -100, width: 800, height: 600
+        let frame = pinclip.RgbaImage { width: 800, height: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 85) }
+        let d0 = capture.NativeDisplay {
+            display_id: 1u32, handle: 0u64, pixel_width: 800u32, pixel_height: 600u32,
+            x: -800i64, y: -100i64, width: 800i64, height: 600i64,
         }
-        let .Some(s) = screen_editor_dims(screen.frame.width, screen.frame.height, screen.x, screen.y, screen.width, screen.height, screen.windows.view_of()) else { assert false; return }
+        let .Some(canvas) = capture.virtual_canvas([capture.native_display_info(d0)]) else { assert false; return }
+        let set = capture.NativeScreenSet { handle: 0u64, canvas, displays: [move d0], windows: [] }
+        let .Some(s) = screens_editor_state(move set, false) else { assert false; return }
+        s.screens = .None
         assert s.scale == 1 && s.width == 800 && s.height == 600
         let w = ui.Scene.open<Input>(128, 800.0, 600.0)
         let sh = ui.FakeShell {}
@@ -175,7 +179,7 @@ test "1x display preserves reverse horizontal arrows, undo and original pin posi
         assert s.history.marks.is_empty()
         act(mut s, .Redo)
         act(mut s, .Pin)
-        let result = finish(screen.frame, s, -800.0, -100.0)?
+        let result = finish(frame, s, -800.0, -100.0)?
         let .Some(p) = move result else { assert false; return }
         assert p.scale == 1.0 && p.origin_x == -500.0 && p.origin_y == -90.0
         assert p.px_w == 490 && p.px_h == 340
@@ -191,8 +195,13 @@ test "1x display preserves reverse horizontal arrows, undo and original pin posi
 }
 
 test "screen geometry rejects mismatched backing and arrow drafts stop at the selection" {
-    let screen = capture.Screen { frame: frame_for_test(), width: 720, height: 430, x: 0, y: 0 }
-    assert screen_editor_dims(screen.frame.width, screen.frame.height, screen.x, screen.y, screen.width, screen.height, screen.windows.view_of()).is_none()
+    let bad = capture.NativeDisplay {
+        display_id: 1u32, handle: 0u64, pixel_width: 1440u32, pixel_height: 880u32,
+        x: 0i64, y: 0i64, width: 720i64, height: 430i64,
+    }
+    let bad_canvas = capture.VirtualCanvas { min_x: 0, max_x: 720, min_y: 0, max_y: 430, width: 720, height: 430 }
+    let bad_set = capture.NativeScreenSet { handle: 0u64, canvas: bad_canvas, displays: [move bad], windows: [] }
+    assert screens_editor_state(move bad_set, false).is_none()
     let s = editor()
     s.area = .Some(capture.Box { x0: 40, y0: 40, x1: 280, y1: 200 })
     act(mut s, .Arrow)
@@ -1041,4 +1050,71 @@ test "eyedropper flush copies pending color text via desktop_ui" {
         assert desktop_ui.MemoryCtrl.copy_text_count() == 1u64
         assert flush_pending_copy_text(mut s).is_none()
     }
+}
+
+test "multiscreen editor syncs 1x/2x scale, renders per-display overlays and routes toolbar hits" {
+    let primary = capture.NativeDisplay {
+        display_id: 1u32, handle: 0u64, pixel_width: 2880u32, pixel_height: 1800u32,
+        x: 0i64, y: 0i64, width: 1440i64, height: 900i64,
+    }
+    let left_1x = capture.NativeDisplay {
+        display_id: 2u32, handle: 0u64, pixel_width: 1920u32, pixel_height: 1080u32,
+        x: -1920i64, y: 0i64, width: 1920i64, height: 1080i64,
+    }
+    let infos = [capture.native_display_info(primary), capture.native_display_info(left_1x)]
+    let .Some(canvas) = capture.virtual_canvas(infos) else { assert false; return }
+    let set = capture.NativeScreenSet { handle: 0u64, canvas, displays: [move primary, move left_1x], windows: [] }
+    let .Some(s) = screens_editor_state(move set, false) else { assert false; return }
+    assert s.width == 3360 && s.height == 1080 && s.scale == 2
+    let .Some(layout) = s.layout else { assert false; return }
+    assert layout.overlays.len() == 2u64
+
+    // Selection wholly inside the 1x left monitor automatically uses 1x scale before any mark is drawn.
+    change(mut s, .Down { x: 100, y: 100 })
+    change(mut s, .Up { x: 500, y: 400 })
+    assert s.area == .Some(capture.Box { x0: 100, y0: 100, x1: 500, y1: 400 })
+    assert s.scale == 1
+
+    // Expanding across the 1x/2x seam promotes output scale to 2x before any mark is drawn.
+    change(mut s, .Down { x: 500, y: 250 })
+    change(mut s, .Up { x: 2200, y: 250 })
+    assert s.area == .Some(capture.Box { x0: 100, y0: 100, x1: 2200, y1: 400 })
+    assert s.scale == 2
+
+    // Toolbar is hosted on the right (primary) overlay and virtual hit-testing matches its bounds.
+    let .Some(area) = s.area else { assert false; return }
+    let .Some(tb) = toolbar_placement(layout, area, BAR_W, BAR_H) else { assert false; return }
+    assert tb.window_id == 1u64
+    let .Some((ax, ay, aw, ah)) = action_bounds(s, area, .Arrow) else { assert false; return }
+    assert button_at(s, ax + aw / 2, ay + ah / 2) == .Some(.Arrow)
+
+    // Render both display overlay scenes without panics and verify overlay-local input maps to virtual coords.
+    let sh = ui.FakeShell {}
+    let w1 = ui.Scene.open<Input>(128, 1440.0, 900.0)
+    w1.prefer(.Instant)
+    let _ = w1.step_with(s, mut sh, ui.OutlineText {}, { state, mut v => editor_draw_window(1u64, state, mut v) })
+    let w2 = ui.Scene.open<Input>(128, 1920.0, 1080.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(s, mut sh, ui.OutlineText {}, { state, mut v => editor_draw_window(2u64, state, mut v) })
+
+    // Verify pin geometry places a cross-display selection back at negative AppKit X.
+    let .Some(pin_place) = pin_panel_geometry(layout, area, s.scale.to_f64()) else { assert false; return }
+    assert pin_place.origin_x == -1820.0 && pin_place.origin_y == 680.0 && pin_place.scale == 0.5
+}
+
+test "multiscreen fullscreen preselect targets only the primary pointer display" {
+    let primary = capture.NativeDisplay {
+        display_id: 1u32, handle: 0u64, pixel_width: 2880u32, pixel_height: 1800u32,
+        x: 0i64, y: 0i64, width: 1440i64, height: 900i64,
+    }
+    let left_1x = capture.NativeDisplay {
+        display_id: 2u32, handle: 0u64, pixel_width: 1920u32, pixel_height: 1080u32,
+        x: -1920i64, y: 0i64, width: 1920i64, height: 1080i64,
+    }
+    let infos = [capture.native_display_info(primary), capture.native_display_info(left_1x)]
+    let .Some(canvas) = capture.virtual_canvas(infos) else { assert false; return }
+    let set = capture.NativeScreenSet { handle: 0u64, canvas, displays: [move primary, move left_1x], windows: [] }
+    let .Some(s) = screens_editor_state(move set, true) else { assert false; return }
+    assert s.area == .Some(capture.Box { x0: 1920, y0: 180, x1: 3360, y1: 1080 })
+    assert s.scale == 2
 }

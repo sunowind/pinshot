@@ -784,10 +784,15 @@ pub fn output_scale_for_native_area(set: NativeScreenSet, area: Box) -> Option<f
 /// cross-display and resampled paths crop only each intersecting display's local
 /// sub-block and stitch with the same bounds as `crop_multiscreen_at_scale`.
 pub fn crop_screens_native(set: NativeScreenSet, area: Box) -> Option<pinclip.RgbaImage> needs { ScreenNative } {
-    if set.handle == 0u64 || set.displays.len() == 0u64 {
+    let .Some(scale) = output_scale_for_native_area(set, area) else {
         return .None
     }
-    let .Some(scale) = output_scale_for_native_area(set, area) else {
+    crop_screens_native_at_scale(set, area, scale)
+}
+
+/// Same as `crop_screens_native` with an explicit positive output scale.
+pub fn crop_screens_native_at_scale(set: NativeScreenSet, area: Box, scale: f64) -> Option<pinclip.RgbaImage> needs { ScreenNative } {
+    if set.handle == 0u64 || set.displays.len() == 0u64 {
         return .None
     }
     if !std.f64.is_finite(scale) || scale <= 0.0 {
