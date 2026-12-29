@@ -167,13 +167,14 @@
 - `posix_spawn` 拉起 V2 全框架二进制（12 轮汇总）：进入 `main()` 中位 **6.14 ms**（4.59–10.91 ms）；`[NSApplication sharedApplication]` + `MTLCreateSystemDefaultDevice()` 就绪中位 **42.72 ms**（40.69–65.06 ms）；打包 `Pinshot --help` 热缓存退出中位 **5.40 ms**（首次冷页缓存 492.3 ms）。
 - 结论：同二进制强链接常驻壳即可稳定在 **~11 MiB**（远低于 15 MiB 闸门），无需 `-weak_framework` 或拆分双二进制，完整保留 `local.pinshot` 签名与 TCC 屏幕录制权限归属。
 
-### 阶段 B：常驻壳与 20 秒热保活 Worker 分离
+### 阶段 B：常驻壳与短保活 Worker 分离
 
 - **角色拆分**：独立常驻模式进入轻量 `run_shell`（[pinshot/main.blood](../pinshot/main.blood)），仅通过 [pkg/desktop_ui/native.m](../pkg/desktop_ui/native.m) 的 `pinshot_ui_app_wait` 在原生 AppKit RunLoop 阻塞等待，不初始化 `ui.app.Runner`、Metal、ScreenCaptureKit 或偏好窗；按需通过 [pkg/launch/worker_native.c](../pkg/launch/worker_native.c) `posix_spawn` 拉起同可执行文件 `--worker` 执行截图、编辑、贴图、剪贴板、保存与偏好设置窗。
-- **20 秒热保活与自动回收**：Worker 在 0 贴图 ∧ 无编辑会话 ∧ 无排队命令 ∧ 偏好窗已关闭（`pinshot_ui_settings_is_open() == 0`）后开始 20 秒（可通过 `--idle-ms` 配置）热保活计时；期间连续触发零冷启动，超时后调用 `worker_stop_idle()` 优雅退出，由操作系统 100% 回收全部框架与堆碎片。
+- **Shell 进一步瘦身（24.4 MiB → 13.1 MiB）**：实机观察发现 `NSVisualEffectView` + SF Symbols Toast 与启动期预构建托盘菜单会把 `AGXMetalG17X`、`CoreGlyphs`/`CoreSVG` 与 15 MiB `Malloc Small` 带入常驻壳（`phys_footprint` 24.4 MiB）。改为 `menuWillOpen:` 懒构建菜单 + 纯 CoreGraphics `drawRect:` 胶囊 Toast 后，独立探针实测 `tray_sync` 后 **`11.25 MiB`**、Toast 展示中 **`13.24 MiB`**、Toast 关闭后 **`13.14 MiB`**（峰值 `13.45 MiB`）。
+- **2 秒热保活与自动回收**：由于 B0 实测 Worker 进程冷启动至 Metal 就绪仅 ~42 ms，默认空闲回收窗口由 20 秒缩短至 **2 秒**（`DEFAULT_WORKER_IDLE_MS = 2000`，仍支持 `--idle-ms` 覆盖），且 `edit_loop` 退出前显式解绑外部纹理与预览纹理。Worker 在 0 贴图 ∧ 无编辑会话 ∧ 无排队命令 ∧ 偏好窗已关闭（`pinshot_ui_settings_is_open() == 0`）后 2 秒内即优雅退出，避免刚完成复制后在活动监视器里滞留 ~120 MiB 进程。
 - **自动化验证与实测结果**：
   - `spikes/launch/worker-self-test.sh`：通过冷启动排队与重复 Capture 合并、存活复用、双向 `ctrl.sock` RPC（快捷键冲突回传/Toast/偏好同步）、`SIGKILL` 崩溃自愈与优雅关停。
   - `scripts/check-shell-worker.sh`：在隔离临时目录运行打包 `build/Pinshot.app/Contents/MacOS/Pinshot --worker --idle-ms 600`，确认创建 `worker.sock`、拒绝非同可执行文件调用方（`ERR unauthorized`）、空闲超时后退出码 `0` 并清理套接字。
   - `build/measure` 实测打包 `Pinshot --worker --idle-ms 6200`（5 样本，无窗口打开）：`phys_footprint` **2.73 MiB**，RSS **10.75 MiB**，空闲 CPU **0.00%–0.01%**，到期退出码 `0`。
-  - `scripts/verify.sh`（167 项 Blood 测试、0 lint 告警、全部原生离线检查与打包签名）、`integrations/tinycast/verify.sh` 与 `scripts/check-session.sh` 全部通过。
-- **未覆盖项（需真机人工安装验收）**：将最新 `build/Pinshot.app` 安装到 `/Applications/Pinshot.app` 后的真实 TCC 屏幕录制授权延续性、连续 10 轮真实截图→标注→复制→等待 20s 回收后的 Shell `phys_footprint`/`vmmap`、系统级全局实体按键触发、多屏/全屏空间与真实偏好设置窗交互。另记录 `scripts/check-hotkeys.sh` 因历史 `KeySpec` 迁移后探针仍发送 ASCII 字母 ID（与本轮改动无关）存在既有失败，待后续单独同步。
+  - `scripts/verify.sh`（168 项 Blood 测试，含编辑器双击复制关闭与工具栏/手柄保护测试、0 lint 告警、全部原生离线检查与打包签名）、`integrations/tinycast/verify.sh` 与 `scripts/check-session.sh` 全部通过。
+- **未覆盖项（需真机人工安装验收）**：将最新 `build/Pinshot.app` 安装到 `/Applications/Pinshot.app` 后的真实 TCC 屏幕录制授权延续性、连续真实截图→双击复制→等待 2s 回收后的 Shell `phys_footprint`/`vmmap`、系统级全局实体按键触发、多屏/全屏空间与真实偏好设置窗交互。另记录 `scripts/check-hotkeys.sh` 因历史 `KeySpec` 迁移后探针仍发送 ASCII 字母 ID（与本轮改动无关）存在既有失败，待后续单独同步。

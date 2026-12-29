@@ -658,3 +658,75 @@ test "escape cancels active gesture first, typing forwards save, and multiline t
         assert img.is_some()
     }
 }
+
+test "double click inside selection copies and closes while protecting toolbar and handles" {
+    provide { ui.desktop.Host.Memory } {
+        let s = editor()
+        let w = ui.Scene.open<Input>(128, 720.0, 440.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, editor_draw)
+
+        // Select [30, 40) x [430, 240) and draw a rectangle inside it.
+        drag_in(mut w, mut s, 30.0, 40.0, 430.0, 240.0)
+        assert s.area == .Some(capture.Box { x0: 30, y0: 40, x1: 430, y1: 240 })
+        drag_in(mut w, mut s, 60.0, 70.0, 150.0, 130.0)
+        assert s.history.marks.len() == 1
+
+        // Double-click outside the selection or on a border handle must not copy.
+        change(mut s, .Down { x: 10, y: 10, clicks: 2u32 })
+        change(mut s, .Up { x: 10, y: 10 })
+        assert s.output.is_none()
+        change(mut s, .Down { x: 30, y: 40, clicks: 2u32 })
+        change(mut s, .Up { x: 30, y: 40 })
+        assert s.output.is_none()
+
+        // Double-clicking a toolbar button (Undo) runs the button, not Copy.
+        let .Some(b) = s.area else { assert false; return }
+        let .Some((ux, uy, uw, uh)) = action_rect(s, b, .Undo) else { assert false; return }
+        change(mut s, .Down { x: ux + uw / 2, y: uy + uh / 2, clicks: 2u32 })
+        change(mut s, .Up { x: ux + uw / 2, y: uy + uh / 2 })
+        assert s.output.is_none() && s.history.marks.is_empty()
+        click_action(mut w, mut s, .Redo)
+        assert s.history.marks.len() == 1
+
+        // Double-clicking inside the selection with Rectangle active copies and preserves the drawn rectangle.
+        change(mut s, .Down { x: 240, y: 150, clicks: 1u32 })
+        change(mut s, .Up { x: 240, y: 150 })
+        change(mut s, .Down { x: 240, y: 150, clicks: 2u32 })
+        change(mut s, .Up { x: 240, y: 150 })
+        assert s.output == .Some(.Copy)
+        assert finish(frame_for_test(), s, 0.0, 0.0)?.is_none()
+        let .Some(img) = pinclip.read_image()? else { assert false; return }
+        assert img.width == 800 && img.height == 400
+        // Drawn rectangle left-top corner at logical (60, 70) -> relative (30, 30) -> pixel (60, 60) is red.
+        let px: u64 = (60 * 800 + 60) * 4
+        assert img.pixels[px] == 255 && img.pixels[px + 1] == 0
+
+        // Double-clicking with Number tool cleans up the stray click-1 badge before copying.
+        let sn = editor()
+        sn.area = .Some(capture.Box { x0: 40, y0: 40, x1: 340, y1: 240 })
+        sn.tool = .Number
+        change(mut sn, .Down { x: 100, y: 100, clicks: 1u32 })
+        change(mut sn, .Up { x: 100, y: 100 })
+        assert sn.history.marks.len() == 1
+        // Second distinct spot click + double-click at that spot undoes only click 1 of the double-click.
+        change(mut sn, .Down { x: 200, y: 150, clicks: 1u32 })
+        change(mut sn, .Up { x: 200, y: 150 })
+        assert sn.history.marks.len() == 2
+        change(mut sn, .Down { x: 200, y: 150, clicks: 2u32 })
+        change(mut sn, .Up { x: 200, y: 150 })
+        assert sn.output == .Some(.Copy) && sn.history.marks.len() == 1
+
+        // Double-clicking with Pencil tool cleans up the stray click-1 single-point dot before copying.
+        let sp = editor()
+        sp.area = .Some(capture.Box { x0: 40, y0: 40, x1: 340, y1: 240 })
+        sp.tool = .Pencil
+        change(mut sp, .Down { x: 160, y: 120, clicks: 1u32 })
+        change(mut sp, .Up { x: 160, y: 120 })
+        assert sp.history.marks.len() == 1
+        change(mut sp, .Down { x: 160, y: 120, clicks: 2u32 })
+        change(mut sp, .Up { x: 160, y: 120 })
+        assert sp.output == .Some(.Copy) && sp.history.marks.is_empty()
+    }
+}

@@ -152,7 +152,7 @@ fn flush_save(mut state: pin.State) -> bool needs { ui.desktop.Host, std.sys.Fs,
     false
 }
 
-const DEFAULT_WORKER_IDLE_MS: i32 = 20000i32
+const DEFAULT_WORKER_IDLE_MS: i32 = 2000i32
 
 @derive(Copy, Eq)
 enum Startup { Default, Demo, Edit, Sample, Capture, Clipboard, Standalone { keys: i32 }, Command, Worker { idle_ms: i32 }, Help, Invalid }

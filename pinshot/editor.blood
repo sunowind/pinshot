@@ -56,7 +56,7 @@ enum Input {
     Edit(ui.FieldChange)
     Confirm
     Discard
-    Down { x: i64, y: i64, shift: bool = false, opt: bool = false }
+    Down { x: i64, y: i64, shift: bool = false, opt: bool = false, clicks: u32 = 1u32 }
     Move { x: i64, y: i64, shift: bool = false, opt: bool = false }
     Up { x: i64, y: i64, shift: bool = false, opt: bool = false }
     Hover { x: i64, y: i64 }
@@ -120,6 +120,7 @@ struct Editor {
     live_mark: Option<edit.Mark> = .None
     pressed: Option<Action> = .None
     hovered: Option<Action> = .None
+    last_click_mark: Option<u64> = .None
     redo_steps: u64 = 0
     output: Option<Action> = .None
     failed: bool = false
@@ -451,6 +452,7 @@ fn push_free_point(mut s: Editor, x: i64, y: i64) {
 
 fn commit_freeform(mut s: Editor) {
     if s.free_pts.is_empty() { return }
+    let single_point = s.free_pts.len() == 1u64
     let k = s.scale
     let pts: Vec<edit.Point> = Vec.with_capacity(s.free_pts.len())
     for p in s.free_pts {
@@ -466,11 +468,15 @@ fn commit_freeform(mut s: Editor) {
     if edit.add_freeform(mut s.history, pts.view_of(), kind, thickness, s.style.ink, passes) {
         s.rev += 1
         s.redo_steps = 0
+        s.last_click_mark = if single_point && !s.history.marks.is_empty() {
+            edit.mark_id(s.history, s.history.marks.len() - 1u64)
+        } else { .None }
     }
     s.free_pts.clear()
 }
 
 fn act(mut s: Editor, action: Action) {
+    s.last_click_mark = .None
     if action == .Cancel {
         if s.gesture != .Ignore || s.edit_mode != .None {
             s.space = false
@@ -590,6 +596,7 @@ fn change(mut s: Editor, input: Input) {
             refresh_hover(mut s)
         }
         .DeleteSelected => {
+            s.last_click_mark = .None
             if s.gesture != .Ignore || s.edit_mode != .None { return }
             if selected_index(s) is .Some(idx) {
                 if edit.delete_at(mut s.history, idx) {
@@ -600,6 +607,7 @@ fn change(mut s: Editor, input: Input) {
             }
         }
         .Nudge { dx, dy } => {
+            s.last_click_mark = .None
             if s.gesture != .Ignore || s.edit_mode != .None { return }
             if selected_index(s) is .Some(idx) {
                 let k = s.scale
@@ -616,6 +624,7 @@ fn change(mut s: Editor, input: Input) {
             s.opt = false
             s.pressed = .None
             s.hovered = .None
+            s.last_click_mark = .None
             s.gesture = .Ignore
             s.draft = .None
             s.free_pts.clear()
@@ -623,12 +632,13 @@ fn change(mut s: Editor, input: Input) {
             s.live_mark = .None
         }
         .Run { action } => act(mut s, action)
-        .Down { x, y, shift, opt } => {
+        .Down { x, y, shift, opt, clicks } => {
             s.shift = shift
             s.opt = opt
             s.failed = false
             s.pressed = button_at(s, x, y)
             if s.pressed.is_some() {
+                s.last_click_mark = .None
                 s.hovered = s.pressed
                 return
             }
@@ -644,6 +654,28 @@ fn change(mut s: Editor, input: Input) {
                 s.hover_y = y
             }
             let g = capture.hit(s.area, x, y, s.space)
+            if clicks >= 2u32 && g == .Draw && s.area.is_some() && !s.space {
+                if s.last_click_mark is .Some(prev_id) {
+                    s.last_click_mark = .None
+                    if !s.history.marks.is_empty() {
+                        let top_idx = s.history.marks.len() - 1u64
+                        if edit.mark_id(s.history, top_idx) == .Some(prev_id) {
+                            if edit.undo(mut s.history) {
+                                s.rev += 1
+                            }
+                        }
+                    }
+                }
+                s.selected = .None
+                s.edit_mode = .None
+                s.live_mark = .None
+                s.gesture = .Ignore
+                s.draft = .None
+                s.free_pts.clear()
+                act(mut s, .Copy)
+                return
+            }
+            s.last_click_mark = .None
             if g == .Draw {
                 let k = s.scale
                 let px = x * k
@@ -689,6 +721,9 @@ fn change(mut s: Editor, input: Input) {
                     if edit.add(mut s.history, edit.mark_number(px, py, t, s.style.ink, n)) {
                         s.rev += 1
                         s.redo_steps = 0
+                        if !s.history.marks.is_empty() {
+                            s.last_click_mark = edit.mark_id(s.history, s.history.marks.len() - 1u64)
+                        }
                     }
                     s.gesture = .Ignore
                     return
@@ -1029,6 +1064,21 @@ fn run_editor(mut q: launch.State) -> Option<pin.Panel> needs { ui.WindowHost, u
     edit_frame(move frame, editor(), mut q, mut shell)
 }
 
+fn cleanup_editor_textures(mut r: ui.app.Runner<u64, Input>, mut s: Editor) needs { ui.WindowHost } {
+    let _ = r.with_window(1, |mut sh| {
+        release_preview(mut s, mut sh)
+        trim_textures(mut s, mut sh, 0u64)
+        if s.native_handle != 0u64 {
+            if ui.ExternalSlot.new(1u32) is .Some(slot) {
+                sh.clear_external(slot)
+            }
+        } else if !s.image.is_none() {
+            sh.release_image(s.image)
+            s.image = ui.ImageId.none()
+        }
+    })
+}
+
 fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: ShellState) -> Option<pin.Panel>
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Clock, launch.Native, launch.WorkerNative, hotkey.Native, pinshot.ModeNative, desktop_ui.Native, AnnotationNative, capture.ScreenNative, pinclip.PngNative } {
     apply_prefs(mut s, shell.prefs)
@@ -1041,6 +1091,7 @@ fn edit_loop(move s: Editor, w: u64, h: u64, mut q: launch.State, mut shell: She
     let saved_censor_level = s.censor_level
     let r = ui.app.Runner.open<u64, Input>()
     defer { r.close() }
+    defer { cleanup_editor_textures(mut r, mut s) }
     r.set_quit_policy(.LastWindowClosed)
     r.set_idle_wait_ms(2000)
     r.wake_now()

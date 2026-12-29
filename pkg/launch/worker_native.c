@@ -70,7 +70,7 @@ typedef void (*PinshotWakeupFn)(void);
 #define PS_READ_TIMEOUT_MS 2000LL
 #define PS_CMD_TIMEOUT_MS 1500LL
 #define PS_CTRL_CALL_TIMEOUT_MS 2000LL
-#define PS_DEFAULT_IDLE_MS 20000
+#define PS_DEFAULT_IDLE_MS 2000
 
 #define CONN_FREE 0
 #define CONN_READING 1

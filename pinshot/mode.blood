@@ -20,7 +20,7 @@ struct ShellState {
     prefs: desktop_ui.Prefs = desktop_ui.default_prefs()
     worker_mode: bool = false
     worker_command_mode: bool = false
-    worker_idle_ms: u64 = 20000u64
+    worker_idle_ms: u64 = 2000u64
     worker_idle_since_ns: u64 = 0u64
 }
 

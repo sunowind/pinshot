@@ -760,7 +760,7 @@ fn editor_draw(s: Editor, mut v: ui.View<Input>) {
         let x = e.x.to_i64()
         let y = e.y.to_i64()
         match e.kind {
-            .Down { button: .Left, .. } => .Send(.Down { x, y, shift: e.mods.shift, opt: e.mods.opt })
+            .Down { button: .Left, clicks } => .Send(.Down { x, y, shift: e.mods.shift, opt: e.mods.opt, clicks })
             .Move => {
                 if s.gesture != .Ignore || s.edit_mode != .None || s.area.is_some() {
                     .Send(.Move { x, y, shift: e.mods.shift, opt: e.mods.opt })

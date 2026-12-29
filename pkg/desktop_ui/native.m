@@ -78,6 +78,7 @@ static NSString *const kPinshotSaveDirKey = @"PinshotSaveDirV1";
 
 static NSStatusItem *g_status_item = nil;
 static id g_menu_target = nil;
+static BOOL g_tray_menu_open = NO;
 static PinshotSettingsController *g_settings = nil;
 static NSPanel *g_toast_panel = nil;
 static NSTimer *g_toast_timer = nil;
@@ -229,6 +230,7 @@ static NSString *pinshot_ui_save_dir(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop"];
 }
 
+static void pinshot_ui_populate_tray_menu(NSMenu *menu);
 static void pinshot_ui_rebuild_tray_menu(void);
 
 static void pinshot_ui_open_screen_recording_settings(void) {
@@ -506,9 +508,13 @@ void pinshot_ui_open_save_dir(void);
 
 @implementation PinshotMenuItemTarget
 - (void)menuWillOpen:(NSMenu *)menu {
-    (void)menu;
+    g_tray_menu_open = YES;
     g_has_perm = CGPreflightScreenCaptureAccess() ? 1 : 0;
-    pinshot_ui_rebuild_tray_menu();
+    pinshot_ui_populate_tray_menu(menu);
+}
+- (void)menuDidClose:(NSMenu *)menu {
+    (void)menu;
+    g_tray_menu_open = NO;
 }
 - (void)menuCapture:(id)sender {
     (void)sender;
@@ -691,7 +697,9 @@ static void pinshot_ui_rebuild_tray_menu(void) {
         menu.delegate = (id<NSMenuDelegate>)g_menu_target;
         g_status_item.menu = menu;
     }
-    pinshot_ui_populate_tray_menu(menu);
+    if (g_tray_menu_open) {
+        pinshot_ui_populate_tray_menu(menu);
+    }
 }
 
 static NSString *pinshot_ui_toast_message(int32_t kind) {
@@ -713,27 +721,27 @@ static NSString *pinshot_ui_toast_message(int32_t kind) {
     }
 }
 
-static NSString *pinshot_ui_toast_symbol_name(int32_t kind) {
+typedef enum {
+    PINSHOT_TOAST_GLYPH_SUCCESS = 1,
+    PINSHOT_TOAST_GLYPH_DELAY = 2,
+    PINSHOT_TOAST_GLYPH_PIN = 3,
+    PINSHOT_TOAST_GLYPH_WARN = 4,
+} PinshotToastGlyph;
+
+static PinshotToastGlyph pinshot_ui_toast_glyph(int32_t kind) {
     switch (kind) {
         case PINSHOT_UI_TOAST_COPIED:
         case PINSHOT_UI_TOAST_SAVED:
         case PINSHOT_UI_TOAST_HOTKEYS_UPDATED:
         case PINSHOT_UI_TOAST_PREFS_SAVED:
-            return @"checkmark.circle.fill";
+            return PINSHOT_TOAST_GLYPH_SUCCESS;
         case PINSHOT_UI_TOAST_DELAY_3:
         case PINSHOT_UI_TOAST_DELAY_5:
-            return @"timer";
+            return PINSHOT_TOAST_GLYPH_DELAY;
         case PINSHOT_UI_TOAST_RUNNING_IN_MENUBAR:
-            return @"pin.fill";
-        case PINSHOT_UI_TOAST_NO_CLIPBOARD_IMAGE:
-        case PINSHOT_UI_TOAST_HOTKEY_CONFLICT:
-        case PINSHOT_UI_TOAST_CAPTURE_FAILED:
-        case PINSHOT_UI_TOAST_CLIPBOARD_ERROR:
-        case PINSHOT_UI_TOAST_COPY_FAILED:
-        case PINSHOT_UI_TOAST_SAVE_FAILED:
-            return @"exclamationmark.triangle.fill";
+            return PINSHOT_TOAST_GLYPH_PIN;
         default:
-            return nil;
+            return PINSHOT_TOAST_GLYPH_WARN;
     }
 }
 
@@ -743,34 +751,29 @@ static NSColor *pinshot_ui_toast_symbol_color(int32_t kind) {
         case PINSHOT_UI_TOAST_SAVED:
         case PINSHOT_UI_TOAST_HOTKEYS_UPDATED:
         case PINSHOT_UI_TOAST_PREFS_SAVED:
-            return [NSColor systemGreenColor];
+            return [NSColor colorWithSRGBRed:0.20 green:0.78 blue:0.35 alpha:1.0];
         case PINSHOT_UI_TOAST_DELAY_3:
         case PINSHOT_UI_TOAST_DELAY_5:
-            return [NSColor systemBlueColor];
+            return [NSColor colorWithSRGBRed:0.25 green:0.61 blue:1.0 alpha:1.0];
         case PINSHOT_UI_TOAST_RUNNING_IN_MENUBAR:
-            if (@available(macOS 12.0, *)) {
-                return [NSColor systemCyanColor];
-            }
-            return [NSColor controlAccentColor];
-        case PINSHOT_UI_TOAST_NO_CLIPBOARD_IMAGE:
-        case PINSHOT_UI_TOAST_HOTKEY_CONFLICT:
-        case PINSHOT_UI_TOAST_CAPTURE_FAILED:
-        case PINSHOT_UI_TOAST_CLIPBOARD_ERROR:
-        case PINSHOT_UI_TOAST_COPY_FAILED:
-        case PINSHOT_UI_TOAST_SAVE_FAILED:
-            return [NSColor systemOrangeColor];
+            return [NSColor colorWithSRGBRed:0.35 green:0.78 blue:0.98 alpha:1.0];
         default:
-            return [NSColor secondaryLabelColor];
+            return [NSColor colorWithSRGBRed:1.0 green:0.62 blue:0.04 alpha:1.0];
     }
 }
 
 static NSDictionary<NSAttributedStringKey, id> *pinshot_ui_toast_text_attributes(void) {
     return @{
         NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.95 green:0.97 blue:1.0 alpha:0.96],
     };
 }
 
+// Pure CoreGraphics toast view: avoids NSVisualEffectView, layer-backed Metal
+// surfaces and SF Symbols so the persistent Shell stays lean (~11-13 MB).
 @interface PinshotToastView : NSView
+@property (nonatomic, copy) NSString *message;
+@property (nonatomic, assign) int32_t kind;
 - (instancetype)initWithFrame:(NSRect)frame message:(NSString *)message kind:(int32_t)kind;
 @end
 
@@ -781,47 +784,94 @@ static NSDictionary<NSAttributedStringKey, id> *pinshot_ui_toast_text_attributes
     if (!self) {
         return nil;
     }
-    const CGFloat height = NSHeight(self.bounds);
-    const CGFloat iconSize = 18.0;
+    _message = [message copy] ?: @"";
+    _kind = kind;
+    return self;
+}
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect bounds = self.bounds;
+    CGFloat height = NSHeight(bounds);
+    CGFloat radius = height / 2.0;
+
+    NSRect pillRect = NSInsetRect(bounds, 0.5, 0.5);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:radius yRadius:radius];
+    [[NSColor colorWithSRGBRed:20.0 / 255.0 green:25.0 / 255.0 blue:36.0 / 255.0 alpha:0.92] setFill];
+    [pill fill];
+    [[NSColor colorWithWhite:1.0 alpha:0.16] setStroke];
+    pill.lineWidth = 1.0;
+    [pill stroke];
+
+    const CGFloat iconSize = 16.0;
     const CGFloat iconX = 16.0;
+    const CGFloat iconY = round((height - iconSize) / 2.0);
+    NSColor *tint = pinshot_ui_toast_symbol_color(self.kind);
+    PinshotToastGlyph glyph = pinshot_ui_toast_glyph(self.kind);
 
-    NSVisualEffectView *effect = [[NSVisualEffectView alloc] initWithFrame:self.bounds];
-    effect.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    effect.material = NSVisualEffectMaterialHUDWindow;
-    effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    effect.state = NSVisualEffectStateActive;
-    effect.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
-    effect.wantsLayer = YES;
-    effect.layer.cornerRadius = height / 2.0;
-    effect.layer.masksToBounds = YES;
-    effect.layer.borderWidth = 1.0;
-    effect.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.16] CGColor];
-    [self addSubview:effect];
-
-    NSString *symbolName = pinshot_ui_toast_symbol_name(kind);
-    if (symbolName.length > 0) {
-        NSImageView *iconView = [[NSImageView alloc] initWithFrame:
-            NSMakeRect(iconX, round((height - iconSize) / 2.0), iconSize, iconSize)];
-        iconView.image = pinshot_ui_symbol(symbolName);
-        iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        iconView.contentTintColor = pinshot_ui_toast_symbol_color(kind);
-        [effect addSubview:iconView];
+    if (glyph == PINSHOT_TOAST_GLYPH_SUCCESS) {
+        [tint setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(iconX, iconY, iconSize, iconSize)] fill];
+        [[NSColor whiteColor] setStroke];
+        NSBezierPath *check = [NSBezierPath bezierPath];
+        check.lineWidth = 1.8;
+        check.lineCapStyle = NSLineCapStyleRound;
+        check.lineJoinStyle = NSLineJoinStyleRound;
+        [check moveToPoint:NSMakePoint(iconX + 4.3, iconY + 8.0)];
+        [check lineToPoint:NSMakePoint(iconX + 7.0, iconY + 5.3)];
+        [check lineToPoint:NSMakePoint(iconX + 12.0, iconY + 10.7)];
+        [check stroke];
+    } else if (glyph == PINSHOT_TOAST_GLYPH_DELAY) {
+        [tint setStroke];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(iconX + 1.5, iconY + 1.0, 13.0, 13.0)];
+        ring.lineWidth = 1.6;
+        [ring stroke];
+        NSBezierPath *hands = [NSBezierPath bezierPath];
+        hands.lineWidth = 1.5;
+        hands.lineCapStyle = NSLineCapStyleRound;
+        [hands moveToPoint:NSMakePoint(iconX + 8.0, iconY + 7.5)];
+        [hands lineToPoint:NSMakePoint(iconX + 8.0, iconY + 11.2)];
+        [hands moveToPoint:NSMakePoint(iconX + 8.0, iconY + 7.5)];
+        [hands lineToPoint:NSMakePoint(iconX + 10.8, iconY + 7.5)];
+        [hands stroke];
+    } else if (glyph == PINSHOT_TOAST_GLYPH_PIN) {
+        [tint setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(iconX + 4.5, iconY + 8.0, 7.0, 7.0)] fill];
+        [tint setStroke];
+        NSBezierPath *needle = [NSBezierPath bezierPath];
+        needle.lineWidth = 2.0;
+        needle.lineCapStyle = NSLineCapStyleRound;
+        [needle moveToPoint:NSMakePoint(iconX + 8.0, iconY + 8.5)];
+        [needle lineToPoint:NSMakePoint(iconX + 8.0, iconY + 1.8)];
+        [needle stroke];
+    } else {
+        [tint setFill];
+        NSBezierPath *tri = [NSBezierPath bezierPath];
+        tri.lineJoinStyle = NSLineJoinStyleRound;
+        [tri moveToPoint:NSMakePoint(iconX + 8.0, iconY + 14.8)];
+        [tri lineToPoint:NSMakePoint(iconX + 1.2, iconY + 2.2)];
+        [tri lineToPoint:NSMakePoint(iconX + 14.8, iconY + 2.2)];
+        [tri closePath];
+        [tri fill];
+        [[NSColor colorWithSRGBRed:20.0 / 255.0 green:25.0 / 255.0 blue:36.0 / 255.0 alpha:1.0] setStroke];
+        NSBezierPath *bang = [NSBezierPath bezierPath];
+        bang.lineWidth = 1.7;
+        bang.lineCapStyle = NSLineCapStyleRound;
+        [bang moveToPoint:NSMakePoint(iconX + 8.0, iconY + 10.8)];
+        [bang lineToPoint:NSMakePoint(iconX + 8.0, iconY + 6.4)];
+        [bang stroke];
+        [[NSColor colorWithSRGBRed:20.0 / 255.0 green:25.0 / 255.0 blue:36.0 / 255.0 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(iconX + 7.1, iconY + 3.6, 1.8, 1.8)] fill];
     }
 
     NSDictionary<NSAttributedStringKey, id> *attributes = pinshot_ui_toast_text_attributes();
-    NSSize textSize = [message sizeWithAttributes:attributes];
-    CGFloat textWidth = ceil(textSize.width);
-    CGFloat textHeight = ceil(textSize.height) + 2.0;
-    NSTextField *label = [NSTextField labelWithString:message ?: @""];
-    label.font = attributes[NSFontAttributeName];
-    label.textColor = [NSColor labelColor];
-    label.lineBreakMode = NSLineBreakByTruncatingTail;
-    label.frame = NSMakeRect(iconX + iconSize + 8.0,
-                             round((height - textHeight) / 2.0),
-                             textWidth + 2.0,
-                             textHeight);
-    [effect addSubview:label];
-    return self;
+    NSSize textSize = [self.message sizeWithAttributes:attributes];
+    CGFloat textY = round((height - textSize.height) / 2.0);
+    [self.message drawAtPoint:NSMakePoint(iconX + iconSize + 9.0, textY) withAttributes:attributes];
 }
 @end
 
@@ -1150,7 +1200,7 @@ static NSPopUpButton *pinshot_ui_popup(NSArray<NSString *> *items, NSRect frame,
     NSView *kc = keysCard.contentView;
     [kc addSubview:pinshot_ui_section_label(@"编辑器内常用按键", NSMakeRect(16.0, 154.0, 448.0, 18.0))];
     [kc addSubview:pinshot_ui_hint_label(
-        @"• Enter / ⌘C 复制选区并退出 · Esc 取消 · ⌘Z / ⇧⌘Z 撤销重做\n"
+        @"• 双击选区 / Enter / ⌘C 复制选区并退出 · Esc 取消 · ⌘Z / ⇧⌘Z 撤销重做\n"
         @"• Tab 切换窗口吸附/候选窗口 · 按住 Option 临时关闭边缘吸附\n"
         @"• 框选/绘制中按住 Space 平移 · 选中标注后 Delete 删除、方向键微调",
         NSMakeRect(16.0, 14.0, 448.0, 126.0))];
@@ -1857,6 +1907,7 @@ void pinshot_ui_tray_sync(int32_t capture_spec, int32_t clipboard_spec, int32_t 
 
 void pinshot_ui_tray_hide(void) {
     @autoreleasepool {
+        g_tray_menu_open = NO;
         if (g_status_item) {
             g_status_item.menu = nil;
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status_item];
@@ -1995,17 +2046,11 @@ void pinshot_ui_toast(int32_t kind) {
                 return;
             }
             g_toast_timer = nil;
-            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-                (void)context;
-                context.duration = 0.25;
-                strongPanel.animator.alphaValue = 0.0;
-            } completionHandler:^{
-                if (g_toast_panel == strongPanel) {
-                    [strongPanel orderOut:nil];
-                    [strongPanel close];
-                    g_toast_panel = nil;
-                }
-            }];
+            if (g_toast_panel == strongPanel) {
+                [strongPanel orderOut:nil];
+                [strongPanel close];
+                g_toast_panel = nil;
+            }
         }];
     }
 }
