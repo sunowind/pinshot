@@ -249,3 +249,184 @@ test "stale close, copy, save, reset, zoom and drag events miss a fresh panel" {
     assert s.pending_copy == .Some(old_id)
     assert s.pending_save.is_none()
 }
+
+fn test_draw_second(s: pin.State, mut v: ui.View<pin.Msg>) {
+    pin.draw_panel(pin.PANEL_2_ID, s, mut v)
+}
+
+test "Cmd+0 resets around center and Cmd+=, Cmd++ and Cmd+- zoom" {
+    let s = pin.initial_state()
+    let w = ui.Scene.open<pin.Msg>(64u64, 160.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 61u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.panels[0u64].scale > 1.09 && s.panels[0u64].scale < 1.11
+    let cx = s.panels[0u64].origin_x + pin.panel_width(s, pin.PANEL_1_ID) / 2.0
+    let cy = s.panels[0u64].origin_y + pin.panel_height(s, pin.PANEL_1_ID) / 2.0
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 48u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.panels[0u64].scale == 1.0
+    assert near(s.panels[0u64].origin_x + pin.panel_width(s, pin.PANEL_1_ID) / 2.0, cx)
+    assert near(s.panels[0u64].origin_y + pin.panel_height(s, pin.PANEL_1_ID) / 2.0, cy)
+
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 43u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.panels[0u64].scale > 1.09 && s.panels[0u64].scale < 1.11
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 48u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 45u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.panels[0u64].scale > 0.89 && s.panels[0u64].scale < 0.92
+    assert s.panels[1u64].scale == 1.0
+}
+
+test "keyboard zoom clamps at MIN_SCALE and MAX_SCALE" {
+    let s = pin.initial_state()
+    let w = ui.Scene.open<pin.Msg>(64u64, 160.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    let i: u64 = 0u64
+    while i < 30u64 {
+        w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 61u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+        i += 1u64
+    }
+    assert s.panels[0u64].scale == pin.MAX_SCALE
+    i = 0u64
+    while i < 60u64 {
+        w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 45u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+        i += 1u64
+    }
+    assert s.panels[0u64].scale == pin.MIN_SCALE
+    assert s.panels[1u64].scale == 1.0
+}
+
+test "Cmd+W closes only the focused panel and leaves its sibling intact" {
+    let s = pin.initial_state()
+    let w = ui.Scene.open<pin.Msg>(64u64, 160.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 119u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.panels.len() == 1u64 && s.panels[0u64].id == pin.PANEL_2_ID
+    assert s.panels[0u64].scale == 1.0
+    assert s.panels[0u64].origin_x == 340.0 && s.panels[0u64].origin_y == 360.0
+
+    let s2 = pin.initial_state()
+    let w2 = ui.Scene.open<pin.Msg>(128u64, 120.0, 120.0)
+    let sh2 = ui.FakeShell {}
+    w2.prefer(.Instant)
+    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, test_draw_second)
+    w2.input_with(mut s2, .Key { key: ui.KeyIn.Char { ch: 119u32 }, mods: ui.Mods { cmd: true } }, test_draw_second, test_on)
+    assert s2.panels.len() == 1u64 && s2.panels[0u64].id == pin.PANEL_1_ID
+    assert s2.panels[0u64].origin_x == 120.0 && s2.panels[0u64].origin_y == 520.0
+}
+
+test "drag across negative multi-monitor coordinates follows pointer and release" {
+    let p = pin.new_panel(pin.PANEL_1_ID, 12u64, 8u64, 9u8, -640.0, -200.0)
+    let s = pin.State { panels: [move p], pending_copy: .None }
+    pin.update_state(mut s, .DragStart { id: pin.PANEL_1_ID }, -700.0, -250.0)
+    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID }, -760.0, -310.0)
+    assert s.panels[0u64].origin_x == -700.0 && s.panels[0u64].origin_y == -260.0
+    pin.update_state(mut s, .DragEnd { id: pin.PANEL_1_ID }, -700.0, -260.0)
+    assert s.panels[0u64].origin_x == -640.0 && s.panels[0u64].origin_y == -210.0
+    assert !s.panels[0u64].dragging
+    // Moving after release has no effect until a new drag starts.
+    pin.update_state(mut s, .DragMove { id: pin.PANEL_1_ID }, -900.0, -900.0)
+    assert s.panels[0u64].origin_x == -640.0 && s.panels[0u64].origin_y == -210.0
+}
+
+test "extreme wheel deltas clamp to one notch and zero delta keeps baseline" {
+    let s1 = pin.initial_state()
+    let s2 = pin.initial_state()
+    pin.update_state(mut s1, .Zoom { id: pin.PANEL_1_ID, dy: -1000.0 }, 0.0, 0.0)
+    pin.update_state(mut s2, .Zoom { id: pin.PANEL_1_ID, dy: -40.0 }, 0.0, 0.0)
+    assert near(s1.panels[0u64].scale, s2.panels[0u64].scale)
+    assert s1.panels[0u64].scale > 1.09 && s1.panels[0u64].scale < 1.11
+
+    let s3 = pin.initial_state()
+    let s4 = pin.initial_state()
+    pin.update_state(mut s3, .Zoom { id: pin.PANEL_1_ID, dy: 1000.0 }, 0.0, 0.0)
+    pin.update_state(mut s4, .Zoom { id: pin.PANEL_1_ID, dy: 40.0 }, 0.0, 0.0)
+    assert near(s3.panels[0u64].scale, s4.panels[0u64].scale)
+    assert s3.panels[0u64].scale > 0.89 && s3.panels[0u64].scale < 0.92
+
+    let s5 = pin.initial_state()
+    pin.update_state(mut s5, .Zoom { id: pin.PANEL_1_ID, dy: 0.0 }, 0.0, 0.0)
+    assert s5.panels[0u64].scale == 1.0
+    assert s5.panels[0u64].initial_scale.is_none()
+}
+
+test "repeated zoom and reset keep center and scale stable" {
+    let s = pin.initial_state()
+    let id = pin.PANEL_1_ID
+    let cx0 = s.panels[0u64].origin_x + pin.panel_width(s, id) / 2.0
+    let cy0 = s.panels[0u64].origin_y + pin.panel_height(s, id) / 2.0
+    let i: u64 = 0u64
+    while i < 25u64 {
+        pin.update_state(mut s, .Zoom { id, dy: -40.0 }, 0.0, 0.0)
+        pin.update_state(mut s, .Zoom { id, dy: 40.0 }, 0.0, 0.0)
+        pin.update_state(mut s, .ResetScale { id }, 0.0, 0.0)
+        assert s.panels[0u64].scale == 1.0
+        let cx = s.panels[0u64].origin_x + pin.panel_width(s, id) / 2.0
+        let cy = s.panels[0u64].origin_y + pin.panel_height(s, id) / 2.0
+        assert std.f32.abs(cx - cx0) <= 0.01 && std.f32.abs(cy - cy0) <= 0.01
+        i += 1u64
+    }
+}
+
+test "context picks map 1 to 4 and ignore cancel or invalid picks" {
+    let id = pin.PANEL_1_ID
+    let picks: Vec<i32> = [-1i32, 0i32, 99i32]
+    for pick in picks {
+        let s = pin.initial_state()
+        pin.update_state(mut s, .OpenMenu { id }, 0.0, 0.0)
+        assert s.pending_menu == .Some(id)
+        pin.choose_menu(mut s, pick)
+        assert s.pending_menu.is_none()
+        assert s.pending_copy.is_none() && s.pending_save.is_none()
+        assert s.panels.len() == 2u64
+        assert s.panels[0u64].scale == 1.0
+        assert s.panels[0u64].origin_x == 120.0 && s.panels[0u64].origin_y == 520.0
+    }
+
+    let pick: i32 = 1i32
+    while pick <= 4i32 {
+        let s = pin.initial_state()
+        if pick == 3 { pin.update_state(mut s, .Zoom { id, dy: -40.0 }, 0.0, 0.0) }
+        pin.update_state(mut s, .OpenMenu { id }, 0.0, 0.0)
+        pin.choose_menu(mut s, pick)
+        assert s.pending_menu.is_none()
+        if pick == 1 { assert s.pending_copy == .Some(id) }
+        if pick == 2 { assert s.pending_save == .Some(id) }
+        if pick == 3 { assert s.panels[0u64].scale == 1.0 }
+        if pick == 4 { assert s.panels.len() == 1u64 && s.panels[0u64].id == pin.PANEL_2_ID }
+        pick += 1i32
+    }
+}
+
+test "stale actions for a closed panel never touch a fresh panel" {
+    let s = pin.initial_state()
+    let old_id = pin.PANEL_1_ID
+    pin.update_state(mut s, .Close { id: old_id }, 0.0, 0.0)
+    let pixels = pin.test_image(6u64, 5u64, 77u8)
+    let new_id = pin.append_panel(mut s, move pin.new_panel(pin.PANEL_1_ID, 6u64, 5u64, 77u8, -640.0, -200.0))
+    assert new_id != old_id && new_id > old_id
+
+    pin.update_state(mut s, .OpenMenu { id: old_id }, 0.0, 0.0)
+    assert s.pending_menu.is_none()
+    pin.update_state(mut s, .ResetScale { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .Zoom { id: old_id, dy: -40.0 }, 0.0, 0.0)
+    pin.update_state(mut s, .Copy { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .Save { id: old_id }, 0.0, 0.0)
+    pin.update_state(mut s, .DragStart { id: old_id }, 10.0, 20.0)
+    pin.update_state(mut s, .DragMove { id: old_id }, 90.0, 120.0)
+    pin.update_state(mut s, .DragEnd { id: old_id }, 90.0, 120.0)
+    pin.update_state(mut s, .Close { id: old_id }, 0.0, 0.0)
+
+    let ix = s.panels.len() - 1u64
+    assert s.panels[ix].id == new_id
+    assert s.panels[ix].scale == 1.0
+    assert s.panels[ix].origin_x == -640.0 && s.panels[ix].origin_y == -200.0
+    assert !s.panels[ix].dragging
+    assert s.panels[ix].rgba == pixels
+    assert s.pending_copy.is_none() && s.pending_save.is_none() && s.pending_menu.is_none()
+}

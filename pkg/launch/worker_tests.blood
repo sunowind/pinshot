@@ -50,3 +50,19 @@ test "native worker bridge rejects invalid arguments and stopped calls safely" {
         assert launch.WorkerNative.shell_worker_alive() == 0i32
     }
 }
+
+test "worker idle stop and shutdown stay safe before any worker starts" {
+    provide { launch.WorkerNative } {
+        assert launch.WorkerNative.worker_stop_idle() == 1i32
+        assert launch.WorkerNative.worker_poll() == 0i32
+        assert launch.WorkerNative.shell_worker_alive() == 0i32
+        launch.WorkerNative.shell_worker_shutdown(0i32)
+        launch.WorkerNative.shell_worker_shutdown(-1i32)
+        assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_SHUTDOWN, 0i32) < 0i32
+        assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_PREFS_SYNC, 0i32) < 0i32
+        assert launch.WorkerNative.shell_worker_send(launch.WORKER_CMD_SWITCH_COMMAND, 0i32) < 0i32
+        launch.WorkerNative.worker_stop()
+        assert launch.WorkerNative.worker_stop_idle() == 1i32
+        assert launch.WorkerNative.worker_poll() == 0i32
+    }
+}

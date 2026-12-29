@@ -230,3 +230,56 @@ test "center and outer half of a handle resize without jumping on click" {
     assert capture.drag(area, outer, 113, 70, 113, 70, 200, 150) == area
     assert capture.drag(area, outer, 113, 70, 123, 70, 200, 150) == .Some(sel_box(10, 20, 120, 120))
 }
+
+test "tiny and reverse zero-area select drags normalize or reject" {
+    assert capture.drag(.None, .Select, 40, 40, 40, 40, 100, 80) is .None
+    assert capture.drag(.None, .Select, 40, 40, 40, 41, 100, 80) is .None
+    assert capture.drag(.None, .Select, 40, 40, 41, 40, 100, 80) is .None
+    let .Some(one) = capture.drag(.None, .Select, 41, 41, 40, 40, 100, 80) else {
+        assert false
+        return
+    }
+    assert one == sel_box(40, 40, 41, 41)
+    let .Some(reverse_tiny) = capture.drag(.None, .Select, 40, 40, 41, 41, 100, 80) else {
+        assert false
+        return
+    }
+    assert reverse_tiny == one
+    let .Some(clipped_reverse) = capture.drag(.None, .Select, 120, 90, -10, -10, 100, 80) else {
+        assert false
+        return
+    }
+    assert clipped_reverse == sel_box(0, 0, 100, 80)
+}
+
+test "space pan clamps against each display border without resizing" {
+    let area: Option<capture.Box> = .Some(sel_box(20, 30, 70, 60))
+    let move_it = capture.hit(area, 30, 35, true)
+    assert move_it is .Move
+
+    let .Some(left) = capture.drag(area, move_it, 30, 35, -500, 35, 200, 150) else {
+        assert false
+        return
+    }
+    assert left == sel_box(0, 30, 50, 60)
+    let .Some(right) = capture.drag(area, move_it, 30, 35, 500, 35, 200, 150) else {
+        assert false
+        return
+    }
+    assert right == sel_box(150, 30, 200, 60)
+    let .Some(top) = capture.drag(area, move_it, 30, 35, 30, -500, 200, 150) else {
+        assert false
+        return
+    }
+    assert top == sel_box(20, 0, 70, 30)
+    let .Some(bottom) = capture.drag(area, move_it, 30, 35, 30, 500, 200, 150) else {
+        assert false
+        return
+    }
+    assert bottom == sel_box(20, 120, 70, 150)
+    let .Some(corner) = capture.drag(area, move_it, 30, 35, 500, -500, 200, 150) else {
+        assert false
+        return
+    }
+    assert corner == sel_box(150, 0, 200, 30)
+}

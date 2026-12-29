@@ -190,3 +190,70 @@ test "standalone survives ten open-close rounds and still accepts work" {
     assert launch.complete(mut s, 11u64) is .Idle
     assert !launch.should_exit(s)
 }
+
+test "promoted capture becomes active and dedups while queued siblings fill the queue" {
+    let s = launch.new(.Standalone)
+    assert launch.submit(mut s, .PinClipboard) is .Started { request: launch.Request { id: 1u64, kind: .PinClipboard } }
+    assert launch.submit(mut s, .Capture) is .Queued { request: launch.Request { id: 2u64, kind: .Capture } }
+
+    let i: u64 = 0u64
+    while i < launch.MAX_QUEUE - 1u64 {
+        let submitted = launch.submit(mut s, .PinClipboard)
+        let .Queued { request } = submitted else { assert false; return }
+        assert request.id == 3u64 + i
+        assert request.kind is .PinClipboard
+        i += 1u64
+    }
+    assert s.queue.len() == launch.MAX_QUEUE
+    assert launch.submit(mut s, .Capture) is .RejectedQueueFull
+    assert s.next_id == 3u64 + (launch.MAX_QUEUE - 1u64)
+
+    assert launch.complete(mut s, 1u64) is .Next { request: launch.Request { id: 2u64, kind: .Capture } }
+    assert s.queue.len() == launch.MAX_QUEUE - 1u64
+    assert launch.submit(mut s, .Capture) is .Reused { id: 2u64 }
+    let fill_id = 3u64 + (launch.MAX_QUEUE - 1u64)
+    let queued = launch.submit(mut s, .PinClipboard)
+    let .Queued { request } = queued else { assert false; return }
+    assert request.id == fill_id && request.kind is .PinClipboard
+    assert s.queue.len() == launch.MAX_QUEUE
+    assert launch.submit(mut s, .Capture) is .Reused { id: 2u64 }
+    assert launch.submit(mut s, .PinClipboard) is .RejectedQueueFull
+
+    assert launch.complete(mut s, 2u64) is .Next { request: launch.Request { id: 3u64, kind: .PinClipboard } }
+    let last_id = 3u64 + (launch.MAX_QUEUE - 1u64)
+    let next: u64 = 3u64
+    while next < last_id {
+        let result = launch.complete(mut s, next)
+        let .Next { request } = result else { assert false; return }
+        assert request.id == next + 1u64 && request.kind is .PinClipboard
+        next += 1u64
+    }
+    assert launch.complete(mut s, last_id) is .Idle
+    assert s.next_id == last_id + 1u64
+}
+
+test "mode switches preserve active and queued work while stale completions stay stale" {
+    let s = launch.new(.Standalone)
+    launch.open_pin(mut s)
+    assert launch.submit(mut s, .PinClipboard) is .Started { request: launch.Request { id: 1u64, kind: .PinClipboard } }
+    assert launch.submit(mut s, .Capture) is .Queued { request: launch.Request { id: 2u64, kind: .Capture } }
+    assert launch.submit(mut s, .PinClipboard) is .Queued { request: launch.Request { id: 3u64, kind: .PinClipboard } }
+
+    s.mode = .Command
+    assert !launch.should_exit(s)
+    assert launch.complete(mut s, 99u64) is .Stale
+    assert launch.complete(mut s, 1u64) is .Next { request: launch.Request { id: 2u64, kind: .Capture } }
+    assert launch.complete(mut s, 1u64) is .Stale
+    assert s.active is .Some(launch.Request { id: 2u64, kind: .Capture })
+    assert s.queue.len() == 1u64
+
+    s.mode = .Standalone
+    assert launch.complete(mut s, 2u64) is .Next { request: launch.Request { id: 3u64, kind: .PinClipboard } }
+    assert launch.complete(mut s, 3u64) is .Idle
+    assert launch.close_pin(mut s)
+    assert launch.is_quiescent(s)
+    assert !launch.should_exit(s)
+
+    s.mode = .Command
+    assert launch.should_exit(s)
+}

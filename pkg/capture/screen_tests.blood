@@ -162,3 +162,24 @@ test "native screen wrappers keep parity with pure selection snapping without to
         assert !capture.upload_native_external(1u64, 0u64, 2u64)
     }
 }
+
+test "crop_rect matches crop for reverse tiny and zero-area selections" {
+    let src = sample_image(20u32, 10u32)
+    let .Some(rect) = capture.crop_rect(20u32, 10u32, 10.0, 5.0, 2.01, 1.01, 2.0, 1.0) else {
+        assert false
+        return
+    }
+    assert rect == capture.CropRect { x: 4u32, y: 2u32, width: 1u32, height: 1u32 }
+    assert check_rect_matches_crop(src, 10.0, 5.0, 2.01, 1.01, 2.0, 1.0)
+    let .Some(img) = capture.crop(src, 10.0, 5.0, 2.01, 1.01, 2.0, 1.0) else {
+        assert false
+        return
+    }
+    assert img.width == 1u32 && img.height == 1u32
+    assert img.pixels[0u64] == 4u8 && img.pixels[1u64] == 2u8
+
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 4.0, 2.0, 4.0, 3.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 4.0, 2.0, 5.0, 2.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, 30.0, 20.0, 15.0, 7.0) is .None
+    assert capture.crop_rect(20u32, 10u32, 10.0, 5.0, -5.0, -5.0, -1.0, -1.0) is .None
+}

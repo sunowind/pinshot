@@ -116,3 +116,68 @@ test "encode_image_png round-trips opaque and translucent images without extra p
     let bad_len = pinclip.RgbaImage { width: 2u32, height: 1u32, pixels: [1u8, 2u8, 3u8, 4u8] }
     assert (try pinclip.encode_image_png(move bad_len)) is .Err(.InvalidInput { .. })
 }
+
+test "PNG round-trips 1x1 pixels, odd sizes and mixed alpha values" {
+    let transparent: Vec<u8> = [0u8, 0u8, 0u8, 0u8]
+    let png0: Vec<u8> = pinclip.encode_rgba_png(transparent, 1u32, 1u32)?
+    let img0: pinclip.RgbaImage = pinclip.decode_png(png0)?
+    assert img0.width == 1u32 && img0.height == 1u32
+    assert img0.pixels == transparent
+
+    let semi: Vec<u8> = [10u8, 20u8, 30u8, 128u8]
+    let png1: Vec<u8> = pinclip.encode_rgba_png(semi, 1u32, 1u32)?
+    let img1: pinclip.RgbaImage = pinclip.decode_png(png1)?
+    assert img1.width == 1u32 && img1.height == 1u32
+    assert img1.pixels == semi
+
+    let pixels: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 7u32 {
+        let x: u32 = 0u32
+        while x < 13u32 {
+            pixels.push(((x * 17u32 + y * 5u32) % 256u32).to_u8())
+            pixels.push(((y * 31u32 + x * 3u32) % 256u32).to_u8())
+            pixels.push(((x + y) * 9u32 % 256u32).to_u8())
+            let a = (x + y) % 3u32
+            pixels.push(if a == 0u32 { 0u8 } else if a == 1u32 { 128u8 } else { 255u8 })
+            x += 1u32
+        }
+        y += 1u32
+    }
+    assert pixels.len() == 13u64 * 7u64 * 4u64
+    let expected: Vec<u8> = pixels.clone()
+    let png: Vec<u8> = pinclip.encode_rgba_png(pixels, 13u32, 7u32)?
+    let decoded: pinclip.RgbaImage = pinclip.decode_png(png)?
+    assert decoded.width == 13u32 && decoded.height == 7u32
+    assert decoded.pixels == expected
+}
+
+test "corrupted PNG inputs and mismatched RGBA lengths are rejected cleanly" {
+    let empty: [u8; 0] = []
+    assert (try pinclip.decode_png(empty)) is .Err(.InvalidImage { .. })
+
+    let short_sig: [u8; 4] = [0x89u8, 0x50u8, 0x4eu8, 0x47u8]
+    assert (try pinclip.decode_png(short_sig)) is .Err(.InvalidImage { .. })
+
+    let sig_only: [u8; 8] = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    assert (try pinclip.decode_png(sig_only)) is .Err(.InvalidImage { .. })
+
+    let bad_sig: [u8; 8] = [0x00u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    assert (try pinclip.decode_png(bad_sig)) is .Err(.InvalidImage { .. })
+
+    let rgba: Vec<u8> = [10u8, 20u8, 30u8, 255u8]
+    let png: Vec<u8> = pinclip.encode_rgba_png(rgba, 1u32, 1u32)?
+    let truncated: Vec<u8> = png.slice(0u64, png.len() / 2u64)
+    assert (try pinclip.decode_png(truncated)) is .Err(.InvalidImage { .. })
+
+    let eight: Vec<u8> = [1u8, 2u8, 3u8, 255u8, 4u8, 5u8, 6u8, 128u8]
+    assert (try pinclip.encode_rgba_png(eight, 2u32, 2u32)) is .Err(.InvalidInput { .. })
+    assert (try pinclip.encode_rgba_png(eight, 1u32, 1u32)) is .Err(.InvalidInput { .. })
+    let three: Vec<u8> = [1u8, 2u8, 3u8]
+    assert (try pinclip.encode_rgba_png(three, 1u32, 1u32)) is .Err(.InvalidInput { .. })
+
+    let short_img = pinclip.RgbaImage { width: 2u32, height: 1u32, pixels: [1u8, 2u8, 3u8, 4u8] }
+    assert (try pinclip.encode_image_png(move short_img)) is .Err(.InvalidInput { .. })
+    let long_img = pinclip.RgbaImage { width: 1u32, height: 1u32, pixels: eight }
+    assert (try pinclip.encode_image_png(move long_img)) is .Err(.InvalidInput { .. })
+}

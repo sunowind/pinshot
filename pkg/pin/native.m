@@ -86,10 +86,18 @@ int32_t pinshot_context_menu(void) {
         PinshotMenuTarget *target = [PinshotMenuTarget new];
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
         NSArray<NSString *> *titles = @[@"复制", @"另存为…", @"恢复初始显示尺寸", @"关闭"];
+        NSArray<NSString *> *symbols = @[@"doc.on.doc", @"square.and.arrow.down", @"arrow.counterclockwise", @"xmark.circle"];
+        NSArray<NSString *> *equivalents = @[@"c", @"s", @"0", @""];
         for (NSUInteger i = 0; i < titles.count; ++i) {
             if (i == 3) [menu addItem:[NSMenuItem separatorItem]];
             NSMenuItem *item = [menu addItemWithTitle:titles[i] action:@selector(choose:)
-                                       keyEquivalent:i == 0 ? @"c" : i == 1 ? @"s" : @""];
+                                       keyEquivalent:equivalents[i]];
+            NSImage *icon = [NSImage imageWithSystemSymbolName:symbols[i]
+                                     accessibilityDescription:titles[i]];
+            if (icon) {
+                icon.template = YES;
+                item.image = icon;
+            }
             item.target = target;
             item.tag = (NSInteger)i + 1;
         }

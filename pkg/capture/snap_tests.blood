@@ -84,3 +84,100 @@ test "boundary snap ignores flat low-contrast regions" {
     assert capture.snap_vertical_edge(flat, 200, 150, 80, 20, 120, 4).is_none()
     assert capture.snap_horizontal_edge(flat, 200, 150, 60, 20, 160, 4).is_none()
 }
+
+test "stacked overlapping windows preserve Z-order and Tab cycles every depth" {
+    let front = capture.WindowRect { area: capture.Box { x0: 100, y0: 100, x1: 240, y1: 240 }, layer: 0 }
+    let middle = capture.WindowRect { area: capture.Box { x0: 80, y0: 80, x1: 280, y1: 280 }, layer: 0 }
+    let back = capture.WindowRect { area: capture.Box { x0: 40, y0: 40, x1: 360, y1: 360 }, layer: 0 }
+    let dup = capture.WindowRect { area: capture.Box { x0: 100, y0: 100, x1: 240, y1: 240 }, layer: 0 }
+    let outside = capture.WindowRect { area: capture.Box { x0: 400, y0: 20, x1: 500, y1: 120 }, layer: 0 }
+    let wins: Vec<capture.WindowRect> = [front, middle, dup, back, outside]
+
+    let cands = capture.window_candidates_at(wins.view_of(), 150, 150)
+    assert cands.len() == 3u64
+    assert cands[0u64] == front.area
+    assert cands[1u64] == middle.area
+    assert cands[2u64] == back.area
+    assert capture.window_hit(wins.view_of(), 150, 150, 0u64) == .Some(front.area)
+    assert capture.window_hit(wins.view_of(), 150, 150, 1u64) == .Some(middle.area)
+    assert capture.window_hit(wins.view_of(), 150, 150, 2u64) == .Some(back.area)
+    assert capture.window_hit(wins.view_of(), 150, 150, 3u64) == .Some(front.area)
+
+    let (m1, d1) = capture.snap_step_tab(.Window, 0u64, cands.len())
+    assert m1 == .Window && d1 == 1u64
+    let (m2, d2) = capture.snap_step_tab(m1, d1, cands.len())
+    assert m2 == .Window && d2 == 2u64
+    let (m3, d3) = capture.snap_step_tab(m2, d2, cands.len())
+    assert m3 == .Off && d3 == 0u64
+    let (m4, d4) = capture.snap_step_tab(m3, d3, cands.len())
+    assert m4 == .Window && d4 == 0u64
+    assert capture.window_hit(wins.view_of(), 10, 10, 0u64).is_none()
+}
+
+test "uniform solid frames never drift and Option bypasses snapping" {
+    let solid = pinclip.RgbaImage {
+        width: 200u32
+        height: 150u32
+        pixels: Vec.filled<u8>(200u64 * 150u64 * 4u64, 128u8)
+    }
+    let .Some(plain) = capture.snap_select_box(solid, 200, 150, 40, 30, 120, 90, capture.SnapMods {}) else {
+        assert false
+        return
+    }
+    assert plain == capture.Box { x0: 40, y0: 30, x1: 120, y1: 90 }
+    let .Some(opt) = capture.snap_select_box(solid, 200, 150, 40, 30, 120, 90, capture.SnapMods { opt: true }) else {
+        assert false
+        return
+    }
+    assert opt == plain
+
+    let area = capture.Box { x0: 40, y0: 30, x1: 100, y1: 80 }
+    let right_g = capture.Gesture.Resize { left: false, top: false, right: true, bottom: false }
+    let .Some(resize) = capture.snap_resize_box(solid, 200, 150, area, right_g, 100, 55, 115, 55, capture.SnapMods {}) else {
+        assert false
+        return
+    }
+    assert resize == capture.Box { x0: 40, y0: 30, x1: 115, y1: 80 }
+    assert capture.snap_select_box(solid, 200, 150, 50, 50, 50, 90, capture.SnapMods {}) is .None
+}
+
+test "Shift square selection stays square and clips at screen edges" {
+    let solid = pinclip.RgbaImage {
+        width: 400u32
+        height: 300u32
+        pixels: Vec.filled<u8>(400u64 * 300u64 * 4u64, 64u8)
+    }
+    let shift = capture.SnapMods { shift: true }
+
+    // Right edge clamps the horizontal side while keeping a square.
+    let .Some(right) = capture.snap_select_box(solid, 400, 300, 360, 80, 500, 300, shift) else {
+        assert false
+        return
+    }
+    assert right == capture.Box { x0: 360, y0: 80, x1: 400, y1: 120 }
+
+    // Bottom edge clamps the vertical side while keeping a square.
+    let .Some(bottom) = capture.snap_select_box(solid, 400, 300, 100, 260, 500, 400, shift) else {
+        assert false
+        return
+    }
+    assert bottom == capture.Box { x0: 100, y0: 260, x1: 140, y1: 300 }
+
+    // Reverse drag past the top-left corner clips to (0, 0) with equal sides.
+    let .Some(top_left) = capture.snap_select_box(solid, 400, 300, 30, 40, -100, -100, shift) else {
+        assert false
+        return
+    }
+    assert top_left == capture.Box { x0: 0, y0: 10, x1: 30, y1: 40 }
+
+    // Top edge clamps a reverse drag near the display border.
+    let .Some(top) = capture.snap_select_box(solid, 400, 300, 100, 5, 200, -50, shift) else {
+        assert false
+        return
+    }
+    assert top == capture.Box { x0: 100, y0: 0, x1: 105, y1: 5 }
+
+    // A zero-length axis cannot form a square.
+    assert capture.snap_select_box(solid, 400, 300, 400, 100, 500, 200, shift) is .None
+    assert capture.snap_select_box(solid, 400, 300, 100, 100, 100, 200, shift) is .None
+}

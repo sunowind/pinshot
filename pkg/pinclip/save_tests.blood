@@ -131,3 +131,39 @@ test "save_png write failure message omits path and image bytes" {
         }
     }
 }
+
+test "save_png rejects empty and invalid pixel buffers without creating a target" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/exports")?
+        let existing: Vec<u8> = [7u8, 8u8, 9u8]
+        std.sys.Fs.write("/exports/keep.png", existing)?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/exports/new.png"))
+
+        let empty: [u8; 0] = []
+        assert (try pinclip.save_png(empty, 0u32, 0u32)) is .Err(.InvalidInput { .. })
+        let one_pixel: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+        assert (try pinclip.save_png(one_pixel, 2u32, 2u32)) is .Err(.InvalidInput { .. })
+        assert (try pinclip.save_png(one_pixel, 1u32, 0u32)) is .Err(.InvalidInput { .. })
+        let short: Vec<u8> = [1u8, 2u8, 3u8]
+        assert (try pinclip.save_png(short, 1u32, 1u32)) is .Err(.InvalidInput { .. })
+
+        assert ui.desktop.MemoryDesktopCtrl.save_calls().is_empty()
+        assert !(std.sys.Fs.exists("/exports/new.png")?)
+        assert std.sys.Fs.read("/exports/keep.png")? == existing
+    }
+}
+
+test "save_png replaces a larger existing target and preserves nearby siblings" {
+    provide { ui.desktop.Host.Memory, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/exports/nested")?
+        std.sys.Fs.write("/exports/nested/sibling.bin", [1u8, 1u8, 1u8])?
+        std.sys.Fs.write("/exports/target.png", Vec.filled<u8>(128u64, 200u8))?
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/exports/target.png"))
+
+        let rgba: Vec<u8> = rgba_fixture()
+        assert pinclip.save_png(rgba, 2u32, 2u32)?
+        let expected: Vec<u8> = pinclip.encode_rgba_png(rgba, 2u32, 2u32)?
+        assert std.sys.Fs.read("/exports/target.png")? == expected
+        assert std.sys.Fs.read("/exports/nested/sibling.bin")? == [1u8, 1u8, 1u8]
+    }
+}

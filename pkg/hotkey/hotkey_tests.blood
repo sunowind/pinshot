@@ -336,3 +336,101 @@ test "stub enable_spec supports defaults, modifiers, F keys and conflicts" {
     assert s.poll() == hotkey.CAPTURE
     assert s.poll() == hotkey.CLIPBOARD
 }
+
+test "KeySpec encodes letters, digits and F1 to F12 with decodable labels" {
+    let i: i32 = 0i32
+    while i < 26i32 {
+        let letter = 65i32 + i
+        let spec = hotkey.spec_from_letter(letter)
+        assert spec != 0i32
+        assert hotkey.is_valid_spec(spec)
+        let ch = std.text.from_scalar(letter.to_u32())
+        let parts: Vec<str> = ["⇧⌘", ch]
+        assert hotkey.spec_label(spec) == std.text.join(parts, "")
+        let offset = spec - (hotkey.SPEC_VALID + hotkey.MOD_CMD + hotkey.MOD_SHIFT)
+        assert offset >= 0i32 && offset <= 255i32
+        i += 1i32
+    }
+
+    let digit_keycodes: Vec<i32> = [29i32, 18i32, 19i32, 20i32, 21i32, 23i32, 22i32, 26i32, 28i32, 25i32]
+    let d: u64 = 0u64
+    while d < digit_keycodes.len() {
+        let spec = hotkey.SPEC_VALID + hotkey.MOD_CMD + digit_keycodes[d]
+        assert hotkey.is_valid_spec(spec)
+        let ch = std.text.from_scalar((48u32 + d.to_u32()))
+        let parts: Vec<str> = ["⌘", ch]
+        assert hotkey.spec_label(spec) == std.text.join(parts, "")
+        d += 1u64
+    }
+
+    let f_keycodes: Vec<i32> = [122i32, 120i32, 99i32, 118i32, 96i32, 97i32, 98i32, 100i32, 101i32, 109i32, 103i32, 111i32]
+    let f: u64 = 0u64
+    while f < f_keycodes.len() {
+        let plain = hotkey.SPEC_VALID + f_keycodes[f]
+        assert hotkey.is_valid_spec(plain)
+        assert hotkey.spec_label(plain) == "F${f + 1u64}"
+        let shifted = hotkey.SPEC_VALID + hotkey.MOD_OPT + hotkey.MOD_SHIFT + f_keycodes[f]
+        assert hotkey.is_valid_spec(shifted)
+        assert hotkey.spec_label(shifted) == "⌥⇧F${f + 1u64}"
+        f += 1u64
+    }
+}
+
+test "all modifier combinations follow the packed layout and validation rules" {
+    let bit: i32 = 0i32
+    while bit < 16i32 {
+        let mods = bit * 256i32
+        let spec = hotkey.SPEC_VALID + mods + 0i32
+        let has_command_mod = (bit & 1i32) != 0i32 || (bit & 4i32) != 0i32 || (bit & 8i32) != 0i32
+        assert hotkey.is_valid_spec(spec) == has_command_mod
+        if has_command_mod {
+            let parts: Vec<str> = []
+            if (bit & 8i32) != 0i32 { parts.push("⌃") }
+            if (bit & 4i32) != 0i32 { parts.push("⌥") }
+            if (bit & 2i32) != 0i32 { parts.push("⇧") }
+            if (bit & 1i32) != 0i32 { parts.push("⌘") }
+            parts.push("A")
+            assert hotkey.spec_label(spec) == std.text.join(parts, "")
+            assert hotkey.validate_specs(spec, spec) == hotkey.ERR_DUPLICATE
+            let other = hotkey.SPEC_VALID + mods + 11i32
+            if hotkey.is_valid_spec(other) {
+                assert hotkey.validate_specs(spec, other) == hotkey.OK
+            }
+        } else {
+            assert hotkey.spec_label(spec) == ""
+        }
+        bit += 1i32
+    }
+}
+
+test "spec conflict rollback preserves active specs, queued presses and counters" {
+    let s = hotkey.Stub.new()
+    let f1 = hotkey.SPEC_VALID + 122i32
+    let f2 = hotkey.SPEC_VALID + 120i32
+    let cmd_a = hotkey.SPEC_VALID + hotkey.MOD_CMD + 0i32
+    let opt_shift_f1 = hotkey.SPEC_VALID + hotkey.MOD_OPT + hotkey.MOD_SHIFT + 122i32
+
+    assert s.enable_spec(f1, cmd_a) == hotkey.OK
+    s.press_capture()
+    s.release_capture()
+    s.press_clipboard()
+    s.release_clipboard()
+    s.conflict(f2)
+
+    assert s.enable_spec(f2, opt_shift_f1) == hotkey.ERR_CONFLICT
+    assert s.active_capture_spec() == .Some(f1)
+    assert s.active_clipboard_spec() == .Some(cmd_a)
+    assert s.active_capture() is .None && s.active_clipboard() is .None
+    assert s.queued() == 2u64
+    assert s.enable_calls() == 2u64 && s.change_calls() == 1u64
+    assert s.poll() == hotkey.CAPTURE
+    assert s.poll() == hotkey.CLIPBOARD
+    assert s.active_capture_spec() == .Some(f1)
+
+    s.clear_conflicts()
+    assert s.enable_spec(f2, opt_shift_f1) == hotkey.OK
+    assert s.active_capture_spec() == .Some(f2)
+    assert s.active_clipboard_spec() == .Some(opt_shift_f1)
+    assert s.queued() == 0u64
+    assert s.change_calls() == 2u64
+}
