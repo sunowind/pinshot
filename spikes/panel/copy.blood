@@ -1,0 +1,34 @@
+namespace panel
+
+/// Dispatch once, outside the pure Runner update callback. Zoom affects only layout.
+pub fn flush_copy(mut s: State) needs { ui.desktop.Host } fails { pinclip.Error } {
+    let .Some(id) = s.pending_copy else { return }
+    s.pending_copy = .None
+    for p in s.panels {
+        if p.id == id {
+            pinclip.copy_rgba_png(p.rgba.view_of(), p.px_w.to_u32(), p.px_h.to_u32())?
+            return
+        }
+    }
+}
+
+pub fn read_panel() -> Option<Panel> needs { ui.desktop.Host } fails { pinclip.Error } {
+    let source = pinclip.read_image()?
+    let .Some(img) = move source else { return .None }
+    let w = img.width.to_u64()
+    let h = img.height.to_u64()
+    .Some(Panel {
+        id: PANEL_1_ID, px_w: w, px_h: h, rgba: move img.pixels
+        image: ui.ImageId.none(), uploaded: false
+        scale: std.num.min(1.0, 800.0 / std.num.max(w, h).to_f32())
+        origin_x: 0.0, origin_y: 0.0, drag_start_x: 0.0, drag_start_y: 0.0, dragging: false
+    })
+}
+
+pub fn center_image(mut p: Panel, area: ui.Rect, backing: f32) {
+    let w = p.px_w.to_f32()
+    let h = p.px_h.to_f32()
+    p.scale = std.num.min(1.0 / std.num.max(1.0, backing), 0.8 * std.num.min(area.w / w, area.h / h))
+    p.origin_x = area.x + (area.w - w * p.scale) / 2.0
+    p.origin_y = area.y + (area.h - h * p.scale) / 2.0
+}

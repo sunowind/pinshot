@@ -1,0 +1,73 @@
+namespace focus
+priv extern service Probe {
+    fn restore(host: u64) -> i32 = "pinshot_restore"
+    fn is_key(host: u64) -> i32 = "pinshot_is_key"
+    fn sample(label: [u8]) = "pinshot_probe"
+}
+priv fn panel() -> ui.Window needs { ui.WindowHost } {
+    ui.Window.open(320.0, 200.0, "Pinshot Probe", .Dark, .FloatingPanel { start_hidden: true })
+}
+pub fn main() {
+    provide { Probe, ui.WindowHost } {
+        let a = panel()
+        assert a.is_open()
+        Probe.sample("hidden")
+        a.set_visible(true)
+        Probe.sample("one empty")
+        let b = panel()
+        let c = panel()
+        assert b.is_open() && c.is_open()
+        b.set_visible(true)
+        c.set_visible(true)
+        Probe.sample("three empty")
+        assert Probe.is_key(c.host_handle()) == 1
+        a.set_visible(false)
+        b.set_visible(false)
+        Probe.sample("only C")
+        a.set_visible(true)
+        b.set_visible(true)
+        Probe.sample("default restore")
+        c.set_visible(true)
+        Probe.sample("reselect C")
+        assert Probe.is_key(c.host_handle()) == 1
+        // Restore without assigning keyboard focus to either old panel.
+        a.set_visible(false)
+        b.set_visible(false)
+        assert Probe.restore(a.host_handle()) == 1
+        assert Probe.restore(b.host_handle()) == 1
+        Probe.sample("passive restore")
+        assert Probe.is_key(a.host_handle()) == 0
+        assert Probe.is_key(b.host_handle()) == 0
+        // After a pin action only, present the new target last.
+        c.set_visible(true)
+        Probe.sample("final target")
+        assert Probe.is_key(c.host_handle()) == 1
+        // One reusable CPU buffer and one independent GPU upload per panel.
+        let pixels = Vec.filled<u8>(1920 * 1080 * 4, 255)
+        Probe.sample("source RGBA")
+        let first = a.upload_image(pixels.view_of(), 1920, 1080)
+        assert !first.is_none()
+        Probe.sample("one texture")
+        let second = b.upload_image(pixels.view_of(), 1920, 1080)
+        let third = c.upload_image(pixels.view_of(), 1920, 1080)
+        assert !second.is_none() && !third.is_none()
+        Probe.sample("three textures")
+        b.release_image(second)
+        c.release_image(third)
+        b.close()
+        c.close()
+        Probe.sample("two released")
+        for i in 0..10 {
+            let tmp = panel()
+            assert tmp.is_open()
+            let extra = tmp.upload_image(pixels.view_of(), 1920, 1080)
+            assert !extra.is_none()
+            tmp.release_image(extra)
+            tmp.close()
+            Probe.sample("cycle ${i + 1}")
+        }
+        a.release_image(first)
+        a.close()
+        Probe.sample("closed")
+    }
+}

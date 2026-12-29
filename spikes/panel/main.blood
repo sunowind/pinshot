@@ -1,0 +1,302 @@
+/// Two generated images for the native Pinshot spike.
+namespace panel
+
+pub const PANEL_1_ID: u64 = 1u64
+pub const PANEL_2_ID: u64 = 2u64
+pub const MIN_SCALE: f32 = 0.25
+pub const MAX_SCALE: f32 = 4.0
+
+@derive(Copy)
+pub enum Msg {
+    Close { id: u64 }
+    Copy { id: u64 }
+    Zoom { id: u64, dy: f32 }
+    DragStart { id: u64 }
+    DragMove { id: u64, dx: f32, dy: f32 }
+    DragEnd { id: u64, dx: f32, dy: f32 }
+}
+
+pub struct Panel {
+    pub id: u64
+    pub px_w: u64
+    pub px_h: u64
+    pub rgba: Vec<u8>
+    pub image: ui.ImageId
+    pub uploaded: bool
+    pub scale: f32
+    pub origin_x: f32
+    pub origin_y: f32
+    pub drag_start_x: f32
+    pub drag_start_y: f32
+    pub dragging: bool
+}
+
+pub struct State {
+    pub panels: Vec<Panel>
+    pub pending_copy: Option<u64>
+}
+
+/// Generates straight-alpha sRGB RGBA8 test pixels (gradient plus 16 px checker).
+pub fn make_test_image(w: u64, h: u64, seed: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let denom_w = if w > 1u64 { w - 1u64 } else { 1u64 }
+    let denom_h = if h > 1u64 { h - 1u64 } else { 1u64 }
+    let n = w * h
+    let i: u64 = 0u64
+    while i < n {
+        let x = i % w
+        let y = i / w
+        let r = ((x * 255u64) / denom_w).to_u8()
+        let g = ((y * 255u64) / denom_h).to_u8()
+        let checker = ((x / 16u64) + (y / 16u64)) % 2u64 == 0u64
+        out.push(r)
+        out.push(g)
+        out.push(if checker { 220u8 } else { seed })
+        out.push(255u8)
+        i += 1u64
+    }
+    out
+}
+
+pub fn new_panel(id: u64, px_w: u64, px_h: u64, seed: u8, origin_x: f32, origin_y: f32) -> Panel {
+    Panel {
+        id
+        px_w
+        px_h
+        rgba: make_test_image(px_w, px_h, seed)
+        image: ui.ImageId.none()
+        uploaded: false
+        scale: 1.0
+        origin_x
+        origin_y
+        drag_start_x: origin_x
+        drag_start_y: origin_y
+        dragging: false
+    }
+}
+
+/// Initial two test panels; separate ids/origins exercise multi-window lifecycle.
+pub fn initial_state() -> State {
+    let panels: Vec<Panel> = []
+    panels.push(new_panel(PANEL_1_ID, 160u64, 100u64, 70u8, 120.0, 520.0))
+    panels.push(new_panel(PANEL_2_ID, 120u64, 120u64, 20u8, 340.0, 360.0))
+    State { panels, pending_copy: .None }
+}
+
+fn find_panel(s: State, id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.panels.len() {
+        if s.panels[i].id == id { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn panel_width(s: State, id: u64) -> f32 {
+    match find_panel(s, id) {
+        .Some(ix) => s.panels[ix].px_w.to_f32() * s.panels[ix].scale
+        .None => 0.0
+    }
+}
+
+pub fn panel_height(s: State, id: u64) -> f32 {
+    match find_panel(s, id) {
+        .Some(ix) => s.panels[ix].px_h.to_f32() * s.panels[ix].scale
+        .None => 0.0
+    }
+}
+
+pub fn clamp_scale(scale: f32) -> f32 {
+    if scale < MIN_SCALE { MIN_SCALE } else if scale > MAX_SCALE { MAX_SCALE } else { scale }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    let i: u64 = 0u64
+    while i < s.panels.len() {
+        let id = s.panels[i].id
+        let w = s.panels[i].px_w.to_f32() * s.panels[i].scale
+        let h = s.panels[i].px_h.to_f32() * s.panels[i].scale
+        let ox = s.panels[i].origin_x
+        let oy = s.panels[i].origin_y
+        sh.window_with(id, "Pinshot test panel ${id}", ui.app.WindowSpec {
+            kind: .FloatingPanel {
+                size: ui.Size { w, h }
+                origin: .Some(ui.app.Point.new(ox, oy))
+                min: .Some(ui.Size { w: 24.0, h: 24.0 })
+                focus: .NonActivating
+                close: .Close
+            }
+        })
+        i += 1u64
+    }
+}
+
+pub fn draw_panel(id: u64, s: State, mut v: ui.View<Msg>) {
+    let ix = match find_panel(s, id) {
+        .Some(i) => i
+        .None => return
+    }
+    let dw = panel_width(s, id)
+    let dh = panel_height(s, id)
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 24u8, 30u8, 1.0)), clip_children: true })
+    v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }, Msg.Copy { id })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Close { id })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
+        v.image("image", ui.Size { w: dw, h: dh }, s.panels[ix].image)
+    }
+    v.on_drag { ev => match ev.kind {
+        .Start => .Some(Msg.DragStart { id })
+        .Move => .Some(Msg.DragMove { id, dx: ev.dx, dy: ev.dy })
+        .End => .Some(Msg.DragEnd { id, dx: ev.dx, dy: ev.dy })
+        .Cancel => .Some(Msg.DragEnd { id, dx: ev.dx, dy: ev.dy })
+    } }
+    v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down), { move e =>
+        match e.kind {
+            .Down { button: .Left, clicks: 2 } => .Send(Msg.Close { id })
+            .Wheel { dy, .. } => .Send(Msg.Zoom { id, dy })
+            _ => .Pass
+        }
+    })
+}
+
+fn draw(wid: u64, s: State, mut v: ui.View<Msg>) {
+    draw_panel(wid, s, mut v)
+}
+
+pub fn update_state(mut s: State, move msg: Msg) {
+    match move msg {
+        .Close { id } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    let _ = try { s.panels.remove(ix)? } catch { std.NotFound {} => return }
+                }
+                .None => ()
+            }
+        }
+        .Copy { id } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    s.pending_copy = .Some(id)
+                }
+                .None => ()
+            }
+        }
+        .Zoom { id, dy } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    if dy != 0.0 {
+                        let next = if dy < 0.0 { s.panels[ix].scale * 1.1 } else { s.panels[ix].scale / 1.1 }
+                        s.panels[ix].scale = clamp_scale(next)
+                    }
+                }
+                .None => ()
+            }
+        }
+        .DragStart { id } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    s.panels[ix].drag_start_x = s.panels[ix].origin_x
+                    s.panels[ix].drag_start_y = s.panels[ix].origin_y
+                    s.panels[ix].dragging = true
+                }
+                .None => ()
+            }
+        }
+        .DragMove { id, dx, dy } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    if s.panels[ix].dragging {
+                        s.panels[ix].origin_x = s.panels[ix].drag_start_x + dx
+                        s.panels[ix].origin_y = s.panels[ix].drag_start_y - dy
+                    }
+                }
+                .None => ()
+            }
+        }
+        .DragEnd { id, dx, dy } => {
+            match find_panel(s, id) {
+                .Some(ix) => {
+                    if s.panels[ix].dragging {
+                        s.panels[ix].origin_x = s.panels[ix].drag_start_x + dx
+                        s.panels[ix].origin_y = s.panels[ix].drag_start_y - dy
+                        s.panels[ix].dragging = false
+                    }
+                }
+                .None => ()
+            }
+        }
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    update_state(mut s, move msg)
+}
+
+fn upload_images(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } {
+    let i: u64 = 0u64
+    while i < s.panels.len() {
+        if !s.panels[i].uploaded {
+            let pid = s.panels[i].id
+            let w = s.panels[i].px_w
+            let h = s.panels[i].px_h
+            let bytes: [u8] = s.panels[i].rgba.view_of()
+            let img: ui.ImageId = ui.ImageId.none()
+            let ok = r.with_window(pid, |mut sh| {
+                img = sh.upload_image(bytes, w, h)
+            })
+            if ok && !img.is_none() {
+                s.panels[i].image = img
+                s.panels[i].uploaded = true
+            }
+        }
+        i += 1u64
+    }
+}
+
+fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Env } {
+    let from_clipboard = std.sys.Env.arg(0) == .Some("--clipboard")
+    let state = if from_clipboard {
+        let source = read_panel() catch {
+            _ => {
+                std.sys.Stdio.eprintln("Pinshot: could not read the clipboard image.")
+                return 3u8
+            }
+        }
+        let .Some(p) = move source else {
+            std.sys.Stdio.eprintln("Pinshot: no image on the clipboard.")
+            return 4u8
+        }
+        State { panels: [move p], pending_copy: .None }
+    } else { initial_state() }
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer { r.close() }
+    r.set_quit_policy(.LastWindowClosed)
+    r.set_idle_wait_ms(250u64)
+    // First turn opens the FloatingPanel windows; wake immediately so we can upload before waiting on input.
+    r.wake_now()
+    let alive = r.next(mut state, shell, draw, update)
+    if !alive { return 0u8 }
+    if r.open_count() == 0u64 { return 2u8 }
+    if from_clipboard {
+        let _ = r.with_window(PANEL_1_ID, |mut sh| {
+            if sh.display_at_pointer() is .Some(screen) {
+                center_image(mut state.panels[0], screen.visible_rect(), screen.scale)
+            }
+        })
+    }
+    upload_images(mut r, mut state)
+    for p in state.panels {
+        if !p.uploaded { return 5u8 }
+    }
+    r.invalidate_all()
+    while r.next(mut state, shell, draw, update) {
+        if (try flush_copy(mut state)) is .Err(_) {
+            std.sys.Stdio.eprintln("Pinshot: copy failed. The panel is still open.")
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { run_app() }
+}

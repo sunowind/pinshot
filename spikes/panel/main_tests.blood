@@ -1,0 +1,99 @@
+namespace panel.tests
+
+fn test_draw(s: panel.State, mut v: ui.View<panel.Msg>) {
+    panel.draw_panel(panel.PANEL_1_ID, s, mut v)
+}
+
+fn test_on(mut s: panel.State, move msg: panel.Msg, move cmds: ui.Cmds<panel.Msg>) -> ui.Cmds<panel.Msg> {
+    panel.update_state(mut s, move msg)
+    move cmds
+}
+
+test "test image is straight RGBA8 with full alpha" {
+    let px = panel.make_test_image(8u64, 4u64, 9u8)
+    assert px.len() == 8u64 * 4u64 * 4u64
+    assert px[3u64] == 255u8
+    assert px[(px.len() - 1u64)] == 255u8
+    let px1 = panel.make_test_image(1u64, 1u64, 9u8)
+    assert px1.len() == 4u64 && px1[3u64] == 255u8
+}
+
+test "initial state seeds two panels with generated pixels" {
+    let s = panel.initial_state()
+    assert s.panels.len() == 2u64
+    assert s.panels[0u64].id == panel.PANEL_1_ID
+    assert s.panels[1u64].id == panel.PANEL_2_ID
+    assert s.panels[0u64].rgba.len() == 160u64 * 100u64 * 4u64
+    assert s.panels[1u64].rgba.len() == 120u64 * 120u64 * 4u64
+    assert !s.panels[0u64].uploaded && s.panels[0u64].image.is_none()
+}
+
+test "zoom clamps scale and resizes display points" {
+    let s = panel.initial_state()
+    panel.update_state(mut s, .Zoom { id: panel.PANEL_1_ID, dy: -1.0 })
+    assert s.panels[0u64].scale > 1.0
+    assert panel.panel_width(s, panel.PANEL_1_ID) > 160.0
+    let i: u64 = 0u64
+    while i < 100u64 {
+        panel.update_state(mut s, .Zoom { id: panel.PANEL_1_ID, dy: -1.0 })
+        i += 1u64
+    }
+    assert s.panels[0u64].scale == panel.MAX_SCALE
+    i = 0u64
+    while i < 200u64 {
+        panel.update_state(mut s, .Zoom { id: panel.PANEL_1_ID, dy: 1.0 })
+        i += 1u64
+    }
+    assert s.panels[0u64].scale == panel.MIN_SCALE
+}
+
+test "drag moves origin from gesture start and ignores move before start" {
+    let s = panel.initial_state()
+    let x0 = s.panels[0u64].origin_x
+    let y0 = s.panels[0u64].origin_y
+    panel.update_state(mut s, .DragMove { id: panel.PANEL_1_ID, dx: 10.0, dy: 10.0 })
+    assert s.panels[0u64].origin_x == x0 && s.panels[0u64].origin_y == y0
+    panel.update_state(mut s, .DragStart { id: panel.PANEL_1_ID })
+    panel.update_state(mut s, .DragMove { id: panel.PANEL_1_ID, dx: 15.0, dy: -7.0 })
+    assert s.panels[0u64].origin_x == x0 + 15.0
+    assert s.panels[0u64].origin_y == y0 + 7.0
+    panel.update_state(mut s, .DragEnd { id: panel.PANEL_1_ID, dx: 20.0, dy: 5.0 })
+    assert s.panels[0u64].origin_x == x0 + 20.0
+    assert s.panels[0u64].origin_y == y0 - 5.0
+    assert !s.panels[0u64].dragging
+}
+
+test "copy and close update state without touching the system clipboard" {
+    let s = panel.initial_state()
+    panel.update_state(mut s, .Copy { id: panel.PANEL_2_ID })
+    assert s.pending_copy == .Some(panel.PANEL_2_ID)
+    panel.update_state(mut s, .Close { id: panel.PANEL_1_ID })
+    assert s.panels.len() == 1u64 && s.panels[0u64].id == panel.PANEL_2_ID
+    panel.update_state(mut s, .Copy { id: panel.PANEL_1_ID })
+    assert s.pending_copy == .Some(panel.PANEL_2_ID)
+}
+
+test "scene routes Cmd+C and Esc shortcut bindings without a real window" {
+    let s = panel.initial_state()
+    let w = ui.Scene.open<panel.Msg>(64u64, 160.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 99u32 }, mods: ui.Mods { cmd: true } }, test_draw, test_on)
+    assert s.pending_copy == .Some(panel.PANEL_1_ID)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, test_draw, test_on)
+    assert s.panels.len() == 1u64 && s.panels[0u64].id == panel.PANEL_2_ID
+}
+
+test "double click closes only the hit panel" {
+    let s = panel.initial_state()
+    let w = ui.Scene.open<panel.Msg>(64, 160.0, 100.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, test_draw)
+    w.input_with(mut s, .Down { x: 40.0, y: 30.0 }, test_draw, test_on)
+    w.input_with(mut s, .Up { x: 40.0, y: 30.0 }, test_draw, test_on)
+    assert s.panels.len() == 2
+    w.input_with(mut s, .Down { x: 40.0, y: 30.0 }, test_draw, test_on)
+    assert s.panels.len() == 1 && s.panels[0].id == panel.PANEL_2_ID
+}

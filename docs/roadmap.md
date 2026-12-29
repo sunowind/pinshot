@@ -1,6 +1,6 @@
 # Pinshot 产品与开发计划
 
-2026-12-29 · 当前阶段 P4 · Blood 源码调研完成，原生验证待开始
+2026-12-29 · 当前阶段 P5 · [原生验证进行中](native-validation.md)
 
 Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出重点，通常直接复制给别人，偶尔把图片钉在屏幕上作参考。目标是用一个可独立启动的 Pinshot.app 完成这些操作，减少后台资源占用，同时用真实项目评估 [Blood](https://github.com/anomalyco/blood) 的桌面开发体验。
 
@@ -57,7 +57,7 @@ Pinshot 面向 Apple Silicon Mac。用户在工作中截取局部内容，标出
 | P7 集成与性能 | Codex、Pi | 完成关键场景回归，报告资源消耗、已知限制和未测环境 |
 | P8 打包与使用验收 | Codex、用户 | 验证签名、首次启动与授权，日常试用一周后决定是否替换 macshot |
 
-以上设计文档及原型路径均相对 docs/。工程阶段在仓库根目录补充 README.md 与 AGENTS.md。原型仅模拟交互。完成 P4 技术调研后再进入原生工程验证。
+以上设计文档及原型路径均相对 docs/。构建入口见 [README](../README.md)，协作规则见 [AGENTS](../AGENTS.md)。原型仅模拟交互。完成 P4 技术调研后再进入原生工程验证。
 
 ## 4. 技术验证顺序
 

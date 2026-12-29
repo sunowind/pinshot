@@ -1,0 +1,8 @@
+Package {
+    name: "focus"
+    entry: "focus.main"
+    ffi: Ffi { symbols: ["pinshot_probe", "pinshot_restore", "pinshot_is_key"], macos: Link { c_sources: ["probe.m"], frameworks: ["AppKit"], c_flags: ["-fobjc-arc"] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

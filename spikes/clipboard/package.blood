@@ -1,0 +1,10 @@
+/// Minimal reusable image-clipboard helper (`namespace pinclip`) over `ui.desktop` and `image`.
+Package {
+    name: "pinclip"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+        Dep { name: "image", source: .Blood },
+    ]
+}
