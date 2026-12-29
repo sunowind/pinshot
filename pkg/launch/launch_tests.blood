@@ -1,0 +1,192 @@
+namespace launch.tests
+
+test "idle command mode exits, idle standalone mode stays alive" {
+    let command = launch.new(.Command)
+    assert launch.is_idle(command)
+    assert launch.is_quiescent(command)
+    assert launch.should_exit(command)
+
+    let standalone = launch.new(.Standalone)
+    assert launch.is_idle(standalone)
+    assert launch.is_quiescent(standalone)
+    assert !launch.should_exit(standalone)
+}
+
+test "commands start serially and complete in order" {
+    let s = launch.new(.Command)
+    let first = launch.submit(mut s, .PinClipboard)
+    assert first is .Started { request: launch.Request { id: 1u64, kind: .PinClipboard } }
+    assert s.active is .Some(launch.Request { id: 1u64, kind: .PinClipboard })
+    assert !launch.should_exit(s)
+
+    let second = launch.submit(mut s, .Capture)
+    assert second is .Queued { request: launch.Request { id: 2u64, kind: .Capture } }
+    let third = launch.submit(mut s, .PinClipboard)
+    assert third is .Queued { request: launch.Request { id: 3u64, kind: .PinClipboard } }
+    assert s.queue.len() == 2u64
+
+    let after_first = launch.complete(mut s, 1u64)
+    assert after_first is .Next { request: launch.Request { id: 2u64, kind: .Capture } }
+    assert s.active is .Some(launch.Request { id: 2u64, kind: .Capture })
+    assert s.queue.len() == 1u64
+
+    let after_second = launch.complete(mut s, 2u64)
+    assert after_second is .Next { request: launch.Request { id: 3u64, kind: .PinClipboard } }
+    assert s.queue.is_empty()
+
+    let after_third = launch.complete(mut s, 3u64)
+    assert after_third is .Idle
+    assert s.active is .None
+    assert launch.should_exit(s)
+}
+
+test "duplicate capture reuses the current editing request" {
+    let s = launch.new(.Command)
+    let started = launch.submit(mut s, .Capture)
+    assert started is .Started { request: launch.Request { id: 1u64, kind: .Capture } }
+
+    let repeated = launch.submit(mut s, .Capture)
+    assert repeated is .Reused { id: 1u64 }
+    assert s.queue.is_empty()
+
+    let other = launch.submit(mut s, .PinClipboard)
+    assert other is .Queued { request: launch.Request { id: 2u64, kind: .PinClipboard } }
+    assert launch.submit(mut s, .Capture) is .Reused { id: 1u64 }
+    assert s.queue.len() == 1u64
+
+    assert launch.complete(mut s, 1u64) is .Next { request: launch.Request { id: 2u64, kind: .PinClipboard } }
+    assert launch.complete(mut s, 2u64) is .Idle
+
+    let next = launch.submit(mut s, .Capture)
+    assert next is .Started { request: launch.Request { id: 3u64, kind: .Capture } }
+}
+
+test "bounded queue rejects overflow explicitly without consuming an ID" {
+    let s = launch.new(.Command)
+    assert launch.submit(mut s, .PinClipboard) is .Started { request: launch.Request { id: 1u64, kind: .PinClipboard } }
+
+    let i: u64 = 0u64
+    while i < launch.MAX_QUEUE {
+        let submitted = launch.submit(mut s, .Capture)
+        let .Queued { request } = submitted else { assert false; return }
+        assert request.id == 2u64 + i
+        assert request.kind is .Capture
+        i += 1u64
+    }
+    assert s.queue.len() == launch.MAX_QUEUE
+
+    assert launch.submit(mut s, .PinClipboard) is .RejectedQueueFull
+    assert s.queue.len() == launch.MAX_QUEUE
+    assert s.next_id == 2u64 + launch.MAX_QUEUE
+
+    // Draining the full queue still yields the accepted commands in order.
+    let id: u64 = 1u64
+    while id <= launch.MAX_QUEUE + 1u64 {
+        let result = launch.complete(mut s, id)
+        if id <= launch.MAX_QUEUE {
+            let .Next { request } = result else { assert false; return }
+            assert request.id == id + 1u64
+            assert request.kind is .Capture
+        } else {
+            assert result is .Idle
+        }
+        id += 1u64
+    }
+
+    let after = launch.submit(mut s, .PinClipboard)
+    let .Started { request } = after else { assert false; return }
+    assert request.id == 2u64 + launch.MAX_QUEUE
+    assert request.kind is .PinClipboard
+}
+
+test "duplicate capture reuses editing even when the queue is full" {
+    let s = launch.new(.Command)
+    assert launch.submit(mut s, .Capture) is .Started { request: launch.Request { id: 1u64, kind: .Capture } }
+    let i: u64 = 0u64
+    while i < launch.MAX_QUEUE {
+        let submitted = launch.submit(mut s, .PinClipboard)
+        let .Queued { request } = submitted else { assert false; return }
+        assert request.id == 2u64 + i
+        assert request.kind is .PinClipboard
+        i += 1u64
+    }
+    assert launch.submit(mut s, .Capture) is .Reused { id: 1u64 }
+    assert s.queue.len() == launch.MAX_QUEUE
+    assert launch.complete(mut s, 1u64) is .Next { request: launch.Request { id: 2u64, kind: .PinClipboard } }
+}
+
+test "stale completion does not clear a newer request" {
+    let s = launch.new(.Command)
+    assert launch.submit(mut s, .Capture) is .Started { request: launch.Request { id: 1u64, kind: .Capture } }
+    assert launch.complete(mut s, 1u64) is .Idle
+
+    assert launch.submit(mut s, .PinClipboard) is .Started { request: launch.Request { id: 2u64, kind: .PinClipboard } }
+    assert launch.complete(mut s, 1u64) is .Stale
+    assert s.active is .Some(launch.Request { id: 2u64, kind: .PinClipboard })
+    assert s.next_id == 3u64
+
+    // A stale completion while idle changes nothing either.
+    assert launch.complete(mut s, 2u64) is .Idle
+    assert launch.complete(mut s, 2u64) is .Stale
+    assert launch.complete(mut s, 99u64) is .Stale
+    assert s.active is .None
+}
+
+test "closing the last pin during capture neither cancels nor exits early" {
+    let s = launch.new(.Command)
+    launch.open_pin(mut s)
+    launch.open_pin(mut s)
+    assert launch.close_pin(mut s)
+    assert !launch.should_exit(s)
+
+    assert launch.submit(mut s, .Capture) is .Started { request: launch.Request { id: 1u64, kind: .Capture } }
+    assert launch.close_pin(mut s)
+    assert s.pins == 0u64
+    assert !launch.close_pin(mut s)
+    assert s.active is .Some(launch.Request { id: 1u64, kind: .Capture })
+    assert !launch.should_exit(s)
+
+    // Cancelling/completing the in-progress capture is what allows exit.
+    assert launch.complete(mut s, 1u64) is .Idle
+    assert launch.should_exit(s)
+}
+
+test "queued work keeps command mode alive after the last pin closes" {
+    let s = launch.new(.Command)
+    launch.open_pin(mut s)
+    assert launch.submit(mut s, .Capture) is .Started { request: launch.Request { id: 1u64, kind: .Capture } }
+    assert launch.submit(mut s, .PinClipboard) is .Queued { request: launch.Request { id: 2u64, kind: .PinClipboard } }
+    assert launch.close_pin(mut s)
+
+    assert launch.complete(mut s, 1u64) is .Next { request: launch.Request { id: 2u64, kind: .PinClipboard } }
+    assert !launch.should_exit(s)
+    assert launch.complete(mut s, 2u64) is .Idle
+    assert launch.should_exit(s)
+}
+
+test "standalone survives ten open-close rounds and still accepts work" {
+    let s = launch.new(.Standalone)
+    let round: u64 = 0u64
+    while round < 10u64 {
+        launch.open_pin(mut s)
+        assert s.pins == 1u64
+        let started = launch.submit(mut s, .Capture)
+        let .Started { request } = started else { assert false; return }
+        assert request.id == round + 1u64
+        assert request.kind is .Capture
+        assert !launch.should_exit(s)
+        assert launch.complete(mut s, round + 1u64) is .Idle
+        assert launch.close_pin(mut s)
+        assert s.pins == 0u64
+        assert launch.is_quiescent(s)
+        assert !launch.should_exit(s)
+        round += 1u64
+    }
+    assert s.queue.is_empty()
+    assert s.active is .None
+    assert s.next_id == 11u64
+
+    assert launch.submit(mut s, .PinClipboard) is .Started { request: launch.Request { id: 11u64, kind: .PinClipboard } }
+    assert launch.complete(mut s, 11u64) is .Idle
+    assert !launch.should_exit(s)
+}

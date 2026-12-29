@@ -1,0 +1,35 @@
+namespace pinshot
+
+test "startup distinguishes generated scenes and explicit desktop requests" {
+    provide { std.sys.Env.Test } {
+        assert startup() == .Demo
+        std.sys.Env.Test.push_arg("--edit")
+        assert startup() == .Edit
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--sample")
+        assert startup() == .Sample
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--help")
+        assert startup() == .Help
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--capture")
+        assert startup() == .Capture
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--clipboard")
+        assert startup() == .Clipboard
+    }
+}
+
+test "startup rejects ambiguous commands before any desktop operation" {
+    provide { std.sys.Env.Test } {
+        for arg in ["--capture", "--clipboard"] {
+            std.sys.Env.Test.clear_args()
+            std.sys.Env.Test.push_arg(arg)
+            std.sys.Env.Test.push_arg("--help")
+            assert startup() == .Invalid
+        }
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--unknown")
+        assert startup() == .Invalid
+    }
+}

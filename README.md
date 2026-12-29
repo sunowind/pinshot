@@ -10,6 +10,7 @@
 | `pkg/capture/`、`pkg/edit/` | 单屏捕获、选区手势、裁剪、矩形、箭头与文字合成、撤销重做 |
 | `pkg/pin/` | 贴图窗口、交互状态、纹理上传与复制意图 |
 | `pkg/pinclip/` | 剪贴板 PNG 读写、RGBA8 编解码与 PNG 另存为 |
+| `pkg/launch/`、`spikes/launch/` | 请求排队与退出策略、跨进程命令离线探针，尚未接入应用 |
 | `spikes/focus/` | 原生焦点和内存探针，仅用于验证，不进入 Pinshot.app |
 | `docs/` | 产品、交互、架构与验证记录 |
 | `scripts/`、`packaging/` | 工具链引导、门禁、构建与打包模板 |
@@ -29,6 +30,8 @@ open -g -n build/Pinshot.app
 首次运行下载并校验 Blood 0.0.26，解压到项目内的 `.local-tools/`，并将内置官方 Blood skill 链接到 `.agents/skills/blood/` 供 coding agent 使用。首次获取依赖需要访问 GitHub。构建产物写入 `build/`，仅使用本地临时签名。应用默认打开两张生成的测试图。可尝试拖动、滚轮或触控板捏合缩放、双击或 Esc 关闭。**按 ⌘C 会将当前贴图的原始像素编码为 PNG，替换系统剪贴板内容。** 最后一张关闭后退出。
 
 右键贴图可复制、另存为 PNG、恢复初始显示尺寸或关闭。恢复尺寸以当前贴图中心为准，保留 Retina 或剪贴板图片首次显示时的比例。
+
+用 `build/Pinshot.app/Contents/MacOS/Pinshot --help` 查看入口。每次最多指定一个选项，未知或多余参数返回退出码 64，不打开窗口、截图或读取剪贴板。
 
 ### 试用交互编辑器
 

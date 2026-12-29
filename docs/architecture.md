@@ -30,13 +30,15 @@
 | `pkg/pinclip/` | `pinclip` | 剪贴板 PNG 读写与 RGBA8 编解码（Pi 04 的系统服务部分） |
 | `pkg/capture/` | `capture` | 单屏 ScreenCaptureKit 捕获（`screen.m`）、选区手势与 Retina 裁剪（Pi 01） |
 | `pkg/edit/` | `edit` | 矩形、箭头、文字合成与撤销重做历史（Pi 02） |
+| `pkg/launch/` | `launch` | P5 纯状态机，验证请求串行、重复截图复用和退出条件，尚未接入入口包 |
+| `spikes/launch/` | C 离线程序 | 验证固定命令送达、调用方筛选与退出清理，不进入产品 |
 | `spikes/focus/` | `focus` | P5 原生焦点和内存探针，仅作验证，不进入产品 |
 
-依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`edit`、`pin`、`pinclip` 声明 `caps: []`，`capture` 声明 `caps: [.Stdio]`，入口包只保留 `.Env`、`.Stdio`。
+依赖只从入口包和各 `pkg/` 包向外声明：workspace 的 `members` 用 `pkg/*` 自动纳入新增模块，`blood pkg lock` 由主控维护。Blood 的 `grants` 只覆盖传递依赖链；直接依赖所需的 `allow_ffi` 和 `allow_callbacks` 仍写在各包的 `package.blood`。`edit`、`pin`、`pinclip` 声明 `caps: []`，`capture` 声明 `caps: [.Stdio]`，`launch` 无系统能力，入口包使用 `.Env`、`.Stdio`、`.Fs`。
 
 当前产品包含四处最小 Objective-C 原生桥（均使用 `-fobjc-arc`）：
 
-- `pkg/pin/native.m`：拖动时读取 AppKit 屏幕鼠标坐标，避免窗口跟随后本地坐标回授滞后；并将 Blood v0.0.26 未处理的 `NSEventTypeMagnify` 触控板捏合转换为 `EV_SCROLL` 送入滚轮路径（真机触控板方向与灵敏度待验）。
+- `pkg/pin/native.m`：弹出贴图右键菜单，拖动时读取 AppKit 屏幕鼠标坐标，避免窗口跟随后本地坐标回授滞后；并将 Blood v0.0.26 未处理的 `NSEventTypeMagnify` 触控板捏合转换为 `EV_SCROLL` 送入滚轮路径（真机触控板方向与灵敏度待验）。
 - `pkg/capture/screen.m`：通过 `ScreenCaptureKit` 截取鼠标所在显示器的单帧并转为打包 RGBA8（真机授权与多屏待验）。
 - `pinshot/text.m`：通过 `CoreText` / `CoreGraphics` 栅格化单行中英文标注，使预览纹理与导出合成共用同一位图。
 - `pinshot/styles.m`：通过 `NSUserDefaults` 读写工具样式预设编号。

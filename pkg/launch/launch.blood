@@ -1,0 +1,134 @@
+/// Pure launch coordinator: serializes capture/pin-clipboard commands, assigns
+/// request IDs, bounds the waiting queue and decides when command mode may exit.
+/// No UI, pin content or native callbacks are represented here.
+namespace launch
+
+/// Maximum number of waiting requests behind the active request.
+pub const MAX_QUEUE: u64 = 8u64
+
+/// How the process is kept alive.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Exits once idle with no pins, active request or queued commands.
+    Command
+    /// Keeps listening even when fully idle.
+    Standalone
+}
+
+/// Work triggered by a launch entry or hotkey.
+@derive(Copy, Eq, Show)
+pub enum Command {
+    Capture
+    PinClipboard
+}
+
+/// A command accepted by the coordinator and its stable request ID.
+@derive(Copy, Eq, Show)
+pub struct Request {
+    pub id: u64
+    pub kind: Command
+}
+
+/// Result of submitting a command. Rejected commands consume no request ID.
+@derive(Copy, Eq, Show)
+pub enum SubmitResult {
+    Started { request: Request }
+    Queued { request: Request }
+    Reused { id: u64 }
+    RejectedQueueFull
+}
+
+/// Result of completing an in-flight request by ID.
+@derive(Copy, Eq, Show)
+pub enum CompleteResult {
+    /// Unknown or already-completed ID; state is unchanged.
+    Stale
+    /// The active request finished and nothing was waiting.
+    Idle
+    /// The oldest queued request became active.
+    Next { request: Request }
+}
+
+/// Coordinator state. Pins are counted only for exit decisions; no pin data
+/// or restore list is stored.
+pub struct State {
+    pub mode: Mode
+    pub next_id: u64 = 1u64
+    pub active: Option<Request> = .None
+    pub queue: Vec<Request>
+    pub pins: u64 = 0u64
+}
+
+/// Creates an idle coordinator for the selected launch mode.
+pub fn new(mode: Mode) -> State {
+    State { mode, queue: Vec.new() }
+}
+
+/// Accepts a command. A repeated Capture while editing reuses the active
+/// editing request instead of queueing another capture.
+pub fn submit(mut s: State, kind: Command) -> SubmitResult {
+    if s.active is .Some(current) {
+        if current.kind is .Capture && kind is .Capture {
+            return .Reused { id: current.id }
+        }
+        if s.queue.len() >= MAX_QUEUE {
+            return .RejectedQueueFull
+        }
+        let request = Request { id: s.next_id, kind }
+        s.next_id += 1u64
+        s.queue.push(request)
+        return .Queued { request }
+    }
+    let request = Request { id: s.next_id, kind }
+    s.next_id += 1u64
+    s.active = .Some(request)
+    .Started { request }
+}
+
+/// Completes a request only when `id` matches the active one. A stale ID never
+/// clears or advances the current request; completion promotes the oldest
+/// queued request in submission order.
+pub fn complete(mut s: State, id: u64) -> CompleteResult {
+    let .Some(active) = s.active else { return .Stale }
+    if active.id != id {
+        return .Stale
+    }
+    s.active = .None
+    if s.queue.is_empty() {
+        return .Idle
+    }
+    let next = s.queue[0]
+    s.queue.drop_front(1u64)
+    s.active = .Some(next)
+    .Next { request: next }
+}
+
+/// Records a newly shown pin.
+pub fn open_pin(mut s: State) {
+    s.pins += 1u64
+}
+
+/// Records a closed pin. Returns false when no pin was open. Closing a pin
+/// never cancels or completes an active request.
+pub fn close_pin(mut s: State) -> bool {
+    if s.pins == 0u64 {
+        return false
+    }
+    s.pins -= 1u64
+    true
+}
+
+/// True when there is no active request and no waiting command.
+pub fn is_idle(s: State) -> bool {
+    s.active.is_none() && s.queue.is_empty()
+}
+
+/// True when the coordinator has no pins, active request or queued commands.
+pub fn is_quiescent(s: State) -> bool {
+    s.pins == 0u64 && is_idle(s)
+}
+
+/// Command mode exits only when fully quiescent. Standalone mode stays alive.
+pub fn should_exit(s: State) -> bool {
+    s.mode is .Command && is_quiescent(s)
+}

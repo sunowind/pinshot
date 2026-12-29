@@ -46,9 +46,30 @@ fn flush_save(mut state: pin.State) needs { ui.desktop.Host, std.sys.Fs } fails 
     }
 }
 
+@derive(Copy, Eq)
+enum Startup { Demo, Edit, Sample, Capture, Clipboard, Help, Invalid }
+
+// Validate the entire invocation before opening windows or accessing the desktop.
+fn startup() -> Startup needs { std.sys.Env } {
+    if std.sys.Env.arg(1).is_some() { return .Invalid }
+    let .Some(arg) = std.sys.Env.arg(0) else { return .Demo }
+    match arg {
+        "--edit" => .Edit
+        "--sample" => .Sample
+        "--capture" => .Capture
+        "--clipboard" => .Clipboard
+        "--help" => .Help
+        _ => .Invalid
+    }
+}
+
 fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sys.Fs, std.sys.Env, pin.Native, capture.ScreenNative, AnnotationNative } {
-    let arg = std.sys.Env.arg(0)
-    let from_clipboard = arg == .Some("--clipboard")
+    let mode = startup()
+    if mode == .Invalid || mode == .Help {
+        std.sys.Stdio.eprintln("Usage: Pinshot [--edit | --sample | --capture | --clipboard | --help]")
+        return if mode == .Help { 0u8 } else { 64u8 }
+    }
+    let from_clipboard = mode == .Clipboard
     let state = if from_clipboard {
         let source = pin.read_panel() catch {
             _ => {
@@ -61,14 +82,14 @@ fn run_app() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Stdio, std.sy
             return 4u8
         }
         pin.State { panels: [move p], pending_copy: .None }
-    } else if arg == .Some("--edit") || arg == .Some("--capture") {
-        let result = if arg == .Some("--capture") {
+    } else if mode == .Edit || mode == .Capture {
+        let result = if mode == .Capture {
             let .Some(screen) = capture.screen() else { return 7u8 }
             edit_screen(screen)
         } else { run_editor() }
         let .Some(p) = move result else { return 0u8 }
         pin.State { panels: [move p], pending_copy: .None }
-    } else if arg == .Some("--sample") {
+    } else if mode == .Sample {
         let sample = sample_panel()
         let .Some(p) = move sample else {
             std.sys.Stdio.eprintln("Pinshot: could not compose the sample image.")

@@ -15,4 +15,12 @@ build/check-screen
 xcrun clang -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreGraphics \
     -framework CoreText scripts/check-text.m -o build/check-text
 build/check-text
+spikes/launch/self-test.sh
 scripts/build.sh app
+bin=build/Pinshot.app/Contents/MacOS/Pinshot
+usage=$("$bin" --help 2>&1)
+[[ "$usage" == "Usage: Pinshot "* ]]
+status=0
+invalid=$("$bin" --unknown 2>&1) || status=$?
+[[ "$status" == 64 && "$invalid" == "$usage" ]]
+echo "ok: packaged startup help and unknown command"
