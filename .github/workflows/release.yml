@@ -1,0 +1,34 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check tag matches bundle version
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' packaging/Info.plist)
+          test "${GITHUB_REF_NAME}" = "v$version"
+      - name: Build Pinshot
+        env:
+          PINSHOT_CODESIGN_IDENTITY: '-'
+        run: scripts/build.sh app
+      - name: Package app
+        run: ditto -c -k --keepParent build/Pinshot.app Pinshot.zip
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Pinshot.zip \
+            --title "Pinshot $GITHUB_REF_NAME" \
+            --generate-notes

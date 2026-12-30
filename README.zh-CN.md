@@ -26,6 +26,14 @@ open build/Pinshot.app
 
 日常使用可运行 `scripts/install.sh --open`。它会重新构建、停止正在运行的已安装版本、替换 `/Applications/Pinshot.app` 并启动。请先处理尚未保存的贴图。省略 `--open` 可只安装。
 
+也可用 Homebrew 安装最新发布版本：
+
+```sh
+brew install --cask sunowind/tap/pinshot
+```
+
+发布包使用临时签名，重新安装或升级后 macOS 可能要求重新授予屏幕录制权限。升级命令：`brew upgrade --cask --greedy sunowind/tap/pinshot`。
+
 首次构建会下载并校验 Blood 0.0.26，安装到 `.local-tools/`，获取锁定依赖，并链接项目内的 Blood skill。构建脚本优先使用 `PINSHOT_CODESIGN_IDENTITY` 指定的签名身份，其次查找名称含 Pinshot 的身份或其他可用身份。没有可用身份时使用临时签名，重新安装后可能需要重新授权。
 
 ## 截图和标注
@@ -83,6 +91,6 @@ build/Pinshot.app/Contents/MacOS/Pinshot --help
 
 运行 `scripts/verify.sh` 检查 Blood 代码、执行测试和原生探针，并构建应用、校验签名和启动行为。需桌面会话的探针和已知限制见[验证记录](docs/native-validation.md)。
 
-[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 或提交 PR 时运行同一脚本，跳过仅修改 Markdown 或 `docs/` 的变更。也可在 Actions → Verify 中手动运行。CI 使用临时签名，不发布安装包。
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 或提交 PR 时运行同一脚本，跳过仅修改 Markdown 或 `docs/` 的变更。也可在 Actions → Verify 中手动运行。推送与 `packaging/Info.plist` 中 `CFBundleShortVersionString` 匹配的 `v*` 标签会运行 [Release](.github/workflows/release.yml)，使用临时签名构建并发布 `Pinshot.zip`。
 
 [当前验收计划](docs/roadmap.md) · [历史计划与原型](docs/archive/README.md) · [协作规则](AGENTS.md)

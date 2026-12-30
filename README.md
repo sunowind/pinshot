@@ -28,6 +28,14 @@ open build/Pinshot.app
 
 For everyday use, run `scripts/install.sh --open`. **Save any pinned images you want to keep first.** The script rebuilds Pinshot, stops the installed copy if it’s running, replaces `/Applications/Pinshot.app`, and launches it. Omit `--open` to install without launching.
 
+You can also install the latest release with Homebrew:
+
+```sh
+brew install --cask sunowind/tap/pinshot
+```
+
+Release builds use ad hoc signing, so macOS may ask for Screen Recording permission again after reinstalling or upgrading. Update with `brew upgrade --cask --greedy sunowind/tap/pinshot`.
+
 The first build downloads and verifies Blood 0.0.26, installs it in `.local-tools/`, fetches the locked dependencies, and links the Blood skill into the project. The build script uses the signing identity specified by `PINSHOT_CODESIGN_IDENTITY` if set. Otherwise, it looks for an identity with Pinshot in its name, then falls back to any available identity. If none is available, it uses ad hoc signing. You may need to grant permissions again after reinstalling.
 
 ## Capture and annotate
@@ -85,6 +93,6 @@ The menu bar process handles global shortcuts and local commands. It launches th
 
 Run `scripts/verify.sh` to check and lint Blood code, run tests and native probes, build the app, and verify its signature and startup behavior. See the [validation notes](docs/native-validation.md) for probes that require a desktop session and for known limitations.
 
-[GitHub Actions](.github/workflows/verify.yml) runs the same script on pushes to `main` and on pull requests. Changes limited to Markdown files or `docs/` are skipped. You can also start a run manually under **Actions → Verify**. CI uses ad hoc signing and does not publish installers.
+[GitHub Actions](.github/workflows/verify.yml) runs the same script on pushes to `main` and on pull requests. Changes limited to Markdown files or `docs/` are skipped. You can also start a run manually under **Actions → Verify**. Pushing a `v*` tag that matches `CFBundleShortVersionString` in `packaging/Info.plist` runs [Release](.github/workflows/release.yml) to build with ad hoc signing and publish `Pinshot.zip`.
 
 Further reading in Chinese · [Acceptance checklist](docs/roadmap.md) · [Archived plans and prototypes](docs/archive/README.md) · [Contributor guidelines](AGENTS.md)
